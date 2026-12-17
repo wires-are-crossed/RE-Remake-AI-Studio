@@ -1,0 +1,66 @@
+# Reference Knowledge Base (RE-Remake-AI-Studio)
+
+---
+
+## 1. Upstream Dependencies & Reference Builds
+
+### Primary Upstream
+| Tool | Official URL | Tested Reference Build | License | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Remake for AI Studio | `https://github.com/darthalex2014/Remake-For-Ai-Studio` | `v2.0.0` (`main` blob `b9def74`, 38,135 lines / ~2.0 MB) | `PolyForm-Noncommercial-1.0.0` | Primary upstream baseline; preserve `Required Notice:` and noncommercial license terms on any derivative build. |
+
+### Historical Reference Scripts (Archived URLs Only — Pre-Remake Inspiration)
+* **Conversation/Chat Markdown Export (XHR-DOM)**: `https://greasyfork.org/en/scripts/557309-google-ai-studio-conversation-chat-markdown-export-download-xhr-dom`
+* **Google AI Studio - Ultimate Optimizer UI**: `https://greasyfork.org/en/scripts/578144-google-ai-studio-ultimate-optimizer-ui/code`
+* **Lag Fix UserScript Gist (`soitgoes-again`)**: `https://gist.github.com/soitgoes-again/e83e8cb91578d28ee3a207d900aed69e`
+* **Chat Trimmer (`amirhosseinghanipour`)**: `https://github.com/amirhosseinghanipour/google-ai-studio-userscript/blob/main/google-ai-studio-chat-trimmer.user.js`
+* **Reddit Discussion Thread (`r/GoogleAIStudio`)**: `https://www.reddit.com/r/GoogleAIStudio/comments/1psw9me/enhancing_google_ai_studio_with_userscripts/`
+
+---
+
+## 2. Verified Technical Notes & Platform Quirks
+
+### 2.1 Upstream Bundle Architecture (`v2.0.0`)
+The upstream repository publishes a single bundled userscript (`Remake_for_AI_Studio.user.js`, `@grant none`, `@run-at document-start`) concatenated from 15 IIFE modules communicating via `window.__aisZero` and `localStorage` key `ais_zero_v1_toggles`:
+
+| Module | Lines (in `v2.0.0`) | Line Count | Size | Functional Scope |
+| :--- | :--- | ---: | ---: | :--- |
+| `00_core.js` | `L116-L801` | 686 | 31.8 KB | Core event bus (`window.__aisZero`), module registry/toggles, TrustedHTML-safe `h()` DOM builder, SVG icons |
+| `01_css_themes.js` | `L802-L2667` | 1,866 | 223.0 KB | Base styles + Theme Studio + AI Studio palette |
+| `02_idb_store.js` | `L2668-L5054` | 2,387 | 84.5 KB | IndexedDB persistence (`chats`, `chat_bodies`, `prompts`, `kv`) |
+| `03_rpc_engine.js` | `L5055-L8147` | 3,093 | 121.5 KB | Zero-Site RPC engine (`Ey`, `AA`, WAA warmup, original Google DOM wipe, Drive/STT/Token APIs) |
+| `04_markdown.js` | `L8148-L9640` | 1,493 | 64.4 KB | TrustedHTML-safe Markdown renderer, syntax-highlighted code blocks, thought blocks |
+| `05_minimap.js` | `L9641-L10388` | 748 | 28.9 KB | Canvas minimap scrollbar & turn navigation tooltip |
+| `06_turn_cards.js` | `L10389-L12837` | 2,449 | 100.2 KB | Message turn cards, inline turn editor, live streaming updates |
+| `07_workspace_ui.js` | `L12838-L21875` | 9,038 | 367.6 KB | Workspace layout, sidebars, settings modal, prompt manager, theme studio UI |
+| `08_perf_antilag.js` | `L21876-L24485` | 2,610 | 99.0 KB | Large-input anti-lag (10M-100M chars) and lazy chat hydration (1000+ turns) |
+| `09_export_import.js` | `L24486-L26601` | 2,116 | 85.1 KB | Markdown chat/prompt export & import + ZIP archive support |
+| `10_tokens_stt.js` | `L26602-L28595` | 1,994 | 76.0 KB | Exact token counting (`CountTokens`), code block collapse (`10+10`), thought hiding, voice input (STT) |
+| `11_pdf_tools.js` | `L28596-L30801` | 2,206 | 84.2 KB | Pure-JS PDF first-page WebP preview & auto-splitting (`<=900` pages / size caps) |
+| `12_builtin_bg.js` | `L30802-L30837` | 36 | 310.8 KB | Embedded base64 default wallpapers |
+| `13_image_gen.js` | `L30838-L34204` | 3,367 | 135.2 KB | Image generation studio, background generator, selection/turn actions, auto-art |
+| `14_speech_tts.js` | `L34205-L38135` | 3,931 | 166.4 KB | Speech Studio (70 voices), AI Script Director, streaming AudioContext PCM TTS |
+
+Key bloat takeaway: ~612 KB comes from `12_builtin_bg.js` + `13_image_gen.js` + `14_speech_tts.js` alone, and ~590 KB comes from `07_workspace_ui.js` + `01_css_themes.js`.
+
+### 2.2 Zero-Site RPC Engine (`03_rpc_engine.js`) & `ListModels` Breakage
+* **Root Cause (Upstream Issue #4)**:
+  * `scanNs()` scans `window.default_MakerSuite` for a function whose source contains `'MakerSuiteService/ListModels'` to set `state.listModelsFn` and `state.listModelsKey`, then derives `state.lmReqCls`, `state.qmFn`, and `state.modelProtoCls`.
+  * When Google removes or relocates the standalone `ListModels` helper in a new AI Studio bundle, `fetchModels()` returns early silently (no console errors), leaving `state.models` empty.
+  * `renderModelSelect()` falls back to a single item (`prefs.modelId`, e.g., `gemini-4-hydrogen`), and `renderThinkingLevelSelect()` disables the dropdown with `'Default (fixed)'` because `getModelMeta(prefs.modelId)` returns `null`.
+* **`GetModel` Descriptor Fallback & Hardening Requirements**:
+  * A temporary hotfix can synthesize a `/ListModels` RPC descriptor by intercepting `dy` through `liveFy.getModel` (`GetModelRequest` and `ListModelsRequest` are both empty proto3 messages serializing to `[]` in JSON-wire format).
+  * For a durable fork/upstream fix, the following 6 hardening items are required:
+    1. **Avoid hardcoded Closure-minified keys**: Do not rely on `gmDesc.J` (serializer) or `gmDesc.aa` (deserializer); resolve them dynamically from `gmDesc` properties/constructor.
+    2. **Check `findFyRpcMethod('ListModels')` first**: `03_rpc_engine.js` already provides `findFyRpcMethod()`; check `fyCls.prototype` before synthesizing from `GetModel`.
+    3. **Safe `getModel` probing**: Require an explicit `_.` namespace property call (`return\s+_\.([\w$]+)\(`), invoke `getModel` on a transport-less dummy object (`Object.create(Object.getPrototypeOf(fy))`), and attach `.catch(() => {})` to avoid live network calls or unhandled rejections.
+    4. **Guard `state.lmReqCls` against partial matches**: In `scanNs()`, `.resolve()...entries()` can match an unrelated class when `state.listModelsKey` is empty; ensure fallback descriptor `requestType` stays aligned.
+    5. **Normalize URL & binary payloads**: Strip trailing `/` from `base`, ensure leading `/` and `/ListModels` suffix on `lmName`, and handle `ArrayBuffer` alongside `Uint8Array`/string in `parseRaw`.
+    6. **Backoff on `hookScanTimer`**: Avoid repeating `getModel` probing or `ListModels` calls every 50 ms if `ensureListModelsFallback()` fails or `fetchModels()` resets `state.modelsFetched = false` on error.
+* **Critical Downstream Dependency (`state.modelProtos`)**:
+  * `countTokensExact()` and `countMediaTokensExact()` pass actual `Model` proto instances from `state.modelProtos` directly into Google's `countTokensFn`. Deserializing valid `Model` proto instances (not just flat UI arrays) must be preserved and verified in live AI Studio.
+
+### 2.3 TrustedHTML / CSP & Browser Compatibility Quirks
+* **TrustedHTML / CSP**: Google AI Studio enforces Trusted Types / strict CSP. Never use `innerHTML`, `insertAdjacentHTML`, `outerHTML`, `eval`, or `new Function`; build all nodes with `document.createElement` / `h()`, `textContent`, and `replaceChildren()`.
+* **Iframe Isolation**: Keep `if (window.top !== window.self) return;` at the IIFE entry so embedded iframes never mount duplicate UIs or double-hook RPC transports.
+* **Collapsed Content & Regex Portability**: Prefer `textContent` over `innerText` when extracting collapsed code blocks or hidden thought panels (`innerText` returns empty strings under `display: none`). Avoid JS regex lookbehind (`(?<=...)`) if targeting older WebKit/Safari engines.

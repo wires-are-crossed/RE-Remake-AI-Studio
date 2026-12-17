@@ -1,0 +1,15 @@
+# Local ops workspace (context, logs, release, sandbox, legacy)
+.local/
+
+# Build / runtime artifacts
+dist/
+logs/
+
+# Binaries & archives
+*.exe
+*.7z
+*.zip
+
+# OS metadata
+Thumbs.db
+desktop.ini
