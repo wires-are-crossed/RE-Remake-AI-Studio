@@ -93,3 +93,35 @@ Key bloat takeaway: ~612 KB comes from `12_builtin_bg.js` + `13_image_gen.js` + 
   4. **Thinking `OFF (6)` Auto-Fallback & Model Filter**: Marks `supportsThinkingOff = false` and retries as `minimal` when level `6` triggers HTTP 400/Invalid errors; filters models using protobuf fields `74`/`27` (`_strictPass`) with a graceful fallback if fewer than 2 Gemini models pass.
   5. **Cold WAA Detection**: Tracks `event.isTrusted` (`seenTrustedInput`) and WAA token growth (`warmupDelta >= 45` or token length `> 1530`) to distinguish cold-WAA 403 responses from retryable errors.
   6. **Safe Legacy DB Probing & Multi-Tab Hygiene**: Checks `indexedDB.databases()` before opening `ais_zero_db_v1` in `readonly` mode (preventing accidental creation of an empty legacy DB on fresh browsers) and attaches `db.onversionchange` to avoid multi-tab upgrade deadlocks.
+
+### 2.6 Live Google AI Studio (`v3/v4`) Native Shell & Reference Script UI Patterns
+Observed read-only on `https://aistudio.google.com/prompts/new_chat` (2026-12-21):
+* **Zoneless Angular & `wipeOriginalSite()` Independence**:
+  * `typeof window.Zone === 'undefined'` (`Boolean(window.Zone && window.Zone.__symbol__) === false`). Because Angular runs zoneless, keeping the native `app-root` / `ms-app` / `ms-navbar-v2` shell and Google stylesheets intact does not introduce Zone.js change-detection overhead on custom 60FPS Playground scrolling or typing.
+  * In `03_rpc_engine.js`, Direct RPC does not require deleting `app-root`/`ms-app` (`state.siteWiped` is only used as a hook-scan guard). Route-gating the custom Playground to `/prompts/*` allows native `/billing`, `/apps`, `/library`, `/docs`, and API key flows to work unmodified.
+* **Verified Native DOM Skeleton & Routes**:
+  * Root shell: `app-root` -> `ms-app` -> `div.banner-and-app-container` -> `div.makersuite-layout` containing `ms-navbar-v2` (left rail) and `div.layout-wrapper[role="main"]`.
+  * Left navigation (`ms-navbar-v2`, `220px` expanded, collapses to `1px` and injects `button[aria-label="Open navigation menu"]` into `ms-header`):
+    * Hover flyout popups render in `.cdk-overlay-container > div.cdk-overlay-popover ... > div.nav-flyout-panel.compact` (`rgba(30,30,30,0.92)`, `border-radius: 16px`).
+    * Verified route links: `/prompts/new_chat` (Playground), `/library` (History), `/apps` (New app / My apps / Gallery), `/billing` (Dashboard), `/docs` (Documentation).
+  * Playground workspace (`ms-prompt-renderer` -> `ms-chunk-editor`):
+    * Main column: `section.chunk-editor-main` -> `ms-playground-toolbar` (`ms-header` with `.toolbar-left` and `.toolbar-right` / `.overflow-menu-wrapper`), `div.chat-container`, `footer` -> `ms-prompt-box`.
+    * Right panel: `ms-right-side-panel` (`300px`) -> `ms-run-settings` -> `div.scrollable-area` -> `ms-prompt-run-settings`.
+  * **System instructions**: Placed inside `ms-prompt-run-settings` directly below `ms-model-selector` as `ms-system-instructions-panel > button.system-instructions-card`. Opens a full-height right-side sliding overlay drawer (`ms-sliding-right-panel`, blurred backdrop, preset combobox `+ Create new instruction`, Title + Delete, multiline textarea).
+  * **Advanced settings**: Expandable section inside `ms-prompt-run-settings` with `button[data-test-id="advancedGroupHeader"]`, `div[data-test-id="mediaResolution"]`, `div.settings-item.safety-settings`, and `div.advanced-settings` (`ms-stop-sequence-input`, `div.settings-item.output-length`).
+* **Native CSS Design Tokens (`Inter, sans-serif`, `light-dark()`)**:
+  * `--color-v3-surface`: `light-dark(#fcfcfc, #191919)`
+  * `--color-v3-surface-container`: `light-dark(#fff, #1f1f1f)`
+  * `--color-v3-surface-container-high`: `light-dark(#f7f7f7, #252525)`
+  * `--color-v3-surface-container-highest`: `light-dark(#f3f3f3, #2a2a2a)`
+  * `--v4-composer-bg-primary`: `light-dark(#fff, #282828)`
+  * `--color-v3-outline-var`: `light-dark(rgba(28,28,28,0.06), #262626)`
+  * `--color-v3-outline`: `light-dark(rgba(28,28,28,0.17), #333)`
+  * `--color-v3-text`: `light-dark(#1c1c1c, #d4d4d4)`
+  * `--color-v3-text-var`: `light-dark(rgba(28,28,28,0.68), #8c8c8c)`
+  * `--v4-composer-send-bg` / `-fg`: `light-dark(#1c1c1c, #f1f3f5)` / `light-dark(#fff, #141416)`
+* **Reference Userscript UI Injection Patterns** (verified from public source):
+  * GreasyFork `557309` (Markdown Export v3.5): injects a single icon button into `ms-playground-toolbar .toolbar-right` right before `.overflow-menu-wrapper`.
+  * `soitgoes-again` Gist v4.0: injects a single toggle button into `div.right-side` opening a compact popup.
+  * GreasyFork `578144` (Ultimate Optimizer UI v5.17): renders two minimal bottom floating buttons plus a compact popup.
+  * `amirhosseinghanipour` Chat Trimmer: zero injected UI controls.

@@ -2,6 +2,7 @@
 
 ## Context Map (Read On Demand)
 - `.local/context/INDEX.md` — live status, immediate next step, verification matrix, do-not-touch list, local pitfalls & ruled-out decisions *(read first for non-trivial or multi-session work)*.
+- `.local/context/PHASE4_HANDOFF.md` — live Google AI Studio (`v3/v4`) DOM/CSS findings and pending Phase 4 native-shell redesign blueprint *(read before modifying UI shell or `wipeOriginalSite()`)*.
 - `.local/context/REFACTOR_PLAN.md` — locked Phase 1–3 refactor blueprint, 12-module scope, DB isolation (`ais_reremake_db_v1`), and Lore-friendly UI/UX spec.
 - `.local/context/DEBLOAT_AUDIT.md` — upstream `v2.0.0` line-range inventory and `03_rpc_engine.js` 6-point hardening backlog *(reference only; decisions superseded by `REFACTOR_PLAN.md`)*.
 - `docs/REFERENCES.md` — upstream baseline, historical reference scripts, module inventory, and verified technical/platform quirks *(check before modifying RPC or DOM behavior)*.
