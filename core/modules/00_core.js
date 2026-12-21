@@ -411,6 +411,7 @@
     __coreReady: true,
     uiRefs: null,
     uiState: {
+      workspaceOpen: false,
       editingTurnId: null,
       editingPromptId: null,
       editingSnippetId: null,
@@ -552,7 +553,7 @@
         danger = false,
       } = opts;
       return new Promise((resolve) => {
-        const host = document.getElementById('__zero_root') || document.body;
+        const host = document.getElementById('__zero_portal') || document.getElementById('__zero_root') || document.body;
         if (!host) {
           resolve(false);
           return;

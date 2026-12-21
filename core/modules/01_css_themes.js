@@ -126,6 +126,7 @@
     if (!prefs) return;
     try {
       const snap = {
+        autoOpenWorkspace: Boolean(prefs.autoOpenWorkspace),
         themeId: prefs.themeId || 'default',
         chatMaxWidthPx: prefs.chatMaxWidthPx,
         userFontSizePx: prefs.userFontSizePx,
@@ -175,33 +176,10 @@
     const st = document.createElement('style');
     st.id = '__zero_css';
     st.textContent = `
-      html.ais-re-active ms-chunk-editor {
-        display: flex !important;
-        flex-direction: row !important;
-        position: relative !important;
-        width: 100% !important;
-        height: 100% !important;
-        min-width: 0 !important;
-        min-height: 0 !important;
-        overflow: hidden !important;
-      }
-      html.ais-re-active ms-chunk-editor > :not(#__zero_root) {
-        display: none !important;
-      }
-      html.ais-re-active.ais-re-nav-collapsed ms-navbar-v2 {
-        display: none !important;
-      }
-      html.ais-re-active ms-navbar-v2 a[href="/library"],
-      html.ais-re-active ms-navbar-v2 a[href$="/library"],
-      html.ais-re-active ms-navbar-v2 ms-playground-modality-nav > :not(.playground-link),
-      html.ais-re-active ms-navbar-v2 ms-nav-items-playground-v2 ms-nav-popover,
-      html.ais-re-active ms-navbar-v2 ms-navbar-promo-card {
-        display: none !important;
-      }
       #__zero_root {
         position: fixed;
         inset: 0;
-        z-index: 1040;
+        z-index: 2147483640;
         display: flex;
         flex-direction: row;
         overflow: hidden;
@@ -223,16 +201,7 @@
         --ais-scroll-ed-w: ${Math.max(5, Math.min(25, (Number(bootSnap?.scrollbarWidthPx) || 6) + 1))}px;
         --ais-chat-max-w: ${(Number(bootSnap?.chatMaxWidthPx) || 1000) >= 1800 ? '100%' : `${Number(bootSnap?.chatMaxWidthPx) || 1000}px`};
       }
-      #__zero_root.ais-re-embedded {
-        position: relative;
-        inset: auto;
-        z-index: 1;
-        flex: 1 1 auto;
-        width: 100%;
-        height: 100%;
-        min-width: 0;
-        min-height: 0;
-      }
+      #__zero_root.ais-re-hidden { display: none !important; }
       #__zero_right_host {
         flex: 0 0 auto;
         min-width: 0;
@@ -251,67 +220,115 @@
       #__zero_portal {
         position: fixed;
         inset: 0;
-        z-index: 1050;
+        z-index: 2147483645;
         pointer-events: none;
         font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
         font-size: 14px;
         color: var(--ais-text, ${bootTheme.text});
         color-scheme: var(--ais-scheme, ${bootTheme.isDark ? 'dark' : 'light'});
       }
+      #__zero_portal.ais-re-hidden { display: none !important; }
       #__zero_portal > * {
         pointer-events: auto;
       }
-      #__zero_nav_chats.ais-re-nav-chats {
+      #__zero_portal > .zs-toast {
+        pointer-events: none;
+      }
+      #__zero_left_rail, .ais-re-left-rail {
         width: 244px;
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
         min-height: 0;
-        background: var(--ais-bg, #191919);
+        background: var(--ais-sidebar, #191919);
         color: var(--ais-text, #d4d4d4);
         border-right: 1px solid var(--ais-border-soft, #262626);
         overflow: hidden;
       }
-      #__zero_nav_chats.ais-re-nav-chats.collapsed { display: none; }
-      ms-navbar-v2 #__zero_nav_chats {
-        width: 100% !important;
-        max-width: 100% !important;
-        height: auto !important;
-        flex: 0 0 auto;
+      #__zero_left_rail.collapsed, .ais-re-left-rail.collapsed { display: none; }
+      .ais-re-exit-bar {
+        height: 48px;
+        flex-shrink: 0;
         display: flex;
-        flex-direction: column;
-        gap: 4px;
-        margin: 4px 0 8px;
-        padding: 8px 0 6px;
-        border-right: none !important;
-        border-top: 1px solid var(--ais-border-soft, #262626);
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 0 8px 0 10px;
         border-bottom: 1px solid var(--ais-border-soft, #262626);
-        background: transparent !important;
-        box-sizing: border-box;
-        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        font-size: 13px;
+      }
+      .ais-re-exit-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
         color: var(--ais-text, #d4d4d4);
-        overflow: hidden;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background-color 0.14s, border-color 0.14s;
       }
-      ms-navbar-v2 #__zero_nav_chats .ais-re-left-actions-row {
-        padding: 0 2px 2px;
+      .ais-re-exit-btn:hover {
+        background: var(--ais-hover, rgba(212,212,212,0.08));
+        border-color: var(--ais-border-soft, #262626);
       }
-      ms-navbar-v2 #__zero_nav_chats .zs-search-wrap {
-        padding: 0 2px 4px;
+      #__zero_launcher.ais-re-launcher-nav {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 8px;
+        width: 100%;
+        height: 34px;
+        margin: 2px 0 6px;
+        padding: 0 10px;
+        border-radius: 10px;
+        background: var(--color-v3-surface-container-high, #252525);
+        border: 1px solid var(--color-v3-outline, #333333);
+        color: var(--color-v3-text, #d4d4d4);
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        flex-shrink: 0;
+        white-space: nowrap;
+        transition: background-color 0.14s, border-color 0.14s;
       }
-      ms-navbar-v2 #__zero_nav_chats .zs-side-scroll {
-        flex: 0 1 auto;
-        min-height: 44px;
-        max-height: clamp(140px, 32vh, 340px);
-        overflow-y: auto;
-        overflow-x: hidden;
-        padding: 2px 0;
+      #__zero_launcher.ais-re-launcher-float {
+        position: fixed;
+        top: 10px;
+        left: 52px;
+        z-index: 1030;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 999px;
+        background: var(--color-v3-surface-container-high, #252525);
+        border: 1px solid var(--color-v3-outline, #333333);
+        color: var(--color-v3-text, #d4d4d4);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background-color 0.14s, border-color 0.14s;
       }
+      #__zero_launcher:hover {
+        background: var(--color-v3-surface-container-highest, #2a2a2a);
+      }
+      #__zero_launcher.ais-re-hidden { display: none !important; }
       .ais-re-left-actions-row {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 2px 10px 8px;
+        padding: 8px 10px 8px;
         flex-shrink: 0;
       }
       .ais-re-left-new-btn {
@@ -378,10 +395,9 @@
       }
       #__zero_root.zs-boot-pending > * { opacity: 0 !important; pointer-events: none !important; }
       #__zero_root *, #__zero_root *::before, #__zero_root *::after,
-      #__zero_nav_chats, #__zero_nav_chats *, #__zero_nav_chats *::before, #__zero_nav_chats *::after,
       #__zero_right_host *, #__zero_right_host *::before, #__zero_right_host *::after,
       #__zero_portal *, #__zero_portal *::before, #__zero_portal *::after,
-      .ais-re-toolbar-group *, .ais-re-toolbar-group *::before, .ais-re-toolbar-group *::after {
+      #__zero_launcher, #__zero_launcher *, #__zero_launcher *::before, #__zero_launcher *::after {
         box-sizing: border-box;
       }
       .zs-topbar {
@@ -558,12 +574,12 @@
       .zs-prompt-title:focus { border-color: var(--ais-accent, #8ab4f8); }
       .zs-prompt-ta { width: 100%; min-height: 96px; max-height: 260px; resize: vertical; background: var(--ais-bg, #191919); color: var(--ais-text, #d4d4d4); border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.12)); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 12px; line-height: 1.45; outline: none; }
       .zs-prompt-ta:focus { border-color: var(--ais-accent, #8ab4f8); }
-      .zs-prompt-modal-backdrop { position: fixed; inset: 0; z-index: 2147483640; background: rgba(0,0,0,0.62); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: 24px; }
+      .zs-prompt-modal-backdrop { position: fixed; inset: 0; z-index: 2147483646; background: rgba(0,0,0,0.62); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: 24px; }
       .zs-prompt-modal { width: min(1100px, calc(100vw - 48px)); height: min(88vh, calc(100vh - 48px)); background: var(--ais-surface, #1f1f1f); border: 1px solid var(--ais-border, #333333); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
       .zs-prompt-modal-head { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
       .zs-prompt-modal-title { flex: 1 1 auto; min-width: 0; background: var(--ais-bg, #191919); border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.14)); border-radius: 10px; padding: 8px 12px; color: var(--ais-text, #d4d4d4); font: inherit; font-size: 15px; font-weight: 600; outline: none; }
       .zs-prompt-modal-title:focus { border-color: var(--ais-accent, #8ab4f8); }
-      #__zero_root .zs-prompt-modal-ta { flex: 1 1 auto; min-height: 160px; width: 100%; resize: none; background: var(--ais-bg, #191919); color: var(--ais-text, #d4d4d4); border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.12)); border-radius: 12px; padding: 12px 14px; font: inherit; font-size: 13.5px !important; line-height: 1.55 !important; outline: none; }
+      #__zero_root .zs-prompt-modal-ta, #__zero_portal .zs-prompt-modal-ta { flex: 1 1 auto; min-height: 160px; width: 100%; resize: none; background: var(--ais-bg, #191919); color: var(--ais-text, #d4d4d4); border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.12)); border-radius: 12px; padding: 12px 14px; font: inherit; font-size: 13.5px !important; line-height: 1.55 !important; outline: none; }
       .zs-prompt-modal-ta:focus { border-color: var(--ais-accent, #8ab4f8); }
       .zs-prompt-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; font-size: 11.5px; color: var(--ais-muted, #8c8c8c); }
       .zs-small-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.14)); background: transparent; color: var(--ais-text, #d4d4d4); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }
@@ -1658,7 +1674,7 @@
       .ais-re-sys-backdrop {
         position: fixed;
         inset: 0;
-        z-index: 1060;
+        z-index: 2147483645;
         background: rgba(0, 0, 0, 0.52);
         backdrop-filter: blur(6px);
         display: none;
@@ -1746,8 +1762,7 @@
         gap: 8px;
       }
       @media (max-width: 1120px) {
-        #__zero_root:not(.ais-re-embedded) .ais-re-nav-chats { width: 216px; }
-        #__zero_root:not(.ais-re-embedded) .zs-side-left { width: 216px; }
+        #__zero_left_rail, .ais-re-left-rail, .zs-side-left { width: 216px; }
         .zs-side-right { width: 268px; }
         #__zero_right_host.zs-side-right { width: 268px; }
         .ais-re-header .zs-title-wrap { flex: 0 1 160px; min-width: 80px; }
@@ -1851,24 +1866,12 @@
     };
 
     const colorVars = buildColorVars(t, useNativeTokens);
-    const navChatsEl = document.getElementById('__zero_nav_chats');
-    const mainHosts = [
+    const hosts = [
       rootEl,
       document.getElementById('__zero_right_host'),
       document.getElementById('__zero_portal'),
     ];
-    for (const host of mainHosts) applyVarsToHost(host, colorVars, !t.isDark);
-    if (navChatsEl) {
-      const inNativeNav = Boolean(navChatsEl.closest?.('ms-navbar-v2'));
-      if (inNativeNav) {
-        const navLight = detectNativeLightMode();
-        const navTheme = navLight ? TM_PRESETS.light : TM_PRESETS.default;
-        applyVarsToHost(navChatsEl, buildColorVars(navTheme, hasNativeCssTokens()), navLight);
-      } else {
-        applyVarsToHost(navChatsEl, colorVars, !t.isDark);
-      }
-    }
-    const hosts = [...mainHosts, navChatsEl];
+    for (const host of hosts) applyVarsToHost(host, colorVars, !t.isDark);
 
     if (colorsOnly) return;
 

@@ -4,7 +4,17 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
-## [Unreleased]
+## [0.5.0] - 2026-12-22
+
+### Changed
+- **Userscript Metadata & Version Scheme (`core/header.js`, `tests/check_invariants.mjs`)**: Rewrote `==UserScript==` metadata block with independent `@namespace RE-Remake-AI-Studio`, SemVer `@version 0.5.0` (replacing `2.0.0-re.1`), updated `@description`/`@author`/`@copyright`, and removed upstream `@homepageURL`/`@supportURL` while preserving verbatim `PolyForm-Noncommercial-1.0.0` license terms and upstream `Required Notice:`. Tightened `check_invariants.mjs` to enforce the new directives and reject legacy `2.0.0-re` versions or upstream support/homepage URLs.
+- **Independent Mode Switcher (`CP 5-1`, `CP 5-2`)**: Replaced Phase 4 hybrid DOM surgery (`html.ais-re-active`, `ms-chunk-editor > :not(#__zero_root)`, `#__zero_nav_chats` inside `ms-navbar-v2`, CSS hiding of `History`/modalities/promo, `history.pushState`/`replaceState` monkey-patching) with a standalone full-viewport 3-column overlay (`#__zero_root` with `#__zero_left_rail` + center + `#__zero_right_host`). Boots into 100% pure native Google AI Studio with a top-left `RE-Remake` launcher docked as the first child of `ms-navbar-v2 nav` (automatic fixed top-left floating chip fallback when collapsed or missing), toggled via `Alt+Shift+R` or the matching top-left `← AI Studio` button with zero reload and preserved drafts/scroll.
+- **Strict Isolation & Portal Stacking**: Gated workspace shortcuts (`Alt+Shift+F`, `Alt+Shift+S`, `Escape`, `Ctrl/Cmd+ArrowUp/Down`), click handlers, and selection popups behind `Z.uiState.workspaceOpen` so native AI Studio is unaffected while closed. Added opt-in `autoOpenWorkspace` (default `false`) under `Workspace options -> General & Display` and `Alt+Shift+R` under `Shortcuts`. Moved confirmation dialogs (`Z.confirm`), toasts (`showToast`), and named text editor modals (`openNamedTextEditorModal`) onto `#__zero_portal` with aligned modal z-index layering (`2147483645`/`2147483646`) and `#__zero_portal > .zs-toast { pointer-events: none; }`.
+- **Bundle & Verification**: Built `dist/RE-Remake_for_AI_Studio.user.js` (`1,345,130 B`, `-686,811 B` / `-33.8%` vs upstream `2,031,941 B`); updated `tests/test_idb_and_prefs.mjs` (`16/16` passing with `tests/test_rpc_engine.mjs`) and `.local/sandbox/run_browser_s1_s5.mjs` (`S0`–`S5` headless Chrome Trusted-Types PASS, 15 PNGs, 0 errors, uniform 3-column Dark/Light contrast).
+
+---
+
+## [Unreleased] *(Earlier Phase 1–4 Milestones)*
 
 ### Added
 - Split upstream `v2.0.0` into a zero-dependency modular build (`core/header.js`, `core/modules/00_core.js`..`11_pdf_tools.js`, `core/build.mjs`) outputting `dist/RE-Remake_for_AI_Studio.user.js` (`2.0.0-re.1`, `1,346,887 B`, `-685,054 B` vs upstream `2,031,941 B`) with `@downloadURL`/`@updateURL` removed and `PolyForm-Noncommercial-1.0.0` + `Required Notice:` preserved.

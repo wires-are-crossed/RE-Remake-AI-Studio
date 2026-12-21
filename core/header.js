@@ -1,13 +1,11 @@
 // ==UserScript==
 // @name         RE-Remake for AI Studio
-// @namespace    https://github.com/darthalex2014/Remake-For-Ai-Studio
-// @version      2.0.0-re.1
-// @description  Remake for Google AI Studio
-// @author       WyccStreams aka Alex(GoD) aka darthalex2014
-// @copyright    2026, WyccStreams aka Alex(GoD) aka darthalex2014
+// @namespace    RE-Remake-AI-Studio
+// @version      0.5.0
+// @description  Independent 60FPS local workspace mode switcher for Google AI Studio — de-bloated, TrustedHTML-safe, and RPC-hardened fork of Remake for AI Studio (upstream v2.0.0).
+// @author       RE-Remake-AI-Studio (based on Remake for AI Studio by WyccStreams / darthalex2014)
+// @copyright    2026, RE-Remake-AI-Studio; upstream Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014
 // @license      PolyForm-Noncommercial-1.0.0
-// @homepageURL  https://github.com/darthalex2014/Remake-For-Ai-Studio
-// @supportURL   https://github.com/darthalex2014/Remake-For-Ai-Studio/issues
 // @match        https://aistudio.google.com/*
 // @noframes
 // @run-at       document-start
@@ -15,7 +13,7 @@
 // ==/UserScript==
 
 /*!
- * Remake for AI Studio
+ * RE-Remake for AI Studio (noncommercial derivative of Remake for AI Studio v2.0.0)
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014 (https://github.com/darthalex2014/Remake-For-Ai-Studio)
  *

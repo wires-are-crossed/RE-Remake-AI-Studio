@@ -20,6 +20,9 @@ const FORBIDDEN_PATTERNS = [
 
 const REQUIRED_DIRECTIVES = [
   { label: '@name RE-Remake for AI Studio', regex: /^\/\/\s+@name\s+RE-Remake for AI Studio\s*$/m },
+  { label: '@namespace RE-Remake-AI-Studio', regex: /^\/\/\s+@namespace\s+RE-Remake-AI-Studio\s*$/m },
+  { label: '@version SemVer', regex: /^\/\/\s+@version\s+\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\s*$/m },
+  { label: '@license PolyForm-Noncommercial-1.0.0', regex: /^\/\/\s+@license\s+PolyForm-Noncommercial-1\.0\.0\s*$/m },
   { label: '@grant none', regex: /^\/\/\s+@grant\s+none\s*$/m },
   { label: '@noframes', regex: /^\/\/\s+@noframes\s*$/m },
   { label: '@run-at document-start', regex: /^\/\/\s+@run-at\s+document-start\s*$/m },
@@ -29,6 +32,9 @@ const REQUIRED_DIRECTIVES = [
 const FORBIDDEN_DIRECTIVES = [
   { label: '@downloadURL', regex: /^\/\/\s+@downloadURL\b/ },
   { label: '@updateURL', regex: /^\/\/\s+@updateURL\b/ },
+  { label: 'legacy 2.0.0-re version', regex: /^\/\/\s+@version\s+2\.0\.0-re\b/ },
+  { label: 'upstream @supportURL', regex: /^\/\/\s+@supportURL\s+https:\/\/github\.com\/darthalex2014\/Remake-For-Ai-Studio/ },
+  { label: 'upstream @homepageURL', regex: /^\/\/\s+@homepageURL\s+https:\/\/github\.com\/darthalex2014\/Remake-For-Ai-Studio/ },
 ];
 
 const REQUIRED_LICENSE_MARKERS = [

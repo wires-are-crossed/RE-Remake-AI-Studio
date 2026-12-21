@@ -14,6 +14,7 @@
   const MEDIA_THUMB_KEY_PREFIX = 'mthumb_';
 
   const DEFAULT_PREFS = {
+    autoOpenWorkspace: false,
     modelId: 'models/gemini-3.5-flash-lite',
     thinkingLevel: null,
     thinkingLevelsByModel: {},

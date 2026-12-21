@@ -16,7 +16,7 @@
     const text = String(msg || '').trim();
     if (!text) return;
     if (!toastEl || !toastEl.isConnected) {
-      const host = document.getElementById('__zero_root') || document.body || document.documentElement;
+      const host = document.getElementById('__zero_portal') || document.getElementById('__zero_root') || document.body || document.documentElement;
       if (!host) return;
       toastEl = h('div', { className: 'zs-toast', role: 'status', 'aria-live': 'polite' });
       host.appendChild(toastEl);
