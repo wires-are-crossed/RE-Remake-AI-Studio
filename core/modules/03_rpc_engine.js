@@ -35,23 +35,16 @@
     ctImgInlineKey: '',
     ctFileInlineKey: '',
     ctAudInlineKey: '',
-    ctYtObjKey: '',
-    ctYtStartKey: '',
-    ctYtEndKey: '',
     ctBytesKey: '',
     ctDriveKeySet: false,
-    ctYtMetaKeysSet: false,
     genAccessTokenFn: null,
     genAccessTokenReqFn: null,
     driveToken: '',
     driveTokenExpTs: 0,
     accountInfo: null,
-    sttFn: null,
-    sttKey: '',
     modelsFetched: false,
     liveFy: null,
     models: [],
-    imageModels: [],
     waaReady: false,
     siteWiped: false,
     warmupTimer: null,
@@ -79,8 +72,6 @@
     statusText: 'Connecting RPC...',
     statusTone: 'wait',
     errorText: '',
-    uxFyProp: '',
-    uxAaProp: '',
   };
 
   const STREAM_STALL_TIMEOUT_MS = 240000;
@@ -140,91 +131,6 @@
     return '';
   }
 
-  function extractDiProps(src, fyKey, aaKey) {
-    const fyRe = new RegExp(`this\\.([\\w$]+)\\s*=\\s*(?:_\\.[\\w$]+)\\(_\\.${escRe(fyKey)}(?:\\s*,|\\))`);
-    const aaRe = new RegExp(`this\\.([\\w$]+)\\s*=\\s*(?:_\\.[\\w$]+)\\(_\\.${escRe(aaKey)}(?:\\s*,|\\))`);
-    const mf = src.match(fyRe);
-    const ma = src.match(aaRe);
-    if (!mf || !ma) return null;
-    return { fyProp: mf[1], aaProp: ma[1] };
-  }
-
-  function resolveSttProps(ns, force = false) {
-    if (!ns) return false;
-    if (!force && state.uxFyProp && state.uxAaProp) return true;
-    const fyCtor = state.fyCls || (state.liveFy && state.liveFy.constructor);
-    const aaCtor = (state.aa && state.aa.constructor) || state.aaCls;
-    const fyKey = findNsKey(ns, fyCtor);
-    const aaKey = findNsKey(ns, aaCtor);
-    if (!fyKey || !aaKey) return false;
-
-    const fyNeedle = `_.${fyKey}`;
-    const aaNeedle = `_.${aaKey}`;
-    const keys = Object.keys(ns);
-
-    // 1. Точный поиск через вызывающий класс STT-функции (например _.KX -> _.IFf(a.ia, b) -> this.ia = _.m(_.JX))
-    let traced = null;
-    if (state.sttKey) {
-      const sttCallRe = new RegExp(`(?:_\\.)?${escRe(state.sttKey)}\\((?:this|[\\w$]+)\\.([\\w$]+)\\s*,`);
-      for (let i = 0; i < keys.length && !traced; i++) {
-        const k = keys[i];
-        const fn = ns[k];
-        if (typeof fn !== 'function') continue;
-        let callerSrc = '';
-        try { callerSrc = Function.prototype.toString.call(fn); } catch (_) { continue; }
-        const cm = callerSrc.match(sttCallRe);
-        if (!cm) continue;
-        const holderProp = cm[1];
-        const holderRe = new RegExp(`this\\.${escRe(holderProp)}\\s*=\\s*_\\.[\\w$]+\\(_\\.([\\w$]+)`);
-        for (let j = 0; j < keys.length && !traced; j++) {
-          const cf = ns[keys[j]];
-          if (typeof cf !== 'function') continue;
-          let cSrc = '';
-          try { cSrc = Function.prototype.toString.call(cf); } catch (_) { continue; }
-          if (!cSrc.includes(`this.${holderProp}=`)) continue;
-          const hm = cSrc.match(holderRe);
-          if (!hm || typeof ns[hm[1]] !== 'function') continue;
-          let hSrc = '';
-          try { hSrc = Function.prototype.toString.call(ns[hm[1]]); } catch (_) { continue; }
-          if (hSrc.includes(fyNeedle) && hSrc.includes(aaNeedle)) {
-            traced = extractDiProps(hSrc, fyKey, aaKey);
-          }
-        }
-      }
-    }
-
-    // 2. Эвристический фоллбэк: минимальный DI-класс без привязки к имени _.m
-    let best = traced ? { fyProp: traced.fyProp, aaProp: traced.aaProp, score: -1 } : null;
-    if (!best) {
-      for (let i = 0; i < keys.length; i++) {
-        const fn = ns[keys[i]];
-        if (typeof fn !== 'function') continue;
-        let s = '';
-        try { s = Function.prototype.toString.call(fn); } catch (_) { continue; }
-        if (!s.includes(fyNeedle) || !s.includes(aaNeedle)) continue;
-        if (s.includes('extends') || s.includes('_.N(')) continue;
-        const props = extractDiProps(s, fyKey, aaKey);
-        if (!props) continue;
-        const injectCalls = (s.match(/_\.[\w$]+\(_\./g) || []).length;
-        const isMinimal = injectCalls === 2 && !s.includes('new ');
-        if (!isMinimal && s.length >= 220) continue;
-        const score = (isMinimal ? 0 : 1000) + s.length;
-        if (!best || score < best.score) {
-          best = { score, fyProp: props.fyProp, aaProp: props.aaProp };
-          if (isMinimal && s.length < 95) break;
-        }
-      }
-    }
-
-    if (!best) return false;
-    state.uxFyProp = best.fyProp;
-    state.uxAaProp = best.aaProp;
-    const cache = window.__aisZeroRpcCache || (window.__aisZeroRpcCache = {});
-    cache.uxFyProp = best.fyProp;
-    cache.uxAaProp = best.aaProp;
-    return true;
-  }
-
   function scanNs(ns) {
     if (!ns || typeof ns !== 'object') return;
     state.ns = ns;
@@ -232,9 +138,8 @@
     if (keys.length === lastNsLen && state.ey && state.aa && state.fyCls && state.reqCls &&
         state.waaTokenFn && state.zaFn && state.listModelsFn && state.lmReqCls &&
         state.countTokensFn && state.ctClientProp && state.ctTypeKey &&
-        state.ctDriveKeySet && state.ctYtMetaKeysSet &&
-        state.qmFn && state.modelProtoCls && state.sttFn &&
-        state.uxFyProp && state.uxAaProp) {
+        state.ctDriveKeySet &&
+        state.qmFn && state.modelProtoCls) {
       return;
     }
     lastNsLen = keys.length;
@@ -280,7 +185,6 @@
         }
         const imgSeg = sliceSwitchCase(s, 'image');
         const fileSeg = sliceSwitchCase(s, 'file');
-        const ytSeg = sliceSwitchCase(s, 'youtube');
         const audSeg = sliceSwitchCase(s, 'audio');
 
         let gotImgInline = false;
@@ -302,10 +206,6 @@
             break;
           }
         }
-        const mYt = ytSeg.match(/\(([\w$]+)\s*=\s*[\w$]+\.([\w$]+)\)\s*==\s*null\s*\|\|\s*!\1\.videoId/)
-          || ytSeg.match(/\(([\w$]+)\s*=\s*[\w$]+\.([\w$]+)\)\s*==\s*null\s*\?\s*[^:]+\s*:\s*\1\.videoId/)
-          || ytSeg.match(/[\w$]+\.([\w$]+)\.videoId\b/);
-        if (mYt) state.ctYtObjKey = mYt[2] || mYt[1];
         for (const [objK, valK] of extractInlinePair(audSeg)) {
           if (valK === 'id') {
             state.ctDriveKey = state.ctDriveKey || objK;
@@ -319,32 +219,11 @@
           state.ctDriveKeySet = true;
         }
       }
-      if (!state.ctYtMetaKeysSet && s.length < 4500 && s.includes('.videoId===') && s.includes('.fps')) {
-        const vPos = s.indexOf('.videoId===');
-        const tailSeg = vPos >= 0 ? s.slice(vPos, vPos + 280) : s;
-        const colonPos = tailSeg.indexOf(':');
-        const eqClause = colonPos >= 0 ? tailSeg.slice(0, colonPos) : tailSeg;
-        const eqProps = [];
-        const skipProps = new Set(['videoId', 'fps', 'mediaProcessing', 'displayName']);
-        for (const mEq of eqClause.matchAll(/([\w$]+)\.([\w$]+)===(?!\1\b)[\w$]+\.\2\b/g)) {
-          const prop = mEq[2];
-          if (!skipProps.has(prop) && !eqProps.includes(prop)) eqProps.push(prop);
-        }
-        if (eqProps.length >= 2) {
-          state.ctYtStartKey = eqProps[0];
-          state.ctYtEndKey = eqProps[1];
-          state.ctYtMetaKeysSet = true;
-        }
-      }
       if (!state.genAccessTokenFn && s.includes('MakerSuiteService/GenerateAccessToken')) {
         state.genAccessTokenFn = fn;
       }
       if (!state.genAccessTokenReqFn && s.length < 180 && s.includes('"users/me"')) {
         state.genAccessTokenReqFn = fn;
-      }
-      if (!state.sttFn && (s.includes('ERROR_NO_AUDIO') || s.includes('MakerSuiteService/GeminiSpeechToText'))) {
-        state.sttFn = fn;
-        state.sttKey = k;
       }
       if (state.listModelsKey && (!state.qmFn || !state.modelProtoCls) && s.includes(state.listModelsKey + '(') && fn.prototype) {
         for (const pm of Object.getOwnPropertyNames(fn.prototype)) {
@@ -542,7 +421,6 @@
         }
       }
     }
-    if (!state.uxFyProp || !state.uxAaProp) resolveSttProps(ns);
     installFastChecksumWrappers(ns);
   }
 
@@ -680,8 +558,6 @@
         state.baseUrl = cache.baseUrl || state.baseUrl;
       }
       if (cache.aa && !state.aa) state.aa = cache.aa;
-      if (cache.uxFyProp && !state.uxFyProp) state.uxFyProp = cache.uxFyProp;
-      if (cache.uxAaProp && !state.uxAaProp) state.uxAaProp = cache.uxAaProp;
       if (state.ey && state.aa) onTransportCaptured();
     };
     const existing = window.default_MakerSuite || window.__ais?.getNs?.();
@@ -727,9 +603,8 @@
       if (state.ey && state.aa && state.fyCls && state.reqCls && state.waaTokenFn && state.zaFn &&
           state.listModelsFn && state.lmReqCls && state.modelsFetched &&
           state.countTokensFn && state.ctClientProp && state.ctTypeKey &&
-          state.ctDriveKeySet && state.ctYtMetaKeysSet &&
-          state.qmFn && state.modelProtoCls && state.sttFn &&
-          state.uxFyProp && state.uxAaProp &&
+          state.ctDriveKeySet &&
+          state.qmFn && state.modelProtoCls &&
           (!state.lastRawModelsPayload || state.modelProtos.size > 0)) {
         clearInterval(hookScanTimer);
         hookScanTimer = null;
@@ -834,8 +709,6 @@
     cache.urlProp = state.urlProp;
     cache.baseUrl = state.baseUrl;
     if (state.aa) cache.aa = state.aa;
-    if (state.uxFyProp) cache.uxFyProp = state.uxFyProp;
-    if (state.uxAaProp) cache.uxAaProp = state.uxAaProp;
     const fy = Object.create(state.fyCls.prototype);
     fy[state.eyProp] = state.ey;
     fy[state.urlProp] = state.baseUrl;
@@ -1261,8 +1134,6 @@
 
   function filterParsedModels(rawList) {
     const outCandidates = [];
-    const imgOut = [];
-    const ttsOut = [];
     for (const item of rawList || []) {
       const a = unwrapVal(item);
       if (!Array.isArray(a) || typeof a[0] !== 'string') continue;
@@ -1274,29 +1145,6 @@
       const rawLevels = Array.isArray(thSpec?.[6]) ? thSpec[6].filter(x => typeof x === 'number') : [];
       const defLevel = typeof thSpec?.[5] === 'number' ? thSpec[5] : (rawLevels[0] ?? null);
       if (defLevel && rawLevels.length && !rawLevels.includes(defLevel)) rawLevels.push(defLevel);
-
-      if (/-tts\b/i.test(a[0]) && !/transcribe/i.test(a[0])) {
-        ttsOut.push({
-          id: a[0],
-          name: a[3] || a[0].replace(/^models\//, ''),
-        });
-      }
-
-      if (
-        cats.includes(15)
-        && !/robotics|tts|transcribe|live|decision|embedding/i.test(a[0])
-      ) {
-        imgOut.push({
-          id: a[0],
-          name: a[3] || a[0].replace(/^models\//, ''),
-          defaultTemp: typeof a[8] === 'number' ? a[8] : 1,
-          defaultTopP: typeof a[9] === 'number' ? a[9] : 0.95,
-          thinkingLevels: rawLevels,
-          defaultThinkingLevel: defLevel,
-          thinkingSpec: thSpec,
-          cats,
-        });
-      }
 
       const isGeminiId = /^models\/gemini-/i.test(a[0]);
       const isGemmaId = /^models\/gemma-/i.test(a[0]);
@@ -1324,7 +1172,7 @@
     const strictGeminiCount = outCandidates.filter(m => m._strictPass && /^models\/gemini-/i.test(m.id)).length;
     const chosen = strictGeminiCount >= 2 ? outCandidates.filter(m => m._strictPass) : outCandidates;
     const out = chosen.map(({ _strictPass, ...rest }) => rest);
-    return { out, imgOut, ttsOut, strictGeminiCount, usedFallback: strictGeminiCount < 2 && outCandidates.length > 0 };
+    return { out, strictGeminiCount, usedFallback: strictGeminiCount < 2 && outCandidates.length > 0 };
   }
 
   function hydrateModelProtos(resp = state.lastRawModelsPayload) {
@@ -1376,15 +1224,7 @@
       rawList = unwrapVal(rootArr[0]) || (Array.isArray(parsed) && Array.isArray(parsed[0]) && typeof parsed[0][0] === 'string' ? parsed : []);
     }
 
-    const { out, imgOut, ttsOut } = filterParsedModels(rawList);
-    if (imgOut.length) {
-      state.imageModels = imgOut;
-      Z.emit('imageModels:loaded', imgOut);
-    }
-    if (ttsOut.length) {
-      state.ttsModels = ttsOut;
-      Z.emit('ttsModels:loaded', ttsOut);
-    }
+    const { out } = filterParsedModels(rawList);
     if (out.length) {
       state.models = out;
       state.modelsFetched = true;
@@ -2683,18 +2523,6 @@
             if (!a || a.hidden) continue;
             if (a.kind === 'text') {
               parts.push([null, formatTextAttachmentForModel(a)]);
-            } else if (a.kind === 'youtube') {
-              const ytUrl = a.url || (a.youtubeId ? `https://www.youtube.com/watch?v=${a.youtubeId}` : '');
-              if (ytUrl) {
-                const part = new Array(7).fill(null);
-                part[6] = ['video/*', ytUrl];
-                const vm = buildVideoMetadataPart(a);
-                if (vm) {
-                  while (part.length < 16) part.push(null);
-                  part[15] = vm;
-                }
-                parts.push(part);
-              }
             } else if (a.kind === 'image' || a.kind === 'pdf' || a.kind === 'video' || a.kind === 'audio') {
               const curAcctEmail = String(getAccountInfo()?.email || '').trim();
               const foreignDrive = isDriveForeignToAccount(a);
@@ -2724,28 +2552,13 @@
               if (!activeDriveId && !a.mediaId && foreignDrive) {
                 throw new Error(`"${a.name || 'file'}" belongs to ${a.driveOwner} on Google Drive and has no local copy in IndexedDB.`);
               }
-              const vm = (a.kind === 'video') ? buildVideoMetadataPart(a) : null;
               if (activeDriveId) {
-                if (vm) {
-                  const part = new Array(16).fill(null);
-                  part[5] = [activeDriveId];
-                  part[15] = vm;
-                  parts.push(part);
-                } else {
-                  parts.push([null, null, null, null, null, [activeDriveId]]);
-                }
+                parts.push([null, null, null, null, null, [activeDriveId]]);
               } else if (a.mediaId) {
                 if (overInline) throw new Error(`File "${a.name || 'file'}" exceeds 25 MB inline limit and failed Drive upload.`);
                 const b64 = await Z.db.getMediaBase64(a.mediaId);
                 if (b64) {
-                  if (vm) {
-                    const part = new Array(16).fill(null);
-                    part[2] = [a.mimeType || 'application/octet-stream', b64];
-                    part[15] = vm;
-                    parts.push(part);
-                  } else {
-                    parts.push([null, null, [a.mimeType || 'application/octet-stream', b64]]);
-                  }
+                  parts.push([null, null, [a.mimeType || 'application/octet-stream', b64]]);
                 }
                 if (masterJob.cancelled) return;
               }
@@ -3682,68 +3495,29 @@
     return false;
   }
 
-  function buildVideoMetadataPart(att) {
-    if (!att) return null;
-    const sRaw = att.startSec;
-    const eRaw = att.endSec;
-    const fRaw = att.fps;
-    const sSec = (sRaw != null && Number.isFinite(Number(sRaw)) && Number(sRaw) >= 0) ? Math.round(Number(sRaw)) : null;
-    const eSec = (eRaw != null && Number.isFinite(Number(eRaw)) && Number(eRaw) > 0) ? Math.round(Number(eRaw)) : null;
-    const fps = (fRaw != null && Number.isFinite(Number(fRaw)) && Number(fRaw) >= 1 && Number(fRaw) <= 24) ? Math.round(Number(fRaw)) : null;
-    if (eSec === null && (sSec === null || sSec <= 0) && fps === null) return null;
-    const out = [sSec !== null && (sSec > 0 || eSec !== null) ? [sSec] : null, eSec !== null ? [eSec] : null];
-    if (fps !== null) out.push(fps);
-    return out;
-  }
-
   async function countMediaTokensExact(att, modelId = null) {
     const ns = state.ns || window.default_MakerSuite;
-    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey || !state.ctDriveKeySet || !state.ctYtMetaKeysSet)) scanNs(ns);
+    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey || !state.ctDriveKeySet)) scanNs(ns);
     if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
       if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
       hydrateModelProtos();
     }
     if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey) return null;
     const k = String(att?.kind || '');
-    if (!att || (k !== 'image' && k !== 'pdf' && k !== 'video' && k !== 'audio' && k !== 'youtube')) return null;
+    if (!att || (k !== 'image' && k !== 'pdf' && k !== 'video' && k !== 'audio')) return null;
     const mid = modelId || Z.db?.store?.prefs?.modelId;
     let mProto = state.modelProtos.get(mid);
     if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
     if (!mProto) return null;
-
-    const sSec = (att.startSec != null && Number.isFinite(Number(att.startSec)) && Number(att.startSec) >= 0) ? Math.round(Number(att.startSec)) : null;
-    const eSec = (att.endSec != null && Number.isFinite(Number(att.endSec)) && Number(att.endSec) > 0) ? Math.round(Number(att.endSec)) : null;
-    const fpsVal = (att.fps != null && Number.isFinite(Number(att.fps)) && Number(att.fps) >= 1 && Number(att.fps) <= 24) ? Math.round(Number(att.fps)) : null;
 
     const typeKey = state.ctTypeKey || 'Bb';
     const chunk = {
       id: 'ct_m_' + Math.random().toString(36).slice(2, 8),
       role: 'user',
     };
-    let needsClientScale = false;
-    if (k === 'youtube') {
-      const ytId = att.youtubeId || Z.dom?.parseYouTubeUrlInfo?.(att.url || '', true)?.videoId || '';
-      if (!ytId) return null;
-      chunk[typeKey] = 'youtube';
-      const ytObj = { videoId: ytId };
-      if (eSec !== null || (sSec !== null && sSec > 0)) {
-        if (sSec !== null) ytObj[state.ctYtStartKey || 'fk'] = sSec;
-        if (eSec !== null) ytObj[state.ctYtEndKey || 'Vk'] = eSec;
-      }
-      if (fpsVal !== null) ytObj.fps = fpsVal;
-      chunk[state.ctYtObjKey || 'od'] = ytObj;
-    } else if (att.driveId && !isDriveForeignToAccount(att)) {
+    if (att.driveId && !isDriveForeignToAccount(att)) {
       chunk[typeKey] = k === 'image' ? 'image' : (k === 'video' ? 'video' : (k === 'audio' ? 'audio' : 'file'));
       chunk[state.ctDriveKey || 'xb'] = { id: att.driveId };
-      if (k === 'video' && (eSec !== null || (sSec !== null && sSec > 0) || fpsVal !== null)) {
-        const vmObj = {};
-        if (eSec !== null || (sSec !== null && sSec > 0)) {
-          if (sSec !== null) vmObj[state.ctYtStartKey || 'fk'] = sSec;
-          if (eSec !== null) vmObj[state.ctYtEndKey || 'Vk'] = eSec;
-        }
-        if (fpsVal !== null) vmObj.fps = fpsVal;
-        chunk[state.ctYtObjKey || 'od'] = vmObj;
-      }
     } else {
       if (Number(att.size) > 25 * 1024 * 1024) {
         att._countErr = isDriveForeignToAccount(att)
@@ -3759,27 +3533,13 @@
         : (k === 'audio' ? (state.ctAudInlineKey || 'Jk') : (state.ctFileInlineKey || 'Ed'));
       const defMime = k === 'image' ? 'image/png' : (k === 'video' ? 'video/mp4' : (k === 'audio' ? 'audio/mpeg' : 'application/pdf'));
       chunk[inlineKey] = { [state.ctBytesKey || 'rc']: b64, mimeType: att.mimeType || defMime };
-      if (k === 'video' && (fpsVal !== null && fpsVal > 1 || eSec !== null || (sSec !== null && sSec > 0))) {
-        needsClientScale = true;
-      }
     }
     try {
       const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
       const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => 3 });
-      let num = Number(val);
+      const num = Number(val);
       delete att._countErr;
       if (!Number.isFinite(num) || num < 0) return null;
-      if (needsClientScale) {
-        const dur = Number(att.duration) > 0 ? Number(att.duration) : 0;
-        let clipRatio = 1;
-        if (dur > 0 && (eSec !== null || (sSec !== null && sSec > 0))) {
-          const stSec = Math.min(dur, Math.max(0, sSec || 0));
-          const enSec = eSec !== null ? Math.min(dur, Math.max(stSec + 0.5, eSec)) : dur;
-          clipRatio = Math.max(0.05, Math.min(1, (enSec - stSec) / dur));
-        }
-        const fMul = fpsVal !== null ? fpsVal : 1;
-        num = Math.max(1, num * clipRatio * fMul);
-      }
       return Math.round(num);
     } catch (err) {
       if (isRateLimitErr(err)) {
@@ -3791,49 +3551,6 @@
       if (msg) att._countErr = msg;
       return null;
     }
-  }
-
-  async function transcribeAudioBlob(blob) {
-    const ns = state.ns || window.default_MakerSuite;
-    if (ns && (!state.sttFn || !state.uxFyProp || !state.uxAaProp)) scanNs(ns);
-    if (ns && (!state.uxFyProp || !state.uxAaProp)) resolveSttProps(ns);
-    if (!state.liveFy || !state.aa || !state.sttFn) {
-      throw new Error('Speech-to-Text RPC is unavailable right now');
-    }
-    if (!state.uxFyProp || !state.uxAaProp) {
-      throw new Error('Speech-to-Text binding properties could not be resolved');
-    }
-    if (!blob || blob.size === 0) return '';
-    try {
-      const aaReady = getAaReadyPromise(state.aa);
-      if (aaReady) await aaReady;
-    } catch (_) {}
-    const invokeStt = async () => {
-      const caller = { [state.uxFyProp]: state.liveFy, [state.uxAaProp]: state.aa };
-      return await state.sttFn(caller, blob);
-    };
-    let resp;
-    let reResolvedProps = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        resp = await invokeStt();
-        break;
-      } catch (err) {
-        const msg = String(err?.message || err);
-        if (!reResolvedProps && err instanceof TypeError && ns) {
-          reResolvedProps = true;
-          if (resolveSttProps(ns, true)) continue;
-        }
-        if ((msg.includes('403') || msg.includes('permission')) && attempt < 2) {
-          await new Promise(r => setTimeout(r, attempt === 0 ? 1200 : 2200));
-        } else {
-          throw err;
-        }
-      }
-    }
-    const arr = unwrapVal(resp) || [];
-    const txt = typeof arr[0] === 'string' ? arr[0] : '';
-    return txt === 'ERROR_NO_AUDIO' ? '' : txt;
   }
 
   function diagnoseGoogleDeps() {
@@ -3853,22 +3570,16 @@
       ['countTokensFn', state.countTokensFn],
       ['genAccessTokenFn', state.genAccessTokenFn],
       ['genAccessTokenReqFn', state.genAccessTokenReqFn],
-      ['sttFn', state.sttFn],
     ];
     const requiredProps = [
       ['eyProp', state.eyProp],
       ['urlProp', state.urlProp],
-      ['uxFyProp', state.uxFyProp],
-      ['uxAaProp', state.uxAaProp],
       ['ctClientProp', state.ctClientProp],
       ['ctTypeKey', state.ctTypeKey],
       ['ctDriveKey', state.ctDriveKey],
       ['ctImgInlineKey', state.ctImgInlineKey],
       ['ctFileInlineKey', state.ctFileInlineKey],
       ['ctAudInlineKey', state.ctAudInlineKey],
-      ['ctYtObjKey', state.ctYtObjKey],
-      ['ctYtStartKey', state.ctYtStartKey],
-      ['ctYtEndKey', state.ctYtEndKey],
       ['ctBytesKey', state.ctBytesKey],
     ];
     const missing = [];
@@ -3882,7 +3593,7 @@
       if (!v) missing.push(k);
     }
     const rpcEndpoints = {};
-    for (const ep of ['GenerateContent', 'GenerateImage', 'GenerateVideo', 'ListModels', 'CountTokens']) {
+    for (const ep of ['GenerateContent', 'ListModels', 'CountTokens']) {
       const m = findFyRpcMethod(ep);
       rpcEndpoints[ep] = m ? m.name : null;
     }
@@ -3931,7 +3642,6 @@
     deleteDriveFile,
     listDrivePromptFiles,
     getDriveFileMeta,
-    transcribeAudioBlob,
     runGeneration,
     runDualGeneration,
     stopGeneration,

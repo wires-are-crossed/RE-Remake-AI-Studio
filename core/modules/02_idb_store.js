@@ -26,8 +26,6 @@
     activeSystemId: 'pr_short',
     activeChatId: null,
     themeId: 'default',
-    customThemes: {},
-    themeOverrides: {},
     chatMaxWidthPx: 1000,
     userFontSizePx: 14,
     modelFontSizePx: 14,
@@ -37,16 +35,6 @@
     composerFontSizePx: 14,
     turnGapPx: 6,
     scrollbarWidthPx: 6,
-    chatBgId: 'builtin_slowpoke_google',
-    chatBgBlurPx: 0,
-    chatBgOpacity: 80,
-    bgOpUser: 85,
-    bgOpModel: 90,
-    bgOpThoughts: 70,
-    bgOpCode: 100,
-    bgOpComposer: 90,
-    bgOpSidebars: 75,
-    bgOpTopbar: 75,
     codeWrapLines: true,
     collapseAllCode: false,
     hideThoughtsCtx: false,
@@ -125,12 +113,6 @@
     folders: { chat: [], prompt: [] },
     prefs: { ...DEFAULT_PREFS },
     exactTokEntries: [],
-    bgs: [],
-    bgUrls: new Map(),
-    bgThumbUrls: new Map(),
-    styleRefs: [],
-    styleRefUrls: new Map(),
-    styleRefThumbUrls: new Map(),
     mediaUrls: new Map(),
     mediaThumbUrls: new Map(),
     existingMediaIds: new Set(),
@@ -148,8 +130,6 @@
   };
   const DRAFT_KEY_PREFIX = 'draft:';
   const DRAFT_ATT_KEY_PREFIX = 'draft_att:';
-  const BG_KEY_PREFIX = 'bg_img:';
-  const STYLE_REF_KEY_PREFIX = 'style_ref:';
   const TOKCACHE_KV_KEY = 'tokcache_v1';
   const DRIVE_MAP_KV_KEY = 'drive_map_v1';
   const SNIPPETS_KV_KEY = 'quick_snippets_v1';
@@ -453,8 +433,6 @@
       store.drafts.clear();
       store.draftAttachments.clear();
       store.driveMap.clear();
-      store.bgs = [];
-      store.styleRefs = [];
       store.exactTokEntries = [];
       store.snippets = [];
       store.folders = { chat: [], prompt: [] };
@@ -489,18 +467,6 @@
               if (sha && entry?.driveId) store.driveMap.set(sha, entry);
             }
           }
-        } else if (rec.key.startsWith(BG_KEY_PREFIX)) {
-          const v = rec.value;
-          if (v && v.id && v.blob) {
-            store.bgs.push(v);
-            if (v.coverUrl) store.bgThumbUrls.set(v.id, v.coverUrl);
-          }
-        } else if (rec.key.startsWith(STYLE_REF_KEY_PREFIX)) {
-          const v = rec.value;
-          if (v && v.id && v.blob) {
-            store.styleRefs.push(v);
-            if (v.coverUrl) store.styleRefThumbUrls.set(v.id, v.coverUrl);
-          }
         } else if (rec.key.startsWith(MEDIA_THUMB_KEY_PREFIX)) {
           const mid = rec.key.slice(MEDIA_THUMB_KEY_PREFIX.length);
           if (mid && typeof rec.value === 'string' && rec.value) {
@@ -508,9 +474,6 @@
           }
         }
       }
-      store.bgs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      store.styleRefs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      setTimeout(() => { warmKvImageThumbs().catch(() => {}); }, 1200);
 
       if (!chats.length && !prompts.length && !prefsRec) {
         const legacyChats = loadLegacyJson(LEGACY_CHATS_KEY);
@@ -645,35 +608,6 @@
         store.dirtyPrefs = true;
         await flushPendingSaves();
       }
-      if (!store.prefs.builtinBgV1) {
-        store.prefs.builtinBgV1 = true;
-        if (!store.prefs.chatBgId) {
-          store.prefs.chatBgId = Z.builtinBgs?.DEFAULT_BG_ID || 'builtin_slowpoke_google';
-        }
-        store.dirtyPrefs = true;
-        await flushPendingSaves();
-      }
-      if (!store.prefs.remakeOpacityV2) {
-        store.prefs.remakeOpacityV2 = true;
-        delete store.prefs.chatBgFitMode;
-        const p = store.prefs;
-        const untouched = p.chatBgOpacity === 100 && p.bgOpUser === 100 && p.bgOpModel === 100
-          && p.bgOpThoughts === 100 && p.bgOpCode === 100 && p.bgOpComposer === 100
-          && p.bgOpSidebars === 100 && p.bgOpTopbar === 100;
-        if (untouched) {
-          p.chatBgBlurPx = 0;
-          p.chatBgOpacity = 80;
-          p.bgOpUser = 85;
-          p.bgOpModel = 90;
-          p.bgOpThoughts = 70;
-          p.bgOpCode = 100;
-          p.bgOpComposer = 90;
-          p.bgOpSidebars = 75;
-          p.bgOpTopbar = 75;
-        }
-        store.dirtyPrefs = true;
-        await flushPendingSaves();
-      }
       syncActivePromptFromChat(store.chats.find(c => c.id === store.prefs.activeChatId));
 
       store.ready = true;
@@ -693,32 +627,19 @@
   function serializeAttachment(att) {
     if (!att || typeof att !== 'object') return null;
     const kRaw = att.kind;
-    const normKind = (kRaw === 'image' || kRaw === 'pdf' || kRaw === 'video' || kRaw === 'audio' || kRaw === 'youtube') ? kRaw : 'text';
+    const normKind = (kRaw === 'image' || kRaw === 'pdf' || kRaw === 'video' || kRaw === 'audio') ? kRaw : 'text';
     const out = {
       id: String(att.id || uid('att')),
       kind: normKind,
-      name: String(att.name || (normKind === 'youtube' ? (`YouTube · ${att.youtubeId || 'video'}`) : 'file')),
-      mimeType: String(att.mimeType || (normKind === 'youtube' ? 'video/youtube' : 'application/octet-stream')),
-      size: normKind === 'youtube' ? 0 : Math.max(0, Number(att.size) || 0),
+      name: String(att.name || 'file'),
+      mimeType: String(att.mimeType || 'application/octet-stream'),
+      size: Math.max(0, Number(att.size) || 0),
     };
     if (att.sha256) out.sha256 = String(att.sha256);
     if (att.mediaId) out.mediaId = String(att.mediaId);
     if (att.driveId) out.driveId = String(att.driveId);
     if (att.driveOwner) out.driveOwner = String(att.driveOwner);
-    if (out.kind === 'youtube') {
-      if (att.youtubeId) out.youtubeId = String(att.youtubeId);
-      if (att.url) out.url = String(att.url);
-    }
-    if (out.kind === 'youtube' || out.kind === 'video' || out.kind === 'audio') {
-      if (att.startSec != null && Number.isFinite(Number(att.startSec)) && Number(att.startSec) >= 0) {
-        out.startSec = Math.round(Number(att.startSec));
-      }
-      if (att.endSec != null && Number.isFinite(Number(att.endSec)) && Number(att.endSec) > 0) {
-        out.endSec = Math.round(Number(att.endSec));
-      }
-      if ((out.kind === 'youtube' || out.kind === 'video') && att.fps != null && Number.isFinite(Number(att.fps)) && Number(att.fps) >= 1 && Number(att.fps) <= 24) {
-        out.fps = Math.round(Number(att.fps));
-      }
+    if (out.kind === 'video' || out.kind === 'audio') {
       if (att.duration != null && Number.isFinite(Number(att.duration)) && Number(att.duration) > 0) {
         out.duration = Math.round(Number(att.duration) * 100) / 100;
       }
@@ -730,7 +651,6 @@
     if (out.kind === 'text') out.text = String(att.text ?? '');
     if (Number(att.tokenCount) > 0 && Number.isFinite(Number(att.tokenCount))) out.tokenCount = Math.round(Number(att.tokenCount));
     if (att.tokenExact) out.tokenExact = true;
-    if (att.tokenTcSig) out.tokenTcSig = String(att.tokenTcSig);
     if (att.mediaRes) out.mediaRes = Number(att.mediaRes);
     if (att.hidden) out.hidden = true;
     if (att.trimmed) out.trimmed = true;
@@ -1512,188 +1432,6 @@
     } catch (_) {}
   }
 
-  function listChatBgs() {
-    const builtins = Z.builtinBgs?.list || [];
-    return builtins.length ? [...builtins, ...store.bgs] : store.bgs;
-  }
-
-  function getChatBgUrl(id) {
-    if (!id) return '';
-    const builtin = Z.builtinBgs?.get?.(id);
-    if (builtin?.dataUrl) return builtin.dataUrl;
-    if (store.bgUrls.has(id)) return store.bgUrls.get(id) || '';
-    const rec = store.bgs.find(x => x.id === id);
-    if (!rec || !rec.blob) return '';
-    try {
-      const url = URL.createObjectURL(rec.blob);
-      store.bgUrls.set(id, url);
-      return url;
-    } catch (_) {
-      return '';
-    }
-  }
-
-  async function saveChatBg(fileOrBlob, nameOverride = '') {
-    await initDb();
-    if (!fileOrBlob || !store.db) return null;
-    const id = 'bg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
-    const mime = String(fileOrBlob.type || 'image/png');
-    const ext = mime.includes('/') ? mime.split('/')[1].replace(/[^a-z0-9]/gi, '').slice(0, 8) : 'png';
-    const name = String(nameOverride || fileOrBlob.name || `Background_${new Date().toISOString().slice(11, 19).replace(/:/g, '-')}.${ext || 'png'}`);
-    const rec = {
-      id,
-      name,
-      mime,
-      size: Number(fileOrBlob.size) || 0,
-      createdAt: Date.now(),
-      blob: fileOrBlob,
-    };
-    const tx = store.db.transaction(['kv'], 'readwrite');
-    tx.objectStore('kv').put({ key: BG_KEY_PREFIX + id, value: rec });
-    await txDone(tx);
-    store.bgs.unshift(rec);
-    getChatBgUrl(id);
-    ensureChatBgThumbUrl(id).catch(() => {});
-    Z.emit('bgs:changed');
-    return rec;
-  }
-
-  async function deleteChatBg(id) {
-    await initDb();
-    if (!id || !store.db || Z.builtinBgs?.get?.(id)) return;
-    const oldUrl = store.bgUrls.get(id);
-    if (oldUrl) {
-      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
-      store.bgUrls.delete(id);
-    }
-    store.bgThumbUrls.delete(id);
-    store.bgs = store.bgs.filter(x => x.id !== id);
-    const tx = store.db.transaction(['kv'], 'readwrite');
-    tx.objectStore('kv').delete(BG_KEY_PREFIX + id);
-    await txDone(tx);
-    let touchedChats = false;
-    for (const c of store.chats) {
-      if (c && c.chatBgId === id) {
-        delete c.chatBgId;
-        markChatDirty(c.id, false);
-        touchedChats = true;
-      }
-    }
-    if (store.prefs.chatBgId === id || touchedChats) {
-      if (store.prefs.chatBgId === id) {
-        store.prefs.chatBgId = Z.builtinBgs?.DEFAULT_BG_ID || '';
-        markPrefsDirty(true);
-      }
-      if (Z.themes?.applyThemeAndLayout) Z.themes.applyThemeAndLayout();
-      else Z.emit('theme:changed', store.prefs);
-    }
-    Z.emit('bgs:changed');
-  }
-
-  function getEffectiveChatBgId(chat = null) {
-    const target = chat || getActiveChat();
-    if (target && target.chatBgId !== undefined && target.chatBgId !== null) {
-      return String(target.chatBgId);
-    }
-    return store.prefs.chatBgId !== undefined ? String(store.prefs.chatBgId) : (Z.builtinBgs?.DEFAULT_BG_ID || '');
-  }
-
-  async function setChatBgForChat(bgId, targetChat = null) {
-    await initDb();
-    const target = targetChat || getActiveChat();
-    const nextVal = bgId ? String(bgId) : '';
-    if (target) {
-      target.chatBgId = nextVal;
-      await markChatDirty(target.id, false);
-    } else {
-      store.prefs.chatBgId = nextVal;
-      await markPrefsDirty(true);
-    }
-    if (!target || target.id === store.prefs.activeChatId) {
-      if (Z.themes?.applyThemeAndLayout) Z.themes.applyThemeAndLayout();
-      else Z.emit('theme:changed', store.prefs);
-    }
-    Z.emit('bgs:changed');
-    return nextVal;
-  }
-
-  async function setDefaultStarChatBg(bgId) {
-    await initDb();
-    const nextVal = bgId ? String(bgId) : '';
-    store.prefs.chatBgId = nextVal;
-    await markPrefsDirty(true);
-    if (Z.themes?.applyThemeAndLayout) Z.themes.applyThemeAndLayout();
-    else Z.emit('theme:changed', store.prefs);
-    Z.emit('bgs:changed');
-    return nextVal;
-  }
-
-  function listStyleRefs() {
-    return store.styleRefs;
-  }
-
-  function getStyleRefUrl(id) {
-    if (!id) return '';
-    if (store.styleRefUrls.has(id)) return store.styleRefUrls.get(id) || '';
-    const rec = store.styleRefs.find(x => x.id === id);
-    if (!rec || !rec.blob) return '';
-    try {
-      const url = URL.createObjectURL(rec.blob);
-      store.styleRefUrls.set(id, url);
-      return url;
-    } catch (_) {
-      return '';
-    }
-  }
-
-  async function saveStyleRef(fileOrBlob, nameOverride = '') {
-    await initDb();
-    if (!fileOrBlob || !store.db) return null;
-    const sha256 = await computeSha256Hex(fileOrBlob);
-    const existing = store.styleRefs.find(x => x.sha256 === sha256);
-    if (existing && existing.blob) {
-      getStyleRefUrl(existing.id);
-      return existing;
-    }
-    const id = 'sr_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
-    const mime = String(fileOrBlob.type || 'image/png');
-    const ext = mime.includes('/') ? mime.split('/')[1].replace(/[^a-z0-9]/gi, '').slice(0, 8) : 'png';
-    const name = String(nameOverride || fileOrBlob.name || `Style_${new Date().toISOString().slice(11, 19).replace(/:/g, '-')}.${ext || 'png'}`);
-    const rec = {
-      id,
-      sha256,
-      name,
-      mime,
-      size: Number(fileOrBlob.size) || 0,
-      createdAt: Date.now(),
-      blob: fileOrBlob,
-    };
-    const tx = store.db.transaction(['kv'], 'readwrite');
-    tx.objectStore('kv').put({ key: STYLE_REF_KEY_PREFIX + id, value: rec });
-    await txDone(tx);
-    store.styleRefs.unshift(rec);
-    getStyleRefUrl(id);
-    ensureStyleRefThumbUrl(id).catch(() => {});
-    Z.emit('styleRefs:changed');
-    return rec;
-  }
-
-  async function deleteStyleRef(id) {
-    await initDb();
-    if (!id || !store.db) return;
-    const oldUrl = store.styleRefUrls.get(id);
-    if (oldUrl) {
-      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
-      store.styleRefUrls.delete(id);
-    }
-    store.styleRefThumbUrls.delete(id);
-    store.styleRefs = store.styleRefs.filter(x => x.id !== id);
-    const tx = store.db.transaction(['kv'], 'readwrite');
-    tx.objectStore('kv').delete(STYLE_REF_KEY_PREFIX + id);
-    await txDone(tx);
-    Z.emit('styleRefs:changed');
-  }
-
   async function computeSha256Hex(blobOrBuf) {
     const ab = blobOrBuf instanceof ArrayBuffer
       ? blobOrBuf
@@ -1727,7 +1465,6 @@
 
   const mediaUrlLoadPromises = new Map();
   const mediaThumbLoadPromises = new Map();
-  const kvThumbLoadPromises = new Map();
   const thumbQueue = [];
   let thumbActiveCount = 0;
 
@@ -1787,90 +1524,6 @@
     } finally {
       try { srcBmp?.close?.(); } catch (_) {}
       try { scaledBmp?.close?.(); } catch (_) {}
-    }
-  }
-
-  function getCachedKvImageThumbUrl(id, { list, thumbMap, checkBuiltin = false }) {
-    if (!id) return '';
-    if (checkBuiltin) {
-      const builtin = Z.builtinBgs?.get?.(id);
-      if (builtin?.dataUrl) return builtin.dataUrl;
-    }
-    if (thumbMap.has(id)) return thumbMap.get(id) || '';
-    const rec = list.find(x => x.id === id);
-    if (rec?.coverUrl) {
-      thumbMap.set(id, rec.coverUrl);
-      return rec.coverUrl;
-    }
-    return '';
-  }
-
-  function ensureKvImageThumbUrl(kind, id, { list, thumbMap, kvPrefix, getFullUrl, checkBuiltin = false }) {
-    if (!id) return Promise.resolve('');
-    const cached = getCachedKvImageThumbUrl(id, { list, thumbMap, checkBuiltin });
-    if (cached) return Promise.resolve(cached);
-    const cacheKey = `${kind}:${id}`;
-    if (kvThumbLoadPromises.has(cacheKey)) return kvThumbLoadPromises.get(cacheKey);
-    const p = (async () => {
-      const rec = list.find(x => x.id === id);
-      if (!rec?.blob || rec.blob.size <= 0) return '';
-      const thumbUrl = await enqueueThumbTask(() => generateImageThumbDataUrl(rec.blob, rec.mime || rec.blob.type, 256, 8 * 1024));
-      if (thumbUrl) {
-        thumbMap.set(id, thumbUrl);
-        rec.coverUrl = thumbUrl;
-        try {
-          if (store.db) {
-            const tx = store.db.transaction(['kv'], 'readwrite');
-            tx.objectStore('kv').put({ key: kvPrefix + id, value: rec });
-            await txDone(tx);
-          }
-        } catch (_) {}
-        return thumbUrl;
-      }
-      const fullUrl = getFullUrl(id);
-      if (fullUrl) thumbMap.set(id, fullUrl);
-      return fullUrl;
-    })().catch(() => getFullUrl(id) || '').finally(() => {
-      kvThumbLoadPromises.delete(cacheKey);
-    });
-    kvThumbLoadPromises.set(cacheKey, p);
-    return p;
-  }
-
-  function getCachedChatBgThumbUrl(id) {
-    return getCachedKvImageThumbUrl(id, { list: store.bgs, thumbMap: store.bgThumbUrls, checkBuiltin: true });
-  }
-
-  function ensureChatBgThumbUrl(id) {
-    return ensureKvImageThumbUrl('bg', id, {
-      list: store.bgs,
-      thumbMap: store.bgThumbUrls,
-      kvPrefix: BG_KEY_PREFIX,
-      getFullUrl: getChatBgUrl,
-      checkBuiltin: true,
-    });
-  }
-
-  function getCachedStyleRefThumbUrl(id) {
-    return getCachedKvImageThumbUrl(id, { list: store.styleRefs, thumbMap: store.styleRefThumbUrls, checkBuiltin: false });
-  }
-
-  function ensureStyleRefThumbUrl(id) {
-    return ensureKvImageThumbUrl('sr', id, {
-      list: store.styleRefs,
-      thumbMap: store.styleRefThumbUrls,
-      kvPrefix: STYLE_REF_KEY_PREFIX,
-      getFullUrl: getStyleRefUrl,
-      checkBuiltin: false,
-    });
-  }
-
-  async function warmKvImageThumbs() {
-    for (const sr of store.styleRefs) {
-      if (sr?.id && !sr.coverUrl && sr.blob) await ensureStyleRefThumbUrl(sr.id);
-    }
-    for (const bg of store.bgs) {
-      if (bg?.id && !bg.coverUrl && bg.blob) await ensureChatBgThumbUrl(bg.id);
     }
   }
 
@@ -2178,41 +1831,11 @@
       };
     }).sort((a, b) => (b.size - a.size) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
 
-    let bgBytes = 0;
-    const effBgId = getEffectiveChatBgId();
-    const builtinRows = (Z.builtinBgs?.list || []).map((b) => ({
-      id: b.id,
-      name: b.name || 'Default Wallpaper',
-      mime: b.mime || 'image/webp',
-      size: Number(b.size) || 0,
-      createdAt: 0,
-      thumbUrl: b.dataUrl || '',
-      builtin: true,
-      active: b.id === effBgId,
-      isDefaultStar: b.id === store.prefs.chatBgId,
-    }));
-    const userBgRows = store.bgs.map((b) => {
-      const sz = Number(b.size || b.blob?.size || 0);
-      bgBytes += sz;
-      return {
-        id: b.id,
-        name: b.name || 'Background',
-        mime: b.mime || 'image/png',
-        size: sz,
-        createdAt: b.createdAt || 0,
-        thumbUrl: getCachedChatBgThumbUrl(b.id) || '',
-        builtin: false,
-        active: b.id === effBgId,
-        isDefaultStar: b.id === store.prefs.chatBgId,
-      };
-    }).sort((a, b) => (b.size - a.size) || ((b.createdAt || 0) - (a.createdAt || 0)));
-    const bgRows = [...builtinRows, ...userBgRows];
-
     let tokCacheBytes = 0;
     let otherKvBytes = 0;
     for (const kv of kvItems) {
       const k = String(kv?.key || '');
-      if (k.startsWith(BG_KEY_PREFIX) || k.startsWith(STYLE_REF_KEY_PREFIX) || k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX)) continue;
+      if (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX)) continue;
       const sz = jsonByteLen(kv);
       if (k === TOKCACHE_KV_KEY) tokCacheBytes += sz;
       else otherKvBytes += sz;
@@ -2264,7 +1887,7 @@
       };
     }).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-    const zeroTotalBytes = chatTextBytes + promptsBytes + bgBytes + imagesBytes + pdfsBytes + videosBytes + audiosBytes + tokCacheBytes + otherKvBytes;
+    const zeroTotalBytes = chatTextBytes + promptsBytes + imagesBytes + pdfsBytes + videosBytes + audiosBytes + tokCacheBytes + otherKvBytes;
     const browserUsageBytes = estimate?.usage || 0;
     const originOtherBytes = Math.max(0, browserUsageBytes - zeroTotalBytes);
 
@@ -2281,9 +1904,6 @@
       promptsCount: store.prompts.length,
       promptsBytes,
       promptRows,
-      bgCount: store.bgs.length,
-      bgBytes,
-      bgRows,
       imagesCount,
       imagesBytes,
       pdfsCount,
@@ -2332,21 +1952,6 @@
     getDraftAttachments,
     setDraftAttachments,
     saveKvImmediate,
-    listChatBgs,
-    getChatBgUrl,
-    getCachedChatBgThumbUrl,
-    ensureChatBgThumbUrl,
-    saveChatBg,
-    deleteChatBg,
-    getEffectiveChatBgId,
-    setChatBgForChat,
-    setDefaultStarChatBg,
-    listStyleRefs,
-    getStyleRefUrl,
-    getCachedStyleRefThumbUrl,
-    ensureStyleRefThumbUrl,
-    saveStyleRef,
-    deleteStyleRef,
     computeSha256Hex,
     blobToBase64,
     saveMediaBlob,

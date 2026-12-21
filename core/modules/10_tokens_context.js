@@ -1,11 +1,11 @@
-// >>>>>>>>>>>>>>>>>>>> MODULE: 10_tokens_stt.js >>>>>>>>>>>>>>>>>>>>
+// >>>>>>>>>>>>>>>>>>>> MODULE: 10_tokens_context.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 10: ТОЧНЫЙ ПОДСЧЁТ ТОКЕНОВ (Google CountTokens), СЖАТИЕ КОД-БЛОКОВ (10+10), СКРЫТИЕ МЫСЛЕЙ И ГОЛОСОВОЙ ВВОД === */
+/* === MODULE 10: EXACT TOKEN COUNTER (Google CountTokens), 10+10 CODE TRIMMING & THOUGHT HIDING === */
 (() => {
   'use strict';
 
   const Z = window.__aisZero;
-  if (!Z || !Z.registerModule('10_tokens_stt', { name: 'Token Counter, Code Trimmer & Voice Input' })) return;
+  if (!Z || !Z.registerModule('10_tokens_context', { name: 'Token Counter & Context Trimmer' })) return;
 
   const { h, makeSvg, ICONS } = Z.dom;
   const utf8Enc = new TextEncoder();
@@ -616,13 +616,8 @@
       };
     }
     hydrateExactCacheFromDb();
-    const tcSig = (att.kind === 'youtube' || att.kind === 'video' || att.kind === 'audio')
-      ? `|tc:${att.startSec ?? ''}:${att.endSec ?? ''}:${att.fps ?? ''}`
-      : '';
-    const baseMediaId = att.kind === 'youtube'
-      ? (att.youtubeId || att.url || att.id)
-      : (att.sha256 || att.driveId || att.mediaId || att.id);
-    const key = `${mid}|media|mr3|${att.kind}|${baseMediaId}${tcSig}`;
+    const baseMediaId = att.sha256 || att.driveId || att.mediaId || att.id;
+    const key = `${mid}|media|mr3|${att.kind}|${baseMediaId}`;
     if (Z.db?.isAttachmentCleared?.(att)) {
       return { tokens: 0, exact: true, cleared: true, key };
     }
@@ -631,33 +626,24 @@
       if (Number.isFinite(n) && n > 0) {
         att.tokenCount = n;
         att.tokenExact = true;
-        att.tokenTcSig = tcSig;
         att.mediaRes = 3;
-        return { tokens: n, exact: true, key, tcSig };
+        return { tokens: n, exact: true, key };
       }
       exactCache.delete(key);
     }
-    if (att.tokenExact && Number(att.tokenCount) > 0 && Number(att.mediaRes) === 3 && (att.tokenTcSig || '') === tcSig) {
+    if (att.tokenExact && Number(att.tokenCount) > 0 && Number(att.mediaRes) === 3) {
       exactCache.set(key, Number(att.tokenCount));
-      return { tokens: Number(att.tokenCount), exact: true, key, tcSig };
+      return { tokens: Number(att.tokenCount), exact: true, key };
     }
     const mr = Z.rpc?.getDefaultMediaResolutionForModel?.(mid) || 3;
     const perPage = mr === 3 ? 1120 : 560;
-    const fpsMul = (att.kind === 'youtube' || att.kind === 'video') && Number(att.fps) >= 1
-      ? Math.min(24, Math.round(Number(att.fps)))
-      : 1;
     let est;
     if (att.kind === 'image') {
       est = mr === 3 ? 1090 : 258;
-    } else if (att.kind === 'youtube' || att.kind === 'video') {
-      const sSec = (att.startSec != null && Number.isFinite(Number(att.startSec)) && Number(att.startSec) >= 0) ? Number(att.startSec) : 0;
-      const eSec = (att.endSec != null && Number.isFinite(Number(att.endSec)) && Number(att.endSec) > sSec)
-        ? Number(att.endSec)
-        : (Number(att.duration) > sSec ? Number(att.duration) : 0);
-      const baseVidEst = eSec > sSec
-        ? Math.max(258, Math.round((eSec - sSec) * 295))
-        : (att.kind === 'youtube' ? 2950 : Math.max(516, Math.round((Number(att.size) || 262144) / 300)));
-      est = Math.round(baseVidEst * fpsMul);
+    } else if (att.kind === 'video') {
+      est = Number(att.duration) > 0
+        ? Math.max(258, Math.round(Number(att.duration) * 295))
+        : Math.max(516, Math.round((Number(att.size) || 262144) / 300));
     } else if (att.kind === 'audio') {
       est = Number(att.duration) > 0
         ? Math.max(32, Math.round(Number(att.duration) * 32))
@@ -667,8 +653,8 @@
     } else {
       est = Math.max(perPage + 1, Math.round((Number(att.size) || 2048) / 60));
     }
-    const useStoredEst = Number(att.tokenCount) > 0 && Number(att.mediaRes) === mr && (att.tokenTcSig || '') === tcSig;
-    return { tokens: useStoredEst ? Number(att.tokenCount) : est, exact: false, key, tcSig };
+    const useStoredEst = Number(att.tokenCount) > 0 && Number(att.mediaRes) === mr;
+    return { tokens: useStoredEst ? Number(att.tokenCount) : est, exact: false, key };
   }
 
   const mediaTokInflight = new Map();
@@ -772,7 +758,7 @@
       for (let i = 0; i < atts.length; i++) {
         const a = atts[i];
         if (!a) continue;
-        attSig += `${a.id}:${a.hidden ? 1 : 0}:${a.trimmed ? 1 : 0}:${a.tokenCount || 0}:${a.startSec ?? ''}:${a.endSec ?? ''}:${a.fps ?? ''};`;
+        attSig += `${a.id}:${a.hidden ? 1 : 0}:${a.trimmed ? 1 : 0}:${a.tokenCount || 0};`;
       }
     }
     const memoKey = `${msg.role}|${msg.hidden ? 1 : 0}|${msg.thoughtHidden ?? ''}|${msg.shielded ? 1 : 0}|${msg.thoughtTokenCount || 0}|${(msg.omittedCodeBlocks || []).join(',')}|${modelId}|${hideTh ? 1 : 0}|${allowAnyModelFallback ? 1 : 0}|${exactResetVer}|${attSig}`;
@@ -1485,245 +1471,6 @@
     Z.turns?.syncPinnedSubheads?.();
   }
 
-  // ---------- 4. Голосовой ввод (1-в-1 Google STT + 5-полосный live canvas) ----------
-  function kBfPulse(a) {
-    return Math.pow(4 * a * (1 - a), 10);
-  }
-
-  function mountSttButton(btn) {
-    if (!btn || btn.__zsSttMounted) return;
-    btn.__zsSttMounted = true;
-
-    const icSpan = btn.querySelector('.zs-stt-ic');
-    const canvas = btn.querySelector('canvas');
-    const st = {
-      recording: false,
-      transcribing: false,
-      error: false,
-      audioCtx: null,
-      analyser: null,
-      freqBuf: null,
-      srcNode: null,
-      recorder: null,
-      chunks: [],
-      rafId: 0,
-      mimeType: 'audio/webm',
-    };
-
-    const syncBtnVisual = () => {
-      const busy = st.recording || st.transcribing;
-      btn.classList.toggle('is-recording', st.recording);
-      btn.classList.toggle('is-transcribing', st.transcribing);
-      btn.classList.toggle('is-error', st.error && !busy);
-      if (icSpan) {
-        icSpan.style.display = busy ? 'none' : 'inline-flex';
-        const svgPath = icSpan.querySelector('path');
-        if (svgPath) svgPath.setAttribute('d', st.error ? ICONS.warn : ICONS.mic);
-      }
-      if (canvas) {
-        canvas.style.display = busy ? 'block' : 'none';
-        const dpr = Math.max(1, window.devicePixelRatio || 1);
-        const w = Math.round(28 * dpr);
-        const hh = Math.round(28 * dpr);
-        if (canvas.width !== w || canvas.height !== hh) {
-          canvas.width = w;
-          canvas.height = hh;
-        }
-      }
-      btn.title = st.recording
-        ? 'Stop voice recording (click to transcribe via Google STT)'
-        : (st.transcribing ? 'Transcribing audio...' : (st.error ? 'Voice input error — click to retry' : 'Speech to text (Google STT)'));
-    };
-
-    const drawCanvasFrame = () => {
-      if (!st.recording && !st.transcribing) {
-        st.rafId = 0;
-        return;
-      }
-      if (canvas) {
-        const dpr = Math.max(1, window.devicePixelRatio || 1);
-        const w = canvas.width || Math.round(28 * dpr);
-        const hh = canvas.height || Math.round(28 * dpr);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, w, hh);
-          let hasSignal = false;
-          const sums = new Array(8).fill(0);
-          const counts = new Array(8).fill(0);
-
-          if (st.recording && st.analyser && st.freqBuf) {
-            st.analyser.getByteFrequencyData(st.freqBuf);
-            for (let i = 0; i < st.freqBuf.length; i++) {
-              if (st.freqBuf[i] > 1) hasSignal = true;
-              const v = st.freqBuf[i];
-              const bin = Math.min(7, Math.max(0, Math.floor(Math.log2(1 + i) / Math.log2(st.freqBuf.length) * 7)));
-              sums[bin] += v;
-              counts[bin]++;
-            }
-          }
-
-          if (st.recording && hasSignal) {
-            ctx.lineCap = 'round';
-            ctx.lineWidth = 2.6 * dpr;
-            ctx.strokeStyle = '#ff4d4d';
-            const cxStart = (w - 16 * dpr) / 2;
-            for (let c = 0; c < 5; c++) {
-              const avg = counts[c] ? (sums[c] / counts[c]) : 0;
-              const barH = Math.max(3 * dpr, Math.min(hh - 4 * dpr, (avg / 14) * dpr));
-              const x = cxStart + c * 4 * dpr;
-              ctx.beginPath();
-              ctx.moveTo(x, hh / 2 - barH / 2);
-              ctx.lineTo(x, hh / 2 + barH / 2);
-              ctx.stroke();
-            }
-          } else {
-            // Спокойные красные точки в тишине или пульсирующие синие во время транскрибации
-            const cxStart = (w - 16 * dpr) / 2;
-            const r = Math.max(1.2, 1.45 * dpr);
-            const tSec = performance.now() / 1000;
-            for (let c = 0; c < 5; c++) {
-              if (st.transcribing) {
-                const ph = (c * 2 * Math.PI) / 20 - tSec;
-                const a = 0.25 + 0.75 * kBfPulse(0.5 + 0.5 * Math.sin(ph));
-                ctx.fillStyle = `rgba(138, 180, 248, ${a.toFixed(2)})`;
-              } else {
-                ctx.fillStyle = '#ff4d4d';
-              }
-              ctx.beginPath();
-              ctx.arc(cxStart + c * 4 * dpr, hh / 2, r, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-        }
-      }
-      st.rafId = requestAnimationFrame(drawCanvasFrame);
-    };
-
-    const insertSpokenText = (rawText) => {
-      const spoken = String(rawText || '').trim();
-      if (!spoken) return;
-      const ta = Z.uiRefs?.composerTa;
-      if (!ta) return;
-      const cur = ta.value || '';
-      const s = Number.isInteger(ta.selectionStart) ? ta.selectionStart : cur.length;
-      const e = Number.isInteger(ta.selectionEnd) ? ta.selectionEnd : cur.length;
-      const before = cur.slice(0, s);
-      const after = cur.slice(e);
-      const needSpaceLeft = before.length > 0 && !/\s$/.test(before);
-      const needSpaceRight = after.length > 0 && !/^\s/.test(after);
-      const insertChunk = (needSpaceLeft ? ' ' : '') + spoken + (needSpaceRight ? ' ' : '');
-      const next = before + insertChunk + after;
-      const caret = (before + insertChunk).length;
-      ta.value = next;
-      try { ta.setSelectionRange(caret, caret); } catch (_) {}
-      if (ta.dataset?.zsVcActive !== '1') Z.dom.autoResize(ta, 18, 210);
-      ta.focus();
-      Z.ui?.saveActiveDraft?.(next);
-      scheduleDraftTokenRefresh();
-    };
-
-    const stopRecordingAndTranscribe = () => {
-      st.recording = false;
-      const rec = st.recorder;
-      if (!rec) {
-        syncBtnVisual();
-        return;
-      }
-      rec.onstop = async () => {
-        try { rec.stream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
-        try { st.srcNode?.disconnect?.(); } catch (_) {}
-        try { await st.audioCtx?.close?.(); } catch (_) {}
-        st.audioCtx = null;
-        st.analyser = null;
-        st.srcNode = null;
-        st.recorder = null;
-
-        const blob = new Blob(st.chunks, { type: st.mimeType });
-        st.chunks.length = 0;
-        if (!blob.size) {
-          st.transcribing = false;
-          syncBtnVisual();
-          return;
-        }
-        st.transcribing = true;
-        syncBtnVisual();
-        if (!st.rafId) st.rafId = requestAnimationFrame(drawCanvasFrame);
-        try {
-          const text = await Z.rpc.transcribeAudioBlob(blob);
-          if (text) insertSpokenText(text);
-          else Z.io?.showToast?.('No speech detected');
-        } catch (err) {
-          st.error = true;
-          Z.io?.showToast?.('Speech-to-Text: ' + String(err?.message || err));
-        } finally {
-          st.transcribing = false;
-          if (st.rafId) { cancelAnimationFrame(st.rafId); st.rafId = 0; }
-          syncBtnVisual();
-        }
-      };
-      try {
-        rec.stop();
-      } catch (_) {
-        st.transcribing = false;
-        syncBtnVisual();
-      }
-    };
-
-    const startRecording = async () => {
-      st.error = false;
-      st.recording = true;
-      syncBtnVisual();
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      } catch (err) {
-        st.recording = false;
-        st.error = true;
-        syncBtnVisual();
-        Z.io?.showToast?.('Microphone access denied or unavailable');
-        return;
-      }
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        st.audioCtx = new AC();
-        if (st.audioCtx.state === 'suspended') await st.audioCtx.resume().catch(() => {});
-        st.analyser = st.audioCtx.createAnalyser();
-        st.analyser.fftSize = 2048;
-        st.analyser.smoothingTimeConstant = 0.8;
-        st.freqBuf = new Uint8Array(st.analyser.frequencyBinCount);
-        st.srcNode = st.audioCtx.createMediaStreamSource(stream);
-        st.srcNode.connect(st.analyser);
-
-        st.mimeType = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm'))
-          ? 'audio/webm'
-          : (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
-        st.recorder = st.mimeType ? new MediaRecorder(stream, { mimeType: st.mimeType }) : new MediaRecorder(stream);
-        st.chunks.length = 0;
-        st.recorder.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) st.chunks.push(ev.data);
-        };
-        st.recorder.start();
-        if (!st.rafId) st.rafId = requestAnimationFrame(drawCanvasFrame);
-      } catch (err) {
-        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
-        st.recording = false;
-        st.error = true;
-        syncBtnVisual();
-        Z.io?.showToast?.('Voice recorder error: ' + String(err?.message || err));
-      }
-    };
-
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (st.transcribing) return;
-      if (st.recording) stopRecordingAndTranscribe();
-      else startRecording();
-    });
-
-    syncBtnVisual();
-  }
-
   Z.on('models:loaded', () => scheduleTokenRefresh(true));
   Z.on('chats:indexed', () => scheduleTokenRefresh(false));
   Z.on('chat:rendered', () => scheduleTokenRefresh(true));
@@ -1742,11 +1489,10 @@
 
   const initUiHooks = () => {
     hydrateExactCacheFromDb();
-    if (Z.uiRefs?.sttBtn) mountSttButton(Z.uiRefs.sttBtn);
     Z.ui?.syncBottomToggles?.();
     scheduleTokenRefresh(true);
   };
-  if (Z.uiRefs?.sttBtn || Z.uiRefs?.hdrTokBtn) {
+  if (Z.uiRefs?.hdrTokBtn) {
     initUiHooks();
   }
   Z.on('ui:mounted', initUiHooks);
@@ -1984,11 +1730,8 @@
     applyCollapseAllCode,
     applyHideThoughtsToggle,
   };
-  Z.stt = {
-    mountSttButton,
-  };
 })();
 
-// <<<<<<<<<<<<<<<<<<<< END MODULE: 10_tokens_stt.js <<<<<<<<<<<<<<<<<<<<
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 10_tokens_context.js <<<<<<<<<<<<<<<<<<<<
 
 

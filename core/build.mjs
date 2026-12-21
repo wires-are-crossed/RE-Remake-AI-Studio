@@ -22,11 +22,8 @@ export const MODULES = [
   '07_workspace_ui.js',
   '08_perf_antilag.js',
   '09_export_import.js',
-  '10_tokens_stt.js',
+  '10_tokens_context.js',
   '11_pdf_tools.js',
-  '12_builtin_bg.js',
-  '13_image_gen.js',
-  '14_speech_tts.js',
 ];
 
 function readLf(filePath) {

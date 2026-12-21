@@ -347,13 +347,6 @@
           if (a.driveId) out.driveId = a.driveId;
           if (a.driveOwner) out.driveOwner = a.driveOwner;
           if (a.pageCount != null && Number.isFinite(Number(a.pageCount)) && Number(a.pageCount) > 0) out.pageCount = Math.round(Number(a.pageCount));
-          if (a.kind === 'youtube') {
-            if (a.youtubeId) out.youtubeId = a.youtubeId;
-            if (a.url) out.url = a.url;
-          }
-          if (a.startSec != null && Number.isFinite(Number(a.startSec)) && Number(a.startSec) >= 0) out.startSec = Math.round(Number(a.startSec));
-          if (a.endSec != null && Number.isFinite(Number(a.endSec)) && Number(a.endSec) > 0) out.endSec = Math.round(Number(a.endSec));
-          if (a.fps != null && Number.isFinite(Number(a.fps)) && Number(a.fps) >= 1 && Number(a.fps) <= 24) out.fps = Math.round(Number(a.fps));
           if (a.duration != null && Number.isFinite(Number(a.duration)) && Number(a.duration) > 0) out.duration = a.duration;
           if (a.hidden) out.hidden = true;
           if (a.trimmed) out.trimmed = true;
@@ -737,7 +730,7 @@
     const prefs = Z.db.store.prefs;
     const allowMd = Boolean(config?.allowMd);
     const modalTitle = String(config?.title || 'Export all local chats (.zip)');
-    const modalMsg = String(config?.msg || 'Text & YouTube links are always preserved. Choose which binary attachments to pack into the archive (fetched from local IndexedDB or Google Drive):');
+    const modalMsg = String(config?.msg || 'Text files are always preserved. Choose which binary attachments to pack into the archive (fetched from local IndexedDB or Google Drive):');
     return new Promise((resolve) => {
       const host = document.getElementById('__zero_root') || document.body;
       if (!host) {
@@ -913,7 +906,7 @@
       : await promptZipExportOptions({
           allowMd: true,
           title: `Export "${chat.title || 'Untitled'}"`,
-          msg: 'Text & YouTube links are always preserved. Export as .zip to pack images, PDFs & audio/video inside the archive, or .md for text-only with local IDB/Drive links:',
+          msg: 'Text files are always preserved. Export as .zip to pack images, PDFs & audio/video inside the archive, or .md for text-only with local IDB/Drive links:',
         });
     if (!opts) return false;
     if (opts.format === 'md') {
@@ -1194,21 +1187,6 @@
         const a = await saveInlineObj(c.inlineData, inferDriveMediaKind('', c.inlineData.mimeType || ''), 'file');
         if (a) chunkAtts.push(a);
       }
-      if (c.youtubeVideo && (c.youtubeVideo.id || c.youtubeVideo.url)) {
-        const yInfo = c.youtubeVideo.url ? Z.dom?.parseYouTubeUrlInfo?.(c.youtubeVideo.url, true) : null;
-        const vid = String(c.youtubeVideo.id || yInfo?.videoId || '').trim();
-        if (vid) {
-          chunkAtts.push({
-            id: uid('att'),
-            kind: 'youtube',
-            name: `YouTube · ${vid}`,
-            mimeType: 'video/youtube',
-            size: 0,
-            youtubeId: vid,
-            url: c.youtubeVideo.url || `https://www.youtube.com/watch?v=${vid}`,
-          });
-        }
-      }
       if (chunkAtts.length) {
         if (!curTurn.attachments) curTurn.attachments = [];
         curTurn.attachments.push(...chunkAtts);
@@ -1341,7 +1319,7 @@
               a.sha256 = rec.sha256;
               a.size = rec.size;
             }
-          } else if (a.kind !== 'text' && a.kind !== 'youtube') {
+          } else if (a.kind !== 'text') {
             const candId = a.mediaId || (a.sha256 ? `m_${a.sha256}` : '');
             if (candId) {
               let hasLocal = Boolean(Z.db.hasMediaBlobSync?.(candId));

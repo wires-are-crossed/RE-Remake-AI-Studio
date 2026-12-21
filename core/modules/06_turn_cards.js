@@ -794,7 +794,7 @@
 
     const freshAtt = buildTurnAttachmentsBlock(m, chat);
     if (freshAtt) {
-      freshAtt.dataset.zsAttSig = JSON.stringify((m.attachments || []).map(a => [a.id, a.mediaId, a.driveId, a.hidden, Boolean(a.trimmed), a.name, a.youtubeId || '', a.startSec ?? '', a.endSec ?? '', a.fps ?? '']));
+      freshAtt.dataset.zsAttSig = JSON.stringify((m.attachments || []).map(a => [a.id, a.mediaId, a.driveId, a.hidden, Boolean(a.trimmed), a.name]));
       if (oldAtt) oldAtt.replaceWith(freshAtt);
       else mdHost.insertAdjacentElement('beforebegin', freshAtt);
       const newStrip = freshAtt.querySelector('.zs-media-strip');
@@ -1304,7 +1304,7 @@
       if (eyeBtnEl) {
         eyeBtnEl.classList.toggle('is-excluded', hidden);
         const k = att?.kind;
-        const noun = k === 'pdf' ? 'PDF' : (k === 'youtube' ? 'YouTube video' : (k === 'video' ? 'video' : (k === 'audio' ? 'audio' : (k === 'text' ? 'file' : 'image'))));
+        const noun = k === 'pdf' ? 'PDF' : (k === 'video' ? 'video' : (k === 'audio' ? 'audio' : (k === 'text' ? 'file' : 'image')));
         eyeBtnEl.title = isClearedFlag
           ? (hidden ? 'Local file cleared (excluded & 0 tok)' : 'Local file cleared — exclude or remove card (already 0 tok)')
           : (hidden ? `Include ${noun} in AI context` : `Exclude ${noun} from AI context`);
@@ -1313,7 +1313,7 @@
       }
     };
 
-    const getAttSig = (list) => JSON.stringify((list || []).map(a => [a.id, a.mediaId, a.driveId, a.driveOwner || '', a.hidden, Boolean(a.trimmed), a.name, a.youtubeId || '', a.startSec ?? '', a.endSec ?? '', a.fps ?? '']));
+    const getAttSig = (list) => JSON.stringify((list || []).map(a => [a.id, a.mediaId, a.driveId, a.driveOwner || '', a.hidden, Boolean(a.trimmed), a.name]));
 
     const toggleAttHidden = (att, cardEl, eyeBtnEl, isClearedFlag = false) => {
       att.hidden = !att.hidden;
@@ -1339,19 +1339,18 @@
     const isSingle = atts.length === 1;
     for (const att of atts) {
       const isPdf = att.kind === 'pdf';
-      const isYt = att.kind === 'youtube';
       const isVideo = att.kind === 'video';
       const isAudio = att.kind === 'audio';
       const isImg = att.kind === 'image';
-      const isText = !isPdf && !isYt && !isVideo && !isAudio && !isImg;
-      const isCleared = !isText && !isYt && Boolean(Z.db?.isAttachmentCleared?.(att));
+      const isText = !isPdf && !isVideo && !isAudio && !isImg;
+      const isCleared = !isText && Boolean(Z.db?.isAttachmentCleared?.(att));
       const canTrimText = isText && Boolean(
         Z.tokens?.isTextTrimmable
           ? Z.tokens.isTextTrimmable(att.text)
           : (String(att.text || '').replace(/\r\n?/g, '\n').split('\n').length >= 20)
       );
       const isTrimmedText = Boolean(canTrimText && att.trimmed);
-      const kindCls = isPdf ? ' is-pdf-card' : (isYt ? ' is-yt-card' : (isVideo ? ' is-vid-card' : (isAudio ? ' is-aud-card' : (isText ? ' is-txt-card' : ''))));
+      const kindCls = isPdf ? ' is-pdf-card' : (isVideo ? ' is-vid-card' : (isAudio ? ' is-aud-card' : (isText ? ' is-txt-card' : '')));
       const card = h('div', {
         className: `zs-media-card${kindCls}${isSingle ? ' is-single-card' : ''}${(att.hidden || isCleared) ? ' is-ctx-excluded' : ''}${isTrimmedText && !att.hidden ? ' is-txt-trimmed' : ''}`,
       });
@@ -1366,25 +1365,23 @@
       });
       let txtSheetEl = null;
       const curAcctEmail = String(Z.rpc?.getAccountInfo?.()?.email || '').trim().toLowerCase();
-      const isForeignDrive = Boolean(!isText && !isYt && att.driveId && att.driveOwner && curAcctEmail && String(att.driveOwner).trim().toLowerCase() !== curAcctEmail);
-      const isOverInline = Boolean(!isText && !isYt && Number(att.size) > 25 * 1024 * 1024);
-      const needsDriveSync = Boolean(!isText && !isYt && !isCleared && (isForeignDrive || (isOverInline && !att.driveId)));
+      const isForeignDrive = Boolean(!isText && att.driveId && att.driveOwner && curAcctEmail && String(att.driveOwner).trim().toLowerCase() !== curAcctEmail);
+      const isOverInline = Boolean(!isText && Number(att.size) > 25 * 1024 * 1024);
+      const needsDriveSync = Boolean(!isText && !isCleared && (isForeignDrive || (isOverInline && !att.driveId)));
       const makeSrcCornerPill = () => h('span', {
-        className: 'zs-src-pill-corner ' + (isCleared ? 'is-cleared' : (isYt ? 'is-yt' : (needsDriveSync ? 'is-warn' : (!isText && att.driveId ? 'is-drive' : 'is-local')))),
+        className: 'zs-src-pill-corner ' + (isCleared ? 'is-cleared' : (needsDriveSync ? 'is-warn' : (!isText && att.driveId ? 'is-drive' : 'is-local'))),
         title: isCleared
           ? 'Local file deleted from IndexedDB — will not be sent to model (0 tok)'
-          : (isYt
-            ? 'YouTube URL — streamed via reference (no Drive/IDB storage)'
-            : (needsDriveSync
-              ? (isForeignDrive
-                ? (att.mediaId
-                  ? `Drive file from ${att.driveOwner} — local copy ready in IDB; click Upload to current Drive`
-                  : `Drive file belongs to ${att.driveOwner} with no local IndexedDB copy`)
-                : 'File exceeds 25 MB inline limit — click Upload to current Drive to send cleanly')
-              : (!isText && att.driveId ? `Stored & sent via Google Drive${att.driveOwner ? ` (${att.driveOwner})` : ''}` : (isText ? 'Stored inline in chat' : 'Stored locally in IndexedDB')))),
-        textContent: isCleared ? 'Cleared' : (isYt ? 'YouTube' : (needsDriveSync ? (att.mediaId ? 'Drive !' : 'Other acct') : (!isText && att.driveId ? 'Drive' : 'Local'))),
+          : (needsDriveSync
+            ? (isForeignDrive
+              ? (att.mediaId
+                ? `Drive file from ${att.driveOwner} — local copy ready in IDB; click Upload to current Drive`
+                : `Drive file belongs to ${att.driveOwner} with no local IndexedDB copy`)
+              : 'File exceeds 25 MB inline limit — click Upload to current Drive to send cleanly')
+            : (!isText && att.driveId ? `Stored & sent via Google Drive${att.driveOwner ? ` (${att.driveOwner})` : ''}` : (isText ? 'Stored inline in chat' : 'Stored locally in IndexedDB'))),
+        textContent: isCleared ? 'Cleared' : (needsDriveSync ? (att.mediaId ? 'Drive !' : 'Other acct') : (!isText && att.driveId ? 'Drive' : 'Local')),
       });
-      const noun = isPdf ? 'PDF' : (isYt ? 'YouTube video' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image'))));
+      const noun = isPdf ? 'PDF' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image')));
       const eyeBtn = h('button', {
         type: 'button',
         className: 'zs-media-card-btn' + (att.hidden ? ' is-excluded' : ''),
@@ -1393,12 +1390,12 @@
           : (att.hidden ? `Include ${noun} in AI context` : `Exclude ${noun} from AI context`),
         onClick: (e) => { e.stopPropagation(); toggleAttHidden(att, card, eyeBtn, isCleared); },
       }, makeSvg(att.hidden ? ICONS.eyeOff : ICONS.eye, 14));
-      const dlBtn = !isYt ? h('button', {
+      const dlBtn = h('button', {
         type: 'button',
         className: 'zs-media-card-btn',
         title: isPdf ? `Download PDF (${fmtSize(att.size)})` : (isText ? `Download file (${fmtSize(att.size)})` : (isVideo ? `Download video (${fmtSize(att.size)})` : (isAudio ? `Download audio (${fmtSize(att.size)})` : 'Download image'))),
         onClick: (e) => { e.stopPropagation(); Z.ui?.downloadAttachmentObj?.(att); },
-      }, makeSvg(ICONS.download, 14)) : null;
+      }, makeSvg(ICONS.download, 14));
       const delBtn = h('button', {
         type: 'button',
         className: 'zs-media-card-btn',
@@ -1436,50 +1433,6 @@
           },
         }, makeSvg(ICONS.trimCut || ICONS.eye, 14));
         toolBtns.push(trimBtn);
-      }
-      if (isYt || isVideo) {
-        const curMeta = Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '';
-        toolBtns.push(h('button', {
-          type: 'button',
-          className: 'zs-media-card-btn' + (curMeta ? ' is-active-tc' : ''),
-          title: curMeta ? `Timecodes / FPS: ${curMeta} (click to edit)` : 'Set start / end timecodes & FPS (1-24)',
-          onClick: (e) => {
-            e.stopPropagation();
-            const onSaved = () => {
-              Z.db.markChatDirty(chat.id);
-              patchTurnCard(m.id);
-              Z.tokens?.scheduleTokenRefresh?.(true);
-            };
-            if (isYt) Z.ui?.openYouTubeAttachModal?.(att, { onSave: onSaved });
-            else Z.ui?.openVideoTimecodeModal?.(att, { onSave: onSaved });
-          },
-        }, makeSvg(ICONS.timer || ICONS.tune, 14)));
-      }
-      if (isYt && (att.url || att.youtubeId)) {
-        const href = att.url || `https://www.youtube.com/watch?v=${att.youtubeId}`;
-        toolBtns.push(h('a', {
-          className: 'zs-media-card-btn',
-          href,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          title: 'Open YouTube video in new tab',
-          onClick: (e) => e.stopPropagation(),
-        }, makeSvg(ICONS.openExt || ICONS.arrowRight, 14)));
-      }
-      if (isImg) {
-        toolBtns.push(h('button', {
-          type: 'button',
-          'data-act': 'style-ref',
-          className: 'zs-media-card-btn',
-          title: 'Add to Style References & set as active image style',
-          onClick: (e) => { e.stopPropagation(); Z.imageGen?.useAttachmentAsStyleRef?.(att); },
-        }, makeSvg(ICONS.palette, 14)));
-        toolBtns.push(h('button', {
-          type: 'button',
-          className: 'zs-media-card-btn',
-          title: 'Add to Themes BG & apply as chat background',
-          onClick: (e) => { e.stopPropagation(); Z.ui?.useAttachmentAsChatBg?.(att); },
-        }, makeSvg(ICONS.image, 14)));
       }
       if (dlBtn) toolBtns.push(dlBtn);
       if (needsDriveSync && att.mediaId && Z.rpc?.uploadBlobToDrive) {
@@ -1532,8 +1485,8 @@
         const nodes = isAudio
           ? [
               h('div', { className: 'zs-att-aud-stage', style: 'padding:6px 0;', onClick: (e) => { e.stopPropagation(); Z.ui?.openImageLightbox?.(att); } },
-                makeSvg(ICONS.audio || ICONS.mic, 26),
-                h('span', { style: 'font-size:11px; color:var(--ais-muted, #9aa0a6);', textContent: `${att.duration ? `${Z.dom.formatTimecodeSec?.(att.duration)} · ` : ''}${fmtSize(att.size)}` })
+                makeSvg(ICONS.audio, 26),
+                h('span', { style: 'font-size:11px; color:var(--ais-muted, #9aa0a6);', textContent: `${att.duration ? `${Z.dom.formatDurationSec?.(att.duration)} · ` : ''}${fmtSize(att.size)}` })
               ),
               (() => {
                 const aEl = h('audio', {
@@ -1541,10 +1494,6 @@
                   src,
                   controls: true,
                   preload: (att.duration > 0 && (att.size || 0) > 2097152) ? 'none' : 'metadata',
-                  'data-zs-tts-audio': '1',
-                  'data-zs-media-id': att.mediaId || '',
-                  'data-zs-turn-id': m.id || '',
-                  'data-zs-audio-title': att.name || 'Speech',
                 });
                 aEl.addEventListener('loadedmetadata', () => {
                   if (!att.duration && Number.isFinite(aEl.duration) && aEl.duration > 0) {
@@ -1552,9 +1501,6 @@
                     Z.db.markChatDirty(chat.id);
                   }
                 }, { once: true });
-                queueMicrotask(() => {
-                  try { Z.speech?.onTurnAudioMounted?.({ mediaId: att.mediaId, turnId: m.id, audioEl: aEl, att }); } catch (_) {}
-                });
                 return aEl;
               })(),
             ]
@@ -1571,9 +1517,6 @@
                   if (!att.duration && Number.isFinite(vEl.duration) && vEl.duration > 0) {
                     att.duration = Math.round(vEl.duration * 100) / 100;
                     Z.db.markChatDirty(chat.id);
-                  }
-                  if (att.startSec != null && Number(att.startSec) > 0) {
-                    try { vEl.currentTime = Number(att.startSec); } catch (_) {}
                   }
                 }, { once: true });
                 return vEl;
@@ -1647,53 +1590,7 @@
         timer = setTimeout(tryRun, 75);
       };
 
-      if (isYt) {
-        const ytId = att.youtubeId || Z.dom.parseYouTubeUrlInfo?.(att.url || '', true)?.videoId || '';
-        const embedUrl = Z.dom.buildYouTubeEmbedUrl?.(ytId, att.startSec, att.endSec) || '';
-        if (embedUrl && ytId) {
-          const thumbUrl = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
-          const thumbImg = h('img', {
-            className: 'zs-yt-thumb',
-            src: thumbUrl,
-            alt: att.name || `YouTube · ${ytId}`,
-            loading: 'eager',
-            decoding: 'async',
-          });
-          thumbImg.addEventListener('error', () => {
-            if (thumbImg.dataset.fallbackDone === '1') return;
-            thumbImg.dataset.fallbackDone = '1';
-            thumbImg.src = `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`;
-          }, { once: true });
-          const playBadge = h('span', { className: 'zs-yt-play-btn', 'aria-hidden': 'true' },
-            makeSvg(ICONS.play || 'M8 5v14l11-7z', 22)
-          );
-          const mountLiveIframe = () => {
-            const sep = embedUrl.includes('?') ? '&' : '?';
-            const autoSrc = `${embedUrl}${sep}autoplay=1`;
-            const ytEl = h('iframe', {
-              className: 'zs-media-yt-iframe',
-              src: autoSrc,
-              title: att.name || `YouTube · ${ytId}`,
-              allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
-              allowFullscreen: true,
-            });
-            bodySlot.replaceChildren(ytEl, makeSrcCornerPill());
-          };
-          const facadeBtn = h('button', {
-            type: 'button',
-            className: 'zs-yt-facade',
-            title: `Play YouTube · ${att.name || ytId}`,
-            'aria-label': `Play YouTube video ${att.name || ytId}`,
-            onClick: (e) => {
-              e.stopPropagation();
-              mountLiveIframe();
-            },
-          }, thumbImg, playBadge);
-          bodySlot.replaceChildren(facadeBtn, makeSrcCornerPill());
-        } else {
-          mountClearedPlaceholder(`Invalid YouTube URL · ${att.name || ''}`);
-        }
-      } else if (isText) {
+      if (isText) {
         const keepLines = isTrimmedText && Z.tokens?.getOmittedLineBounds ? Z.tokens.getOmittedLineBounds(att.text).headKeep : 0;
         const sheet = h('div', {
           className: 'zs-txt-page-sheet',
@@ -1791,10 +1688,9 @@
         }
       }
       card.appendChild(bodySlot);
-      const baseFootName = att.name || (isPdf ? 'document.pdf' : (isYt ? `YouTube · ${att.youtubeId || 'video'}` : (isVideo ? 'video.mp4' : (isAudio ? 'audio.mp3' : (isText ? 'file.txt' : 'Image')))));
-      const metaLbl = (isYt || isVideo) ? (Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '') : '';
-      const durLbl = (isVideo || isAudio) && !metaLbl && att.duration ? (Z.dom.formatTimecodeSec?.(att.duration) || '') : '';
-      const footSuffix = metaLbl ? ` · ${metaLbl}` : (durLbl ? ` · ${durLbl}` : ((isVideo || isAudio) && att.size ? ` · ${fmtSize(att.size)}` : ''));
+      const baseFootName = att.name || (isPdf ? 'document.pdf' : (isVideo ? 'video.mp4' : (isAudio ? 'audio.mp3' : (isText ? 'file.txt' : 'Image'))));
+      const durLbl = (isVideo || isAudio) && att.duration ? (Z.dom.formatDurationSec?.(att.duration) || '') : '';
+      const footSuffix = durLbl ? ` · ${durLbl}` : ((isVideo || isAudio) && att.size ? ` · ${fmtSize(att.size)}` : '');
       const fullFootName = `${baseFootName}${footSuffix}`;
       const footTxtEl = h('span', { className: 'zs-media-foot-txt', textContent: fullFootName });
       footTxtEl.dataset.zsFullName = fullFootName;
@@ -2255,7 +2151,7 @@
 
       const attWrap = buildTurnAttachmentsBlock(m, chat);
       if (attWrap) {
-        attWrap.dataset.zsAttSig = JSON.stringify((m.attachments || []).map(a => [a.id, a.mediaId, a.driveId, a.hidden, Boolean(a.trimmed), a.name, a.youtubeId || '', a.startSec ?? '', a.endSec ?? '', a.fps ?? '']));
+        attWrap.dataset.zsAttSig = JSON.stringify((m.attachments || []).map(a => [a.id, a.mediaId, a.driveId, a.hidden, Boolean(a.trimmed), a.name]));
         card.appendChild(attWrap);
       }
 

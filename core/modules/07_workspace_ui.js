@@ -22,40 +22,7 @@
   let moveMenuTriggerEl = null;
   let loadedDraftChatId = null;
   let navKeyBound = false;
-  let bgPasteBound = false;
   let navHighlightTimer = 0;
-
-  function isBgImageFile(file) {
-    if (!file) return false;
-    if (String(file.type || '').startsWith('image/')) return true;
-    return /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(String(file.name || ''));
-  }
-
-  async function importBgImages(fileList) {
-    const files = Array.from(fileList || []).filter(isBgImageFile);
-    if (!files.length || !Z.db?.saveChatBg) return 0;
-    let lastRec = null;
-    for (let i = 0; i < files.length; i++) {
-      const saved = await Z.db.saveChatBg(files[i]);
-      if (saved) lastRec = saved;
-    }
-    if (lastRec && Z.db?.store?.prefs) {
-      await Z.db.setChatBgForChat?.(lastRec.id);
-      renderStudioPopover();
-    }
-    return files.length;
-  }
-
-  function normalizeHexColor(raw) {
-    let s = String(raw || '').trim().toLowerCase();
-    if (!s) return null;
-    if (!s.startsWith('#')) s = '#' + s;
-    if (/^#[0-9a-f]{3}$/.test(s)) {
-      return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-    }
-    if (/^#[0-9a-f]{6}$/.test(s)) return s;
-    return null;
-  }
 
   function appendMarkedSnippet(container, fullText, start, len, radius = 90) {
     const raw = String(fullText || '');
@@ -2310,74 +2277,8 @@
     Z.dom.triggerBlobDownload?.(blob, att.name || 'attachment');
   }
 
-  async function useAttachmentAsChatBg(att) {
-    if (!att || att.kind !== 'image') return;
-    let blob = att.blob || null;
-    if (!blob && att.mediaId) blob = (await Z.db?.getMediaRecord?.(att.mediaId))?.blob || null;
-    if (!blob && att.driveId && Z.rpc?.downloadDriveBlob) {
-      Z.io?.showToast?.('Downloading image from Google Drive...');
-      try { blob = await Z.rpc.downloadDriveBlob(att.driveId); } catch (_) {}
-    }
-    if (!blob) {
-      Z.io?.showToast?.('Image data unavailable for background');
-      return;
-    }
-    const rec = await Z.db.saveChatBg(blob, att.name || 'Chat Background');
-    if (rec) {
-      await Z.db.setChatBgForChat?.(rec.id);
-      renderStudioPopover();
-      Z.io?.showToast?.(`Applied wallpaper to current chat: ${rec.name}`);
-    }
-  }
-
   async function openImageLightbox(att) {
     if (!att) return;
-    if (att.kind === 'youtube') {
-      const host = document.getElementById('__zero_root') || document.body;
-      if (!host) return;
-      document.querySelector('.zs-lightbox-backdrop')?.remove();
-      const ytId = att.youtubeId || Z.dom.parseYouTubeUrlInfo?.(att.url || '', true)?.videoId || '';
-      const embedUrl = Z.dom.buildYouTubeEmbedUrl?.(ytId, att.startSec, att.endSec) || '';
-      if (!embedUrl) {
-        Z.io?.showToast?.('Invalid YouTube URL');
-        return;
-      }
-      const close = () => {
-        document.removeEventListener('keydown', onKey, true);
-        backdrop.remove();
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
-      };
-      const range = Z.dom.formatMediaRangeLabel?.(att.startSec, att.endSec) || '';
-      const bar = h('div', { className: 'zs-lightbox-bar', onClick: (e) => e.stopPropagation() },
-        h('div', { style: 'display:flex; align-items:center; gap:8px; min-width:0;' },
-          h('span', { style: 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;', textContent: `${att.name || `YouTube · ${ytId}`}${range ? ` (${range})` : ''}` }),
-          h('span', { className: 'zs-src-badge is-local', textContent: 'YouTube' })
-        ),
-        h('div', { style: 'display:inline-flex; gap:6px; flex-shrink:0;' },
-          h('a', {
-            className: 'zs-pill-btn',
-            href: att.url || `https://www.youtube.com/watch?v=${ytId}`,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          }, makeSvg(ICONS.openExt || ICONS.arrowRight, 14), 'Open Tab'),
-          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Close', onClick: close })
-        )
-      );
-      const frame = h('iframe', {
-        className: 'zs-lightbox-yt',
-        src: embedUrl,
-        title: att.name || 'YouTube preview',
-        allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
-        allowFullscreen: true,
-        onClick: (e) => e.stopPropagation(),
-      });
-      const backdrop = h('div', { className: 'zs-lightbox-backdrop', onClick: close }, bar, frame);
-      document.addEventListener('keydown', onKey, true);
-      host.appendChild(backdrop);
-      return;
-    }
 
     const host = document.getElementById('__zero_root') || document.body;
     if (!host) return;
@@ -2424,19 +2325,13 @@
         close();
       }
     };
-    const rightBtns = [];
-    if (!isPdf && !isVideo && !isAudio) {
-      rightBtns.push(h('button', { type: 'button', className: 'zs-pill-btn', onClick: () => Z.imageGen?.useAttachmentAsStyleRef?.(att) }, makeSvg(ICONS.palette, 14), 'Style Ref'));
-      rightBtns.push(h('button', { type: 'button', className: 'zs-pill-btn', onClick: () => useAttachmentAsChatBg(att) }, makeSvg(ICONS.image, 14), 'Make BG'));
-    }
-    rightBtns.push(
+    const rightBtns = [
       h('button', { type: 'button', className: 'zs-pill-btn', onClick: () => downloadAttachmentObj(att) }, makeSvg(ICONS.download, 14), 'Download'),
-      h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Close', onClick: close })
-    );
-    const metaLbl = isVideo ? (Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '') : '';
+      h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Close', onClick: close }),
+    ];
     const bar = h('div', { className: 'zs-lightbox-bar', onClick: (e) => e.stopPropagation() },
       h('div', { style: 'display:flex; align-items:center; gap:8px; min-width:0;' },
-        h('span', { style: 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;', textContent: `${att.name || (isPdf ? 'PDF' : (isVideo ? 'Video' : (isAudio ? 'Audio' : 'Image')))}${isPdf && att.pageCount ? ` (${att.pageCount} pages · Page 1 preview)` : ''}${metaLbl ? ` · ${metaLbl}` : ''}` }),
+        h('span', { style: 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;', textContent: `${att.name || (isPdf ? 'PDF' : (isVideo ? 'Video' : (isAudio ? 'Audio' : 'Image')))}${isPdf && att.pageCount ? ` (${att.pageCount} pages · Page 1 preview)` : ''}` }),
         h('span', { className: 'zs-src-badge ' + (att.driveId ? 'is-drive' : 'is-local'), textContent: att.driveId ? 'Drive' : 'Local' })
       ),
       h('div', { style: 'display:inline-flex; gap:6px; flex-shrink:0;' }, ...rightBtns)
@@ -2459,362 +2354,12 @@
         playsinline: true,
         onClick: (e) => e.stopPropagation(),
       });
-      if (att.startSec != null && Number(att.startSec) > 0) {
-        mediaEl.addEventListener('loadedmetadata', () => {
-          try { mediaEl.currentTime = Number(att.startSec); } catch (_) {}
-        }, { once: true });
-      }
     } else {
       mediaEl = h('img', { className: 'zs-lightbox-img', src, alt: att.name || 'Preview', onClick: (e) => e.stopPropagation() });
     }
     const backdrop = h('div', { className: 'zs-lightbox-backdrop', onClick: close }, bar, mediaEl);
     document.addEventListener('keydown', onKey, true);
     host.appendChild(backdrop);
-  }
-
-  function buildFpsFieldControl(initFpsVal, onAnyChange) {
-    const fpsInp = h('input', {
-      type: 'number',
-      min: '1',
-      max: '24',
-      step: '1',
-      className: 'zs-input',
-      value: initFpsVal ? String(initFpsVal) : '',
-      placeholder: 'Auto (1)',
-      style: 'width: 96px; flex-shrink: 0; text-align: center;',
-    });
-    const chips = [
-      { lbl: 'Auto', val: '' },
-      { lbl: '1', val: '1' },
-      { lbl: '2', val: '2' },
-      { lbl: '5', val: '5' },
-      { lbl: '10', val: '10' },
-      { lbl: '24', val: '24' },
-    ];
-    let chipBtns = [];
-    const syncChips = () => {
-      const cur = String(fpsInp.value || '').trim();
-      chips.forEach((c, idx) => chipBtns[idx]?.classList.toggle('is-active', c.val === cur));
-    };
-    chipBtns = chips.map(c => h('button', {
-      type: 'button',
-      className: 'zs-fps-chip',
-      textContent: c.lbl,
-      onClick: () => {
-        fpsInp.value = c.val;
-        syncChips();
-        onAnyChange?.();
-      },
-    }));
-    fpsInp.addEventListener('input', () => { syncChips(); onAnyChange?.(); });
-    syncChips();
-    const wrapEl = h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-      h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Video FPS (1-24, optional - default 1 fps)' }),
-      h('div', { className: 'zs-fps-row' },
-        fpsInp,
-        h('div', { className: 'zs-fps-presets' }, ...chipBtns)
-      )
-    );
-    return { wrapEl, fpsInp, syncChips };
-  }
-
-  async function addYouTubeAttachment(info, customName = '') {
-    await Z.db.initDb();
-    const cid = Z.db.store.prefs.activeChatId;
-    if (!cid || !info?.videoId) return null;
-    const cur = [...(Z.db.getDraftAttachments?.(cid) || [])];
-    const sVal = (info.startSec != null && Number.isFinite(Number(info.startSec)) && Number(info.startSec) >= 0) ? Math.round(Number(info.startSec)) : undefined;
-    const eVal = (info.endSec != null && Number.isFinite(Number(info.endSec)) && Number(info.endSec) > 0) ? Math.round(Number(info.endSec)) : undefined;
-    const fVal = (info.fps != null && Number.isFinite(Number(info.fps)) && Number(info.fps) >= 1 && Number(info.fps) <= 24) ? Math.round(Number(info.fps)) : undefined;
-    const dup = cur.find(a => a && a.kind === 'youtube' && a.youtubeId === info.videoId && (a.startSec ?? undefined) === sVal && (a.endSec ?? undefined) === eVal && (a.fps ?? undefined) === fVal);
-    if (dup) {
-      Z.io?.showToast?.('YouTube video already attached');
-      return dup;
-    }
-    const att = {
-      id: uid('att'),
-      kind: 'youtube',
-      youtubeId: info.videoId,
-      url: info.url || `https://www.youtube.com/watch?v=${info.videoId}`,
-      name: String(customName || '').trim() || `YouTube · ${info.videoId}`,
-      mimeType: 'video/youtube',
-      size: 0,
-    };
-    if (sVal !== undefined) att.startSec = sVal;
-    if (eVal !== undefined) att.endSec = eVal;
-    if (fVal !== undefined) att.fps = fVal;
-    cur.push(att);
-    await Z.db.setDraftAttachments?.(cid, cur, true);
-    renderComposerAttachments();
-    Z.tokens?.scheduleDraftTokenRefresh?.();
-    Z.tokens?.scheduleTokenRefresh?.(true);
-    return att;
-  }
-
-  function openYouTubeAttachModal(existingAtt = null, opts = {}) {
-    const host = document.getElementById('__zero_root') || document.body;
-    if (!host) return;
-    document.querySelector('.zs-yt-modal-backdrop')?.remove();
-
-    const isEdit = Boolean(existingAtt && existingAtt.kind === 'youtube');
-    const initUrl = isEdit ? (existingAtt.url || (existingAtt.youtubeId ? `https://www.youtube.com/watch?v=${existingAtt.youtubeId}` : '')) : '';
-    const initStart = (isEdit && existingAtt.startSec != null) ? (Z.dom.formatTimecodeSec?.(existingAtt.startSec) ?? String(existingAtt.startSec)) : '';
-    const initEnd = (isEdit && existingAtt.endSec != null) ? (Z.dom.formatTimecodeSec?.(existingAtt.endSec) ?? String(existingAtt.endSec)) : '';
-    const initFps = (isEdit && existingAtt.fps != null) ? existingAtt.fps : '';
-
-    const urlInp = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      value: initUrl,
-      placeholder: 'https://www.youtube.com/watch?v=... or youtu.be/...',
-      style: 'width:100%; box-sizing:border-box;',
-    });
-    const labelInp = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      value: isEdit ? (existingAtt.name || '') : '',
-      placeholder: 'Optional title / label',
-      style: 'width:100%; box-sizing:border-box;',
-    });
-    const startInp = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      value: initStart,
-      placeholder: 'e.g. 0:15 or 90',
-      style: 'width:100%; box-sizing:border-box;',
-    });
-    const endInp = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      value: initEnd,
-      placeholder: 'e.g. 1:45 or 105',
-      style: 'width:100%; box-sizing:border-box;',
-    });
-    const prevBox = h('div', { className: 'zs-yt-modal-prev' });
-    const errEl = h('div', { className: 'zs-yt-tc-err' });
-    const { wrapEl: fpsWrapEl, fpsInp } = buildFpsFieldControl(initFps, () => syncPreview(false));
-
-    let tcTouched = Boolean(initStart || initEnd);
-    const syncPreview = (fromUrlEdit = false) => {
-      errEl.textContent = '';
-      const info = Z.dom.parseYouTubeUrlInfo?.(urlInp.value, true);
-      if (fromUrlEdit && info && !tcTouched) {
-        if (info.startSec != null) startInp.value = Z.dom.formatTimecodeSec?.(info.startSec) || String(info.startSec);
-        if (info.endSec != null) endInp.value = Z.dom.formatTimecodeSec?.(info.endSec) || String(info.endSec);
-      }
-      if (!info) {
-        prevBox.replaceChildren(
-          makeSvg(ICONS.youtube, 24),
-          h('div', { style: 'font-size:12px; color:var(--ais-muted, #9aa0a6);', textContent: 'Paste a YouTube watch, youtu.be, Shorts, or Live link (or 11-char video ID).' })
-        );
-        return null;
-      }
-      const thumbUrl = Z.dom.buildYouTubeThumbUrl?.(info.videoId) || '';
-      const sParsed = Z.dom.parseTimecodeInput?.(startInp.value) || { ok: true, sec: null };
-      const eParsed = Z.dom.parseTimecodeInput?.(endInp.value) || { ok: true, sec: null };
-      const fParsed = Z.dom.parseFpsInput?.(fpsInp.value) || { ok: true, fps: null };
-      const metaStr = Z.dom.formatMediaMetaLabel?.(
-        sParsed.ok ? sParsed.sec : null,
-        eParsed.ok ? eParsed.sec : null,
-        fParsed.ok ? fParsed.fps : null
-      ) || '';
-      prevBox.replaceChildren(
-        thumbUrl ? h('img', { className: 'zs-yt-modal-thumb', src: thumbUrl, alt: info.videoId }) : makeSvg(ICONS.youtube, 24),
-        h('div', { style: 'display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 auto;' },
-          h('div', { style: 'font-size:12.5px; font-weight:600; color:var(--ais-text, #e3e3e3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;', textContent: `Video ID: ${info.videoId}` }),
-          h('div', { style: 'font-size:11px; color:var(--ais-muted, #9aa0a6);', textContent: metaStr ? `Metadata: ${metaStr} (zero Google Drive storage)` : 'Full video sent (zero Google Drive storage)' })
-        )
-      );
-      return info;
-    };
-
-    urlInp.addEventListener('input', () => syncPreview(true));
-    startInp.addEventListener('input', () => { tcTouched = true; syncPreview(false); });
-    endInp.addEventListener('input', () => { tcTouched = true; syncPreview(false); });
-    syncPreview(false);
-
-    const closeModal = () => {
-      document.removeEventListener('keydown', onKey, true);
-      backdrop.remove();
-    };
-    const saveAndClose = async () => {
-      const info = Z.dom.parseYouTubeUrlInfo?.(urlInp.value, true);
-      if (!info) {
-        errEl.textContent = 'Enter a valid YouTube URL or 11-character video ID.';
-        urlInp.focus();
-        return;
-      }
-      const sParsed = Z.dom.parseTimecodeInput?.(startInp.value) || { ok: true, sec: null };
-      const eParsed = Z.dom.parseTimecodeInput?.(endInp.value) || { ok: true, sec: null };
-      const fParsed = Z.dom.parseFpsInput?.(fpsInp.value) || { ok: true, fps: null };
-      if (!sParsed.ok) { errEl.textContent = 'Invalid start timecode (use e.g. 90, 1:30, or 1:02:03).'; startInp.focus(); return; }
-      if (!eParsed.ok) { errEl.textContent = 'Invalid end timecode (use e.g. 120, 2:00, or 1:05:00).'; endInp.focus(); return; }
-      if (!fParsed.ok) { errEl.textContent = 'FPS must be a whole number between 1 and 24 (or empty for Auto).'; fpsInp.focus(); return; }
-      const sSec = sParsed.sec;
-      const eSec = eParsed.sec;
-      const fVal = fParsed.fps;
-      if (eSec !== null && eSec <= 0) { errEl.textContent = 'End timecode must be greater than 0.'; endInp.focus(); return; }
-      if (sSec !== null && eSec !== null && eSec <= sSec) { errEl.textContent = 'End timecode must be strictly greater than start timecode.'; endInp.focus(); return; }
-
-      const customLbl = labelInp.value.trim();
-      if (isEdit && existingAtt) {
-        const changedMedia = (existingAtt.youtubeId !== info.videoId)
-          || ((existingAtt.startSec ?? null) !== sSec)
-          || ((existingAtt.endSec ?? null) !== eSec)
-          || ((existingAtt.fps ?? null) !== fVal);
-        existingAtt.youtubeId = info.videoId;
-        existingAtt.url = info.url;
-        existingAtt.name = customLbl || `YouTube · ${info.videoId}`;
-        if (sSec !== null) existingAtt.startSec = sSec; else delete existingAtt.startSec;
-        if (eSec !== null) existingAtt.endSec = eSec; else delete existingAtt.endSec;
-        if (fVal !== null) existingAtt.fps = fVal; else delete existingAtt.fps;
-        if (changedMedia) {
-          delete existingAtt.tokenCount;
-          delete existingAtt.tokenExact;
-          delete existingAtt.tokenTcSig;
-          delete existingAtt._countErr;
-        }
-        closeModal();
-        if (typeof opts.onSave === 'function') await opts.onSave(existingAtt);
-        else {
-          const cid = Z.db.store.prefs.activeChatId;
-          if (cid) await Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), true);
-          renderComposerAttachments();
-          Z.tokens?.scheduleDraftTokenRefresh?.();
-          Z.tokens?.scheduleTokenRefresh?.(true);
-        }
-      } else {
-        closeModal();
-        await addYouTubeAttachment({ ...info, startSec: sSec, endSec: eSec, fps: fVal }, customLbl);
-      }
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeModal(); }
-      else if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); e.stopPropagation(); saveAndClose(); }
-    };
-
-    const box = h('div', { className: 'zs-confirm-box', style: 'width: min(470px, 100%);', onClick: (e) => e.stopPropagation() },
-      h('div', { className: 'zs-confirm-title', style: 'display:flex; align-items:center; gap:8px;' },
-        makeSvg(ICONS.youtube, 19),
-        h('span', { textContent: isEdit ? 'Edit YouTube video & metadata' : 'Attach YouTube video' })
-      ),
-      prevBox,
-      h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-        h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'YouTube URL' }),
-        urlInp
-      ),
-      h('div', { className: 'zs-yt-tc-row' },
-        h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-          h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Start timecode (optional)' }),
-          startInp
-        ),
-        h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-          h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'End timecode (optional)' }),
-          endInp
-        )
-      ),
-      fpsWrapEl,
-      h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-        h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Custom label (optional)' }),
-        labelInp
-      ),
-      errEl,
-      h('div', { className: 'zs-confirm-actions' },
-        h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Cancel', onClick: closeModal }),
-        h('button', { type: 'button', className: 'zs-pill-btn primary', textContent: isEdit ? 'Save' : 'Attach', onClick: saveAndClose })
-      )
-    );
-    const backdrop = h('div', { className: 'zs-confirm-backdrop zs-yt-modal-backdrop', onClick: closeModal }, box);
-    document.addEventListener('keydown', onKey, true);
-    host.appendChild(backdrop);
-    requestAnimationFrame(() => (isEdit ? startInp : urlInp).focus());
-  }
-
-  function openVideoTimecodeModal(att, opts = {}) {
-    if (!att) return;
-    const host = document.getElementById('__zero_root') || document.body;
-    if (!host) return;
-    document.querySelector('.zs-yt-modal-backdrop')?.remove();
-
-    const initStart = att.startSec != null ? (Z.dom.formatTimecodeSec?.(att.startSec) ?? String(att.startSec)) : '';
-    const initEnd = att.endSec != null ? (Z.dom.formatTimecodeSec?.(att.endSec) ?? String(att.endSec)) : '';
-    const initFps = att.fps != null ? att.fps : '';
-    const startInp = h('input', { type: 'text', className: 'zs-input', value: initStart, placeholder: 'e.g. 0:05 or 5', style: 'width:100%; box-sizing:border-box;' });
-    const endInp = h('input', { type: 'text', className: 'zs-input', value: initEnd, placeholder: 'e.g. 0:45 or 45', style: 'width:100%; box-sizing:border-box;' });
-    const errEl = h('div', { className: 'zs-yt-tc-err' });
-    const { wrapEl: fpsWrapEl, fpsInp, syncChips } = buildFpsFieldControl(initFps, () => { errEl.textContent = ''; });
-
-    const closeModal = () => {
-      document.removeEventListener('keydown', onKey, true);
-      backdrop.remove();
-    };
-    const saveAndClose = async () => {
-      errEl.textContent = '';
-      const sParsed = Z.dom.parseTimecodeInput?.(startInp.value) || { ok: true, sec: null };
-      const eParsed = Z.dom.parseTimecodeInput?.(endInp.value) || { ok: true, sec: null };
-      const fParsed = Z.dom.parseFpsInput?.(fpsInp.value) || { ok: true, fps: null };
-      if (!sParsed.ok) { errEl.textContent = 'Invalid start timecode.'; startInp.focus(); return; }
-      if (!eParsed.ok) { errEl.textContent = 'Invalid end timecode.'; endInp.focus(); return; }
-      if (!fParsed.ok) { errEl.textContent = 'FPS must be a whole number between 1 and 24 (or empty for Auto).'; fpsInp.focus(); return; }
-      if (eParsed.sec !== null && eParsed.sec <= 0) { errEl.textContent = 'End timecode must be > 0.'; endInp.focus(); return; }
-      if (sParsed.sec !== null && eParsed.sec !== null && eParsed.sec <= sParsed.sec) {
-        errEl.textContent = 'End timecode must be strictly greater than start.';
-        endInp.focus();
-        return;
-      }
-      const changed = ((att.startSec ?? null) !== sParsed.sec)
-        || ((att.endSec ?? null) !== eParsed.sec)
-        || ((att.fps ?? null) !== fParsed.fps);
-      if (sParsed.sec !== null) att.startSec = sParsed.sec; else delete att.startSec;
-      if (eParsed.sec !== null) att.endSec = eParsed.sec; else delete att.endSec;
-      if (fParsed.fps !== null) att.fps = fParsed.fps; else delete att.fps;
-      if (changed) {
-        delete att.tokenTcSig;
-      }
-      closeModal();
-      if (typeof opts.onSave === 'function') await opts.onSave(att);
-      else {
-        const cid = Z.db.store.prefs.activeChatId;
-        if (cid) await Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), true);
-        renderComposerAttachments();
-        Z.tokens?.scheduleDraftTokenRefresh?.();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      }
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeModal(); }
-      else if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); e.stopPropagation(); saveAndClose(); }
-    };
-
-    const durTxt = att.duration ? ` · Duration ${Z.dom.formatTimecodeSec?.(att.duration)}` : '';
-    const box = h('div', { className: 'zs-confirm-box', style: 'width: min(440px, 100%);', onClick: (e) => e.stopPropagation() },
-      h('div', { className: 'zs-confirm-title', style: 'display:flex; align-items:center; gap:8px;' },
-        makeSvg(ICONS.video, 18),
-        h('span', { textContent: 'Video clip timecodes & FPS' })
-      ),
-      h('div', { className: 'zs-confirm-msg', textContent: `${att.name || 'video'} (${formatStorageBytes(att.size)}${durTxt})\nOptional offsets & frame rate (1-24 fps) sent as videoMetadata to Gemini.` }),
-      h('div', { className: 'zs-yt-tc-row' },
-        h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-          h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Start (e.g. 0:10)' }),
-          startInp
-        ),
-        h('div', { style: 'display:flex; flex-direction:column; gap:4px;' },
-          h('label', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'End (e.g. 0:45)' }),
-          endInp
-        )
-      ),
-      fpsWrapEl,
-      errEl,
-      h('div', { className: 'zs-confirm-actions' },
-        h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Clear', onClick: () => { startInp.value = ''; endInp.value = ''; fpsInp.value = ''; syncChips(); } }),
-        h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Cancel', onClick: closeModal }),
-        h('button', { type: 'button', className: 'zs-pill-btn primary', textContent: 'Save', onClick: saveAndClose })
-      )
-    );
-    const backdrop = h('div', { className: 'zs-confirm-backdrop zs-yt-modal-backdrop', onClick: closeModal }, box);
-    document.addEventListener('keydown', onKey, true);
-    host.appendChild(backdrop);
-    requestAnimationFrame(() => startInp.focus());
   }
 
   function openTextAttachmentModal(att, opts = {}) {
@@ -2988,7 +2533,6 @@
 
       const segDefs = [
         { label: 'Chats', bytes: overview.chatTextBytes, color: '#8ab4f8' },
-        { label: 'Wallpapers', bytes: overview.bgBytes, color: '#c58af9' },
         { label: 'Images', bytes: overview.imagesBytes, color: '#81c995' },
         { label: 'Videos/Audio', bytes: (overview.videosBytes || 0) + (overview.audiosBytes || 0), color: '#78d9ec' },
         { label: 'PDFs', bytes: overview.pdfsBytes, color: '#f28b82' },
@@ -3146,58 +2690,6 @@
             )
           ));
         }
-      } else if (activeFilter === 'wallpapers') {
-        const bgRows = sortRows(overview.bgRows || [], b => b.createdAt);
-        if (!bgRows.length) addEmpty('No theme wallpapers saved locally.');
-        for (const b of bgRows) {
-          const pctStr = fmtPct(b.size, totalRef);
-          const dtStr = fmtDateShort(b.createdAt);
-          listEl.appendChild(h('div', { className: 'zs-dbm-row' },
-            makeLazyThumbBox({
-              initialSrc: b.thumbUrl || '',
-              ensureSrc: (!b.builtin && Z.db.ensureChatBgThumbUrl) ? () => Z.db.ensureChatBgThumbUrl(b.id) : null,
-              fallbackIcon: () => makeSvg(ICONS.image, 18),
-            }),
-            h('div', { className: 'zs-dbm-meta' },
-              h('div', { className: 'zs-dbm-name', textContent: `${b.name}${b.active ? ' · Active Chat' : ''}${b.isDefaultStar ? ' · ★ Default' : ''}${b.builtin ? ' · Built-in' : ''}` }),
-              h('div', { className: 'zs-dbm-sub', textContent: b.builtin
-                ? `Built-in default (${formatStorageBytes(b.size)} in module · 0 B in IDB) · ${b.mime}`
-                : `${formatStorageBytes(b.size)} (${pctStr}) · ${b.mime}${dtStr ? ` · ${dtStr}` : ''}` })
-            ),
-            h('div', { className: 'zs-dbm-row-acts' },
-              h('button', {
-                type: 'button',
-                className: 'zs-small-btn',
-                onClick: async () => {
-                  await Z.db.setChatBgForChat?.(b.active ? '' : b.id);
-                  renderStudioPopover();
-                  refreshView(true);
-                },
-                textContent: b.active ? 'Unset' : 'Apply',
-              }),
-              b.builtin
-                ? h('span', { className: 'zs-src-badge is-local', title: 'Built-in default wallpaper cannot be deleted', textContent: 'Protected' })
-                : h('button', {
-                    type: 'button',
-                    className: 'zs-small-btn',
-                    style: 'color:#f28b82; border-color:rgba(242,139,130,0.35);',
-                    title: 'Delete wallpaper',
-                    onClick: async () => {
-                      const ok = await Z.confirm({
-                        title: 'Delete wallpaper?',
-                        message: `Remove "${b.name}" (${formatStorageBytes(b.size)}) from Themes BG?`,
-                        confirmLabel: 'Delete',
-                        danger: true,
-                      });
-                      if (!ok) return;
-                      await Z.db.deleteChatBg(b.id);
-                      renderStudioPopover();
-                      await refreshView(true);
-                    },
-                  }, makeSvg(ICONS.trash, 14))
-            )
-          ));
-        }
       } else {
         if (!filteredMedia.length) {
           addEmpty('No cached media files in this category.');
@@ -3226,14 +2718,6 @@
                 onClick: () => downloadAttachmentObj({ kind: r.kind, mediaId: r.id, sha256: r.sha256, name: r.name, mimeType: r.mimeType, size: r.size }),
               }, makeSvg(ICONS.download, 14)),
             ];
-            if (r.kind === 'image') {
-              acts.push(h('button', {
-                type: 'button',
-                className: 'zs-small-btn',
-                title: 'Save to Themes BG & apply',
-                onClick: () => useAttachmentAsChatBg({ kind: 'image', mediaId: r.id, name: r.name }),
-              }, makeSvg(ICONS.image, 14), 'BG'));
-            }
             acts.push(h('button', {
               type: 'button',
               className: 'zs-small-btn',
@@ -3310,10 +2794,6 @@
           h('div', { className: 'zs-dbm-stat' },
             h('span', { className: 'zs-dbm-stat-val', textContent: `${overview.pdfsCount} (${formatStorageBytes(overview.pdfsBytes)})` }),
             h('span', { className: 'zs-dbm-stat-lbl', textContent: `Local PDFs (${fmtPct(overview.pdfsBytes, totalRef)})` })
-          ),
-          h('div', { className: 'zs-dbm-stat' },
-            h('span', { className: 'zs-dbm-stat-val', textContent: `${overview.bgCount} (${formatStorageBytes(overview.bgBytes)})` }),
-            h('span', { className: 'zs-dbm-stat-lbl', textContent: `Wallpapers (${fmtPct(overview.bgBytes, totalRef)})` })
           )
         ),
         h('div', { className: 'zs-dbm-quota-wrap' },
@@ -3342,8 +2822,7 @@
             makeFilterTab('pdfs', `PDFs (${overview.pdfsCount})`),
             makeFilterTab('unused', `Unused (${orphanRows.length})`),
             makeFilterTab('chats', `Chats (${overview.chatCount})`),
-            makeFilterTab('prompts', `Prompts (${overview.promptsCount})`),
-            makeFilterTab('wallpapers', `Wallpapers (${overview.bgRows?.length ?? overview.bgCount})`)
+            makeFilterTab('prompts', `Prompts (${overview.promptsCount})`)
           ),
           h('div', { style: 'display:flex; gap:6px; flex-wrap:wrap; align-items:center;' },
             h('div', { className: 'zs-dbm-sort-grp' },
@@ -3548,7 +3027,7 @@
         h('div', { className: 'zs-confirm-title', textContent: 'Google Drive sync & PDF split settings' }),
         h('div', {
           className: 'zs-confirm-msg',
-          textContent: 'Unchecked types stay strictly in Local IndexedDB (up to ~25 MB inline). Model-generated images & audio and YouTube links never upload to Google Drive.',
+          textContent: 'Unchecked types stay strictly in Local IndexedDB (up to ~25 MB inline).',
         }),
         h('div', { className: 'zs-dsplit-subhead', textContent: 'Auto-upload to Drive when "Upload to Drive" is ON:' }),
         h('div', { className: 'zs-dsplit-types-grid' },
@@ -4295,20 +3774,16 @@
         att.hidden = !att.hidden;
         if (cardEl && eyeBtn) {
           const isPdf = att.kind === 'pdf';
-          const isYt = att.kind === 'youtube';
           const isVideo = att.kind === 'video';
           const isAudio = att.kind === 'audio';
-          const isText = att.kind !== 'image' && !isPdf && !isYt && !isVideo && !isAudio;
-          const noun = isPdf ? 'PDF' : (isYt ? 'YouTube video' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image'))));
-          const rangeMetaStr = (isYt || isVideo) ? (Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '') : '';
+          const isText = att.kind !== 'image' && !isPdf && !isVideo && !isAudio;
+          const noun = isPdf ? 'PDF' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image')));
           cardEl.classList.toggle('is-ctx-excluded', Boolean(att.hidden));
           cardEl.classList.toggle('is-txt-trimmed', Boolean(att.trimmed && isText && !att.hidden));
           eyeBtn.classList.toggle('is-excluded', Boolean(att.hidden));
           cardEl.title = isText
             ? `Click to view / edit ${att.name} (${formatStorageBytes(att.size)})${att.hidden ? ' · Excluded from context' : ''}`
-            : (isYt
-              ? `${att.name || att.youtubeId} (${att.url || ''})${rangeMetaStr ? ` · ${rangeMetaStr}` : ''}${att.hidden ? ' · Excluded from context' : ''}`
-              : `${att.name} (${formatStorageBytes(att.size)})${att.pageCount ? ` · ${att.pageCount} pages` : ''}${rangeMetaStr ? ` · ${rangeMetaStr}` : ''}${att.hidden ? ' · Excluded from context' : ''}${att.driveId ? ' · Drive synced' : ' · Local'}${att._uploadErr ? `\nDrive err: ${att._uploadErr}` : ''}`);
+            : `${att.name} (${formatStorageBytes(att.size)})${att.pageCount ? ` · ${att.pageCount} pages` : ''}${att.hidden ? ' · Excluded from context' : ''}${att.driveId ? ' · Drive synced' : ' · Local'}${att._uploadErr ? `\nDrive err: ${att._uploadErr}` : ''}`;
           eyeBtn.title = att.hidden
             ? `Include ${noun} in AI context`
             : `Exclude ${noun} from AI context`;
@@ -4324,11 +3799,10 @@
       const tokInfo = Z.tokens?.getAttachmentTokenInfo?.(att, modelId) || { tokens: att.tokenCount || 0, exact: Boolean(att.tokenExact) };
       const fmtTok = (n) => (Z.tokens?.formatTokCompact ? Z.tokens.formatTokCompact(n) : n);
       const isPdf = att.kind === 'pdf';
-      const isYt = att.kind === 'youtube';
       const isVideo = att.kind === 'video';
       const isAudio = att.kind === 'audio';
       const isImg = att.kind === 'image';
-      const isText = !isImg && !isPdf && !isYt && !isVideo && !isAudio;
+      const isText = !isImg && !isPdf && !isVideo && !isAudio;
       const canTrimText = isText && Boolean(
         Z.tokens?.isTextTrimmable
           ? Z.tokens.isTextTrimmable(att.text)
@@ -4342,18 +3816,15 @@
         ? `Trimmed in AI context: ${preTok}${tokInfo.tokens.toLocaleString('en-US')} of ${tokInfo.origTokens.toLocaleString('en-US')} tokens`
         : '';
       const srcCornerPill = h('span', {
-        className: 'zs-src-pill-corner ' + (isYt ? 'is-yt' : (!isText && att._uploading ? 'is-uploading' : (!isText && att.driveId ? 'is-drive' : 'is-local'))),
-        textContent: isYt ? 'YouTube' : (!isText && att._uploading ? 'Uploading' : (!isText && att.driveId ? 'Drive' : 'Local')),
+        className: 'zs-src-pill-corner ' + (!isText && att._uploading ? 'is-uploading' : (!isText && att.driveId ? 'is-drive' : 'is-local')),
+        textContent: !isText && att._uploading ? 'Uploading' : (!isText && att.driveId ? 'Drive' : 'Local'),
       });
-      const rangeStr = (isYt || isVideo) ? (Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '') : '';
-      const durStr = isAudio && att.duration ? (Z.dom.formatTimecodeSec?.(att.duration) || '') : '';
+      const durStr = isAudio && att.duration ? (Z.dom.formatDurationSec?.(att.duration) || '') : '';
       const cardTitle = isText
         ? `Click to view / edit ${att.name} (${formatStorageBytes(att.size)})${att.hidden ? ' · Excluded from context' : (isTrimmedText ? ' · Middle trimmed in context' : '')}`
-        : (isYt
-          ? `Click to edit YouTube URL, timecodes & FPS (${att.youtubeId}${rangeStr ? ` · ${rangeStr}` : ''})${att.hidden ? ' · Excluded from context' : ''}`
-          : `${att.name} (${formatStorageBytes(att.size)})${att.pageCount ? ` · ${att.pageCount} pages` : ''}${rangeStr ? ` · ${rangeStr}` : (durStr ? ` · ${durStr}` : '')}${att.hidden ? ' · Excluded from context' : ''}${att.driveId ? ' · Drive synced' : ' · Local'}${att._uploadErr ? `\nDrive err: ${att._uploadErr}` : ''}`);
+        : `${att.name} (${formatStorageBytes(att.size)})${att.pageCount ? ` · ${att.pageCount} pages` : ''}${durStr ? ` · ${durStr}` : ''}${att.hidden ? ' · Excluded from context' : ''}${att.driveId ? ' · Drive synced' : ' · Local'}${att._uploadErr ? `\nDrive err: ${att._uploadErr}` : ''}`;
       cardEl = h('div', {
-        className: `zs-att-img-card${isPdf ? ' is-pdf-card' : (isYt ? ' is-yt-card' : (isVideo ? ' is-vid-card' : (isAudio ? ' is-aud-card' : (isText ? ' is-txt-card' : ''))))}${att.hidden ? ' is-ctx-excluded' : ''}${isTrimmedText && !att.hidden ? ' is-txt-trimmed' : ''}`,
+        className: `zs-att-img-card${isPdf ? ' is-pdf-card' : (isVideo ? ' is-vid-card' : (isAudio ? ' is-aud-card' : (isText ? ' is-txt-card' : '')))}${att.hidden ? ' is-ctx-excluded' : ''}${isTrimmedText && !att.hidden ? ' is-txt-trimmed' : ''}`,
         title: cardTitle,
         onClick: () => {
           if (isText) {
@@ -4363,30 +3834,12 @@
                 renderComposerAttachments();
               },
             });
-          } else if (isYt) {
-            openYouTubeAttachModal(att, {
-              onSave: async () => {
-                await Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), true);
-                renderComposerAttachments();
-                Z.tokens?.scheduleDraftTokenRefresh?.();
-                Z.tokens?.scheduleTokenRefresh?.(true);
-              },
-            });
           } else {
             openImageLightbox(att);
           }
         },
       });
-      if (isYt) {
-        const ytId = att.youtubeId || Z.dom.parseYouTubeUrlInfo?.(att.url || '', true)?.videoId || '';
-        const thumbUrl = Z.dom.buildYouTubeThumbUrl?.(ytId) || '';
-        if (thumbUrl) cardEl.appendChild(h('img', { src: thumbUrl, alt: att.name || ytId }));
-        cardEl.appendChild(h('span', { className: 'zs-att-yt-play' }, makeSvg(ICONS.youtube, 18)));
-        cardEl.appendChild(h('span', {
-          className: 'zs-pdf-cover-pill is-yt-pill',
-          textContent: rangeStr ? `YT · ${rangeStr}` : 'YT',
-        }));
-      } else if (isVideo) {
+      if (isVideo) {
         const cached = att.mediaId ? Z.db?.getCachedMediaUrl?.(att.mediaId) : '';
         const vidEl = h('video', {
           className: 'zs-att-vid-preview',
@@ -4396,18 +3849,18 @@
         });
         const pillEl = h('span', {
           className: 'zs-pdf-cover-pill is-vid-pill',
-          textContent: rangeStr ? `VID · ${rangeStr}` : (att.duration ? `VID · ${Z.dom.formatTimecodeSec?.(att.duration)}` : 'VID'),
+          textContent: att.duration ? `VID · ${Z.dom.formatDurationSec?.(att.duration)}` : 'VID',
         });
         vidEl.addEventListener('loadedmetadata', () => {
           if (!att.duration && Number.isFinite(vidEl.duration) && vidEl.duration > 0) {
             att.duration = Math.round(vidEl.duration * 100) / 100;
-            if (!rangeStr && pillEl.isConnected) {
-              pillEl.textContent = `VID · ${Z.dom.formatTimecodeSec?.(att.duration)}`;
+            if (pillEl.isConnected) {
+              pillEl.textContent = `VID · ${Z.dom.formatDurationSec?.(att.duration)}`;
             }
             Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), false);
           }
           try {
-            const targetT = att.startSec != null && Number(att.startSec) > 0 ? Number(att.startSec) : Math.min(0.15, (vidEl.duration || 1) * 0.1);
+            const targetT = Math.min(0.15, (vidEl.duration || 1) * 0.1);
             if (targetT > 0) vidEl.currentTime = targetT;
           } catch (_) {}
         }, { once: true });
@@ -4417,7 +3870,7 @@
           Z.db?.ensureMediaUrl?.(att.mediaId)?.then((u) => { if (u && vidEl.isConnected) vidEl.src = u; });
         }
         cardEl.appendChild(vidEl);
-        cardEl.appendChild(h('span', { className: 'zs-att-yt-play' }, makeSvg(ICONS.video, 16)));
+        cardEl.appendChild(h('span', { className: 'zs-att-vid-play' }, makeSvg(ICONS.video, 16)));
         cardEl.appendChild(pillEl);
       } else if (isAudio) {
         const cached = att.mediaId ? Z.db?.getCachedMediaUrl?.(att.mediaId) : '';
@@ -4430,7 +3883,7 @@
         audProbe.addEventListener('loadedmetadata', () => {
           if (!att.duration && Number.isFinite(audProbe.duration) && audProbe.duration > 0) {
             att.duration = Math.round(audProbe.duration * 100) / 100;
-            const dLbl = Z.dom.formatTimecodeSec?.(att.duration) || '';
+            const dLbl = Z.dom.formatDurationSec?.(att.duration) || '';
             if (pillEl.isConnected && dLbl) pillEl.textContent = `AUD · ${dLbl}`;
             Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), false);
           }
@@ -4486,7 +3939,7 @@
         cardEl.appendChild(imgEl);
       }
 
-      const noun = isPdf ? 'PDF' : (isYt ? 'YouTube video' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image'))));
+      const noun = isPdf ? 'PDF' : (isVideo ? 'video' : (isAudio ? 'audio' : (isText ? 'file' : 'image')));
       eyeBtn = h('button', {
         type: 'button',
         className: 'zs-att-mini-btn' + (att.hidden ? ' is-excluded' : ''),
@@ -4535,55 +3988,13 @@
         }, makeSvg(ICONS.trimCut || ICONS.eye, 12));
         topBtns.push(trimBtn);
       }
-      if (isYt || isVideo) {
-        topBtns.push(h('button', {
-          type: 'button',
-          className: 'zs-att-mini-btn' + (rangeStr ? ' is-trimmed' : ''),
-          title: rangeStr ? `Timecodes / FPS: ${rangeStr} (click to edit)` : 'Set start/end timecodes & FPS (1–24)',
-          onClick: (e) => {
-            e.stopPropagation();
-            const onSaved = async () => {
-              await Z.db.setDraftAttachments?.(cid, Z.db.getDraftAttachments(cid), true);
-              renderComposerAttachments();
-              Z.tokens?.scheduleDraftTokenRefresh?.();
-              Z.tokens?.scheduleTokenRefresh?.(true);
-            };
-            if (isYt) openYouTubeAttachModal(att, { onSave: onSaved });
-            else openVideoTimecodeModal(att, { onSave: onSaved });
-          },
-        }, makeSvg(ICONS.timer || ICONS.tune, 12)));
-      }
-      if (isYt && (att.url || att.youtubeId)) {
-        const href = att.url || `https://www.youtube.com/watch?v=${att.youtubeId}`;
-        topBtns.push(h('a', {
-          className: 'zs-att-mini-btn',
-          href,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          title: 'Open YouTube video in new tab',
-          onClick: (e) => e.stopPropagation(),
-        }, makeSvg(ICONS.openExt || ICONS.arrowRight, 12)));
-      } else if (isText) {
+      if (isText || isPdf || isVideo || isAudio) {
         topBtns.push(h('button', {
           type: 'button',
           className: 'zs-att-mini-btn',
-          title: 'Download file',
+          title: isText ? 'Download file' : (isPdf ? 'Download PDF' : (isAudio ? 'Download audio' : 'Download video')),
           onClick: (e) => { e.stopPropagation(); downloadAttachmentObj(att); },
         }, makeSvg(ICONS.download, 12)));
-      } else if (isPdf || isVideo || isAudio) {
-        topBtns.push(h('button', {
-          type: 'button',
-          className: 'zs-att-mini-btn',
-          title: isPdf ? 'Download PDF' : (isAudio ? 'Download audio' : 'Download video'),
-          onClick: (e) => { e.stopPropagation(); downloadAttachmentObj(att); },
-        }, makeSvg(ICONS.download, 12)));
-      } else {
-        topBtns.push(h('button', {
-          type: 'button',
-          className: 'zs-att-mini-btn',
-          title: 'Add to Themes BG & apply',
-          onClick: (e) => { e.stopPropagation(); useAttachmentAsChatBg(att); },
-        }, makeSvg(ICONS.image, 12)));
       }
       topBtns.push(h('button', {
         type: 'button',
@@ -4621,16 +4032,6 @@
 
   function maybeHandleLargeComposerPaste(clipText) {
     if (typeof clipText !== 'string' || !clipText) return false;
-    const ytInfo = Z.dom.parseYouTubeUrlInfo?.(clipText, false);
-    if (ytInfo) {
-      addYouTubeAttachment(ytInfo).then((att) => {
-        if (att) {
-          const r = Z.dom.formatMediaRangeLabel?.(att.startSec, att.endSec);
-          Z.io?.showToast?.(`Attached YouTube: ${ytInfo.videoId}${r ? ` (${r})` : ''}`);
-        }
-      });
-      return true;
-    }
     if (Z.db?.store?.prefs?.autoFileLargePaste === false) return false;
     if (clipText.length <= 25000) return false;
     const cid = Z.db?.store?.prefs?.activeChatId || Z.db?.getActiveChat?.()?.id;
@@ -6122,17 +5523,14 @@
           for (const att of row.atts) {
             if (!att) continue;
             const ai = Z.tokens?.getAttachmentTokenInfo?.(att, modelId) || { tokens: 0, exact: true };
-            const srcLbl = att.kind === 'text' ? 'Inline' : (att.kind === 'youtube' ? 'YouTube' : (att.driveId ? 'Drive' : 'Local'));
-            const tcStr = (att.kind === 'youtube' || att.kind === 'video') ? (Z.dom.formatMediaMetaLabel?.(att.startSec, att.endSec, att.fps) || '') : '';
+            const srcLbl = att.kind === 'text' ? 'Inline' : (att.driveId ? 'Drive' : 'Local');
             const kindLbl = att.kind === 'pdf'
               ? `PDF${att.pageCount ? ` · ${att.pageCount}p` : ''}`
               : (att.kind === 'image'
                 ? 'IMG'
-                : (att.kind === 'youtube'
-                  ? (tcStr ? `YT · ${tcStr}` : 'YT')
-                  : (att.kind === 'video'
-                    ? (tcStr ? `VID · ${tcStr}` : 'VID')
-                    : (att.kind === 'audio' ? 'AUD' : 'TXT'))));
+                : (att.kind === 'video'
+                  ? 'VID'
+                  : (att.kind === 'audio' ? 'AUD' : 'TXT')));
             const attPre = ai.exact ? '' : '~';
             const canTrimAtt = att.kind === 'text' && Boolean(
               Z.tokens?.isTextTrimmable
@@ -6282,267 +5680,17 @@
   function renderStudioPopover() {
     if (!uiRefs?.studioPop) return;
     const p = Z.db.store.prefs;
-    if (!p.customThemes || typeof p.customThemes !== 'object') p.customThemes = {};
-    if (!p.themeOverrides || typeof p.themeOverrides !== 'object') p.themeOverrides = {};
-    if (Z.uiState.studioTab !== 'backgrounds') Z.uiState.studioTab = 'themes';
-    const isBgTab = Z.uiState.studioTab === 'backgrounds';
-    const allBgs = Z.db.listChatBgs?.() || [];
 
     const studioHead = h('div', { style: 'display:flex; align-items:center; justify-content:space-between;' },
-      h('strong', { textContent: isBgTab ? 'Chat Background' : 'Themes, Layout & Code' }),
+      h('strong', { textContent: 'Appearance, Layout & Code' }),
       h('button', {
         type: 'button',
         className: 'zs-icon-btn',
-        onClick: () => { Z.uiState.studioOpen = false; uiRefs.studioPop.classList.remove('open', 'is-bg-drag-over'); },
+        onClick: () => { Z.uiState.studioOpen = false; uiRefs.studioPop.classList.remove('open'); },
       }, makeSvg(ICONS.close, 16))
     );
 
-    const tabsRow = h('div', { className: 'zs-studio-tabs' },
-      h('button', {
-        type: 'button',
-        className: 'zs-studio-tab' + (!isBgTab ? ' active' : ''),
-        textContent: 'Themes & Layout',
-        onClick: (e) => {
-          e.stopPropagation();
-          Z.uiState.studioTab = 'themes';
-          uiRefs.studioPop.classList.remove('is-bg-drag-over');
-          renderStudioPopover();
-        },
-      }),
-      h('button', {
-        type: 'button',
-        className: 'zs-studio-tab' + (isBgTab ? ' active' : ''),
-        textContent: allBgs.length ? `Backgrounds (${allBgs.length})` : 'Backgrounds',
-        onClick: (e) => {
-          e.stopPropagation();
-          Z.uiState.studioTab = 'backgrounds';
-          renderStudioPopover();
-        },
-      })
-    );
-
-    if (isBgTab) {
-      const fileIn = h('input', {
-        type: 'file',
-        accept: 'image/*',
-        multiple: true,
-        style: 'display:none;',
-        onChange: async (e) => {
-          const picked = e.target.files;
-          if (picked?.length) await importBgImages(picked);
-          e.target.value = '';
-        },
-      });
-
-      const dropZone = h('div', {
-        className: 'zs-bg-dropzone',
-        textContent: 'Click to upload from PC, drop image(s), or press Ctrl+V',
-        onClick: (e) => { e.stopPropagation(); fileIn.click(); },
-      });
-
-      const scheduleFastThemePaint = () => {
-        if (renderStudioPopover._paintRaf) return;
-        renderStudioPopover._paintRaf = requestAnimationFrame(() => {
-          renderStudioPopover._paintRaf = 0;
-          Z.themes?.applyThemeAndLayout?.({ colorsOnly: true });
-        });
-      };
-
-      const makeBgSlider = (label, key, min, max, step, unit, defVal, compact = false, legacyBoolKey = null) => {
-        const fallback = legacyBoolKey && p[legacyBoolKey] ? 0 : defVal;
-        const curVal = p[key] !== undefined && p[key] !== null ? Number(p[key]) : fallback;
-        const valLbl = h('span', { style: 'text-align:right; color:var(--ais-muted); font-variant-numeric: tabular-nums;', textContent: `${curVal}${unit}` });
-        return h('div', { className: 'zs-slider-row' + (compact ? ' is-compact' : '') },
-          h('span', { textContent: label }),
-          h('input', {
-            type: 'range',
-            min: String(min),
-            max: String(max),
-            step: String(step),
-            value: String(curVal),
-            'data-bg-pref': key,
-            onInput: (e) => {
-              p[key] = Number(e.target.value);
-              if (legacyBoolKey) delete p[legacyBoolKey];
-              valLbl.textContent = `${p[key]}${unit}`;
-              scheduleFastThemePaint();
-              Z.db.markPrefsDirty(false);
-            },
-            onChange: () => {
-              Z.themes?.applyThemeAndLayout?.();
-              Z.db.markPrefsDirty(true);
-            },
-          }),
-          valLbl
-        );
-      };
-
-      const remakePresetBtn = h('button', {
-        type: 'button',
-        className: 'zs-small-btn',
-        textContent: 'Remake preset',
-        title: 'Recommended values: Blur 0px · BG 80% · User 85% · Model 90% · Thoughts 70% · Code 100% · Input 90% · Sidebars 75% · Top bar 75%',
-        onClick: (e) => {
-          e.stopPropagation();
-          p.chatBgBlurPx = 0;
-          p.chatBgOpacity = 80;
-          p.bgOpUser = 85;
-          p.bgOpModel = 90;
-          p.bgOpThoughts = 70;
-          p.bgOpCode = 100;
-          p.bgOpComposer = 90;
-          p.bgOpSidebars = 75;
-          p.bgOpTopbar = 75;
-          delete p.bgTransUser; delete p.bgTransModel; delete p.bgTransThoughts; delete p.bgTransCode;
-          Z.db.markPrefsDirty(true);
-          Z.themes?.applyThemeAndLayout?.();
-          renderStudioPopover();
-        },
-      });
-
-      const resetOpBtn = h('button', {
-        type: 'button',
-        className: 'zs-small-btn',
-        textContent: 'Reset 100%',
-        title: 'Reset all UI elements opacity back to 100%',
-        onClick: (e) => {
-          e.stopPropagation();
-          for (const k of ['bgOpUser', 'bgOpModel', 'bgOpThoughts', 'bgOpCode', 'bgOpComposer', 'bgOpSidebars', 'bgOpTopbar']) {
-            p[k] = 100;
-          }
-          delete p.bgTransUser; delete p.bgTransModel; delete p.bgTransThoughts; delete p.bgTransCode;
-          Z.db.markPrefsDirty(true);
-          Z.themes?.applyThemeAndLayout?.();
-          renderStudioPopover();
-        },
-      });
-
-      const bgOpOpen = Boolean(Z.uiState.bgOpExpanded);
-      const bgOpArrow = h('span', { style: 'font-size:10px; width:10px; text-align:center;', textContent: bgOpOpen ? '▾' : '▸' });
-      const opSlidersList = h('div', { className: 'zs-bg-op-list' },
-        makeBgSlider('User', 'bgOpUser', 0, 100, 1, '%', 85, true, 'bgTransUser'),
-        makeBgSlider('AI model', 'bgOpModel', 0, 100, 1, '%', 90, true, 'bgTransModel'),
-        makeBgSlider('Thoughts', 'bgOpThoughts', 0, 100, 1, '%', 70, true, 'bgTransThoughts'),
-        makeBgSlider('Code', 'bgOpCode', 0, 100, 1, '%', 100, true, 'bgTransCode'),
-        makeBgSlider('Input box', 'bgOpComposer', 0, 100, 1, '%', 90, true),
-        makeBgSlider('Sidebars', 'bgOpSidebars', 0, 100, 1, '%', 75, true),
-        makeBgSlider('Top bar', 'bgOpTopbar', 0, 100, 1, '%', 75, true)
-      );
-      const opSlidersBox = h('div', { className: 'zs-bg-op-box' + (bgOpOpen ? '' : ' collapsed') },
-        h('div', {
-          className: 'zs-bg-op-head is-toggle',
-          title: 'Click to expand / collapse element opacity sliders',
-          onClick: (e) => {
-            e.stopPropagation();
-            Z.uiState.bgOpExpanded = !Z.uiState.bgOpExpanded;
-            opSlidersBox.classList.toggle('collapsed', !Z.uiState.bgOpExpanded);
-            bgOpArrow.textContent = Z.uiState.bgOpExpanded ? '▾' : '▸';
-          },
-        },
-          h('span', { className: 'zs-bg-op-title' }, bgOpArrow, 'Element opacity'),
-          h('div', { className: 'zs-bg-op-acts' }, remakePresetBtn, resetOpBtn)
-        ),
-        opSlidersList
-      );
-
-      const effBgId = Z.db.getEffectiveChatBgId ? Z.db.getEffectiveChatBgId() : (p.chatBgId || '');
-      const starBgId = p.chatBgId !== undefined ? p.chatBgId : (Z.builtinBgs?.DEFAULT_BG_ID || '');
-      const makeBgStarBtn = (id) => h('button', {
-        type: 'button',
-        className: 'zs-bg-card-star' + (starBgId === id ? ' is-starred' : ''),
-        title: starBgId === id
-          ? 'Default wallpaper for new & unpinned chats'
-          : 'Set as ★ default wallpaper for all new chats',
-        onClick: async (e) => {
-          e.stopPropagation();
-          await Z.db.setDefaultStarChatBg?.(id);
-          renderStudioPopover();
-        },
-      }, makeSvg(ICONS.star, 11));
-
-      const bgCards = [
-        h('div', {
-          role: 'button',
-          tabIndex: 0,
-          className: 'zs-bg-card' + (!effBgId ? ' active' : ''),
-          title: 'Disable wallpaper for this chat (★ = default no wallpaper)',
-          onClick: async (e) => {
-            e.stopPropagation();
-            await Z.db.setChatBgForChat?.('');
-            renderStudioPopover();
-          },
-          onKeydown: (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              e.currentTarget.click();
-            }
-          },
-        }, makeBgStarBtn(''), h('span', { textContent: 'None' })),
-      ];
-
-      for (const bg of allBgs) {
-        const cachedThumb = Z.db.getCachedChatBgThumbUrl?.(bg.id) || '';
-        const thumbImg = cachedThumb || (!bg.builtin && Z.db.ensureChatBgThumbUrl)
-          ? h('img', { className: 'zs-bg-thumb', ...(cachedThumb ? { src: cachedThumb } : {}), alt: '', decoding: 'async' })
-          : null;
-        if (thumbImg && !cachedThumb && Z.db.ensureChatBgThumbUrl) {
-          Z.db.ensureChatBgThumbUrl(bg.id).then((u) => {
-            if (u && thumbImg.isConnected) thumbImg.src = u;
-          }).catch(() => {});
-        }
-        const cardBtn = h('div', {
-          role: 'button',
-          tabIndex: 0,
-          className: 'zs-bg-card' + (effBgId === bg.id ? ' active' : ''),
-          title: (bg.name || 'Saved background') + (bg.builtin ? ' (built-in · ★ default)' : ''),
-          onClick: async (e) => {
-            e.stopPropagation();
-            await Z.db.setChatBgForChat?.(bg.id);
-            renderStudioPopover();
-          },
-          onKeydown: (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              cardBtn.click();
-            }
-          },
-        },
-          thumbImg,
-          h('span', { className: 'zs-bg-card-lbl', textContent: bg.name || 'Background' }),
-          makeBgStarBtn(bg.id),
-          bg.builtin
-            ? h('span', { className: 'zs-bg-card-builtin', textContent: 'Built-in' })
-            : h('button', {
-                type: 'button',
-                className: 'zs-bg-card-del',
-                title: 'Delete background',
-                onClick: async (e) => {
-                  e.stopPropagation();
-                  await Z.db.deleteChatBg?.(bg.id);
-                  renderStudioPopover();
-                },
-              }, makeSvg(ICONS.close, 11))
-        );
-        bgCards.push(cardBtn);
-      }
-
-      uiRefs.studioPop.replaceChildren(
-        studioHead,
-        tabsRow,
-        fileIn,
-        dropZone,
-        h('div', { style: 'font-size:10.5px; color:var(--ais-muted, #9aa0a6); padding: 0 2px;', textContent: 'Click = pin for this chat · ★ = default for new chats' }),
-        makeBgSlider('Blur', 'chatBgBlurPx', 0, 40, 1, 'px', 0),
-        makeBgSlider('BG opacity', 'chatBgOpacity', 5, 100, 1, '%', 80),
-        opSlidersBox,
-        h('div', { className: 'zs-bg-grid' }, ...bgCards)
-      );
-      return;
-    }
-
     const allThemes = Z.themes?.getAllThemes?.() || Z.themes?.presets || {};
-    const activeTheme = allThemes[p.themeId] || allThemes.default;
-    const cardEls = new Map();
 
     const syncActiveStates = () => {
       uiRefs.studioPop.querySelectorAll('.zs-theme-card').forEach((btn) => {
@@ -6563,294 +5711,21 @@
       }
     };
 
-    const getWritableThemeStore = (themeId) => {
-      if (p.customThemes[themeId]) return p.customThemes[themeId];
-      if (!p.themeOverrides[themeId]) p.themeOverrides[themeId] = {};
-      return p.themeOverrides[themeId];
-    };
-
-    const updateActiveCardVisual = () => {
-      const cur = Z.themes?.getEffectiveTheme?.(p.themeId);
-      const card = cardEls.get(p.themeId);
-      if (!cur || !card) return;
-      const nameSpan = card.querySelector('.zs-theme-card-name');
-      const sw = card.querySelector('.zs-swatch');
-      if (nameSpan) nameSpan.textContent = cur.name + (cur.isModified ? ' *' : '');
-      if (sw) {
-        sw.style.background = cur.bg;
-        sw.style.boxShadow = `inset 0 0 0 4px ${cur.accent}`;
-      }
-    };
-
-    const scheduleFastThemeColorPaint = () => {
-      if (renderStudioPopover._paintRaf) return;
-      renderStudioPopover._paintRaf = requestAnimationFrame(() => {
-        renderStudioPopover._paintRaf = 0;
-        Z.themes?.applyThemeAndLayout?.({ colorsOnly: true });
-        updateActiveCardVisual();
-      });
-    };
-
-    const themeCards = Object.entries(allThemes).map(([id, t]) => {
-      const btn = h('button', {
-        type: 'button',
-        'data-theme-id': id,
-        className: 'zs-theme-card' + (p.themeId === id ? ' active' : ''),
-        onClick: (e) => {
-          e.stopPropagation();
-          p.themeId = id;
-          Z.db.markPrefsDirty(true);
-          Z.themes?.applyThemeAndLayout?.();
-          if (Z.uiState.themeEditorOpen) renderStudioPopover();
-          else syncActiveStates();
-        },
-      },
-        h('span', { className: 'zs-theme-card-name', textContent: t.name + (t.isModified ? ' *' : '') }),
-        h('span', { className: 'zs-swatch', style: `background:${t.bg}; box-shadow: inset 0 0 0 4px ${t.accent};` })
-      );
-      cardEls.set(id, btn);
-      return btn;
-    });
-
-    const editToggleBtn = h('button', {
+    const themeCards = Object.entries(allThemes).map(([id, t]) => h('button', {
       type: 'button',
-      className: 'zs-small-btn',
-      textContent: Z.uiState.themeEditorOpen ? 'Hide theme editor' : 'Customize theme',
+      'data-theme-id': id,
+      className: 'zs-theme-card' + (p.themeId === id ? ' active' : ''),
       onClick: (e) => {
         e.stopPropagation();
-        Z.uiState.themeEditorOpen = !Z.uiState.themeEditorOpen;
-        renderStudioPopover();
-      },
-    });
-
-    const newThemeBtn = h('button', {
-      type: 'button',
-      className: 'zs-small-btn',
-      textContent: '+ New theme',
-      onClick: (e) => {
-        e.stopPropagation();
-        const cur = Z.themes?.getEffectiveTheme?.(p.themeId) || activeTheme;
-        const customId = uid('theme');
-        const customCount = Object.keys(p.customThemes).length + 1;
-        p.customThemes[customId] = {
-          name: `${cur.name.replace(/ \*$/, '')} Custom ${customCount}`,
-          isDark: Boolean(cur.isDark),
-          bg: cur.bg,
-          surface: cur.surface,
-          sidebar: cur.sidebar || cur.surface,
-          userBubble: cur.userBubble,
-          text: cur.text,
-          muted: cur.muted,
-          accent: cur.accent,
-          border: cur.border,
-          borderAlpha: (cur.borderAlpha !== undefined && cur.borderAlpha !== null && Number.isFinite(Number(cur.borderAlpha))) ? Number(cur.borderAlpha) : 75,
-        };
-        p.themeId = customId;
-        Z.uiState.themeEditorOpen = true;
-        Z.themes?.applyThemeAndLayout?.();
+        p.themeId = id;
         Z.db.markPrefsDirty(true);
-        renderStudioPopover();
+        Z.themes?.applyThemeAndLayout?.();
+        syncActiveStates();
       },
-    });
-
-    let editorDrawer = null;
-    if (Z.uiState.themeEditorOpen && activeTheme) {
-      const isCustom = Boolean(activeTheme.isCustom);
-      const curId = p.themeId;
-
-      const nameIn = h('input', {
-        className: 'zs-te-name',
-        value: activeTheme.name || '',
-        disabled: !isCustom,
-        placeholder: isCustom ? 'Theme name...' : 'Built-in preset',
-        onClick: (e) => e.stopPropagation(),
-        onInput: (e) => {
-          if (!isCustom) return;
-          getWritableThemeStore(curId).name = e.target.value || 'Custom Theme';
-          updateActiveCardVisual();
-          Z.db.markPrefsDirty(false);
-        },
-        onBlur: () => Z.db.markPrefsDirty(true),
-      });
-
-      const darkBtn = h('button', {
-        type: 'button',
-        className: activeTheme.isDark ? 'active' : '',
-        textContent: 'Dark',
-        onClick: (e) => {
-          e.stopPropagation();
-          getWritableThemeStore(curId).isDark = true;
-          Z.themes?.applyThemeAndLayout?.();
-          Z.db.markPrefsDirty(true);
-          renderStudioPopover();
-        },
-      });
-      const lightBtn = h('button', {
-        type: 'button',
-        className: !activeTheme.isDark ? 'active' : '',
-        textContent: 'Light',
-        onClick: (e) => {
-          e.stopPropagation();
-          getWritableThemeStore(curId).isDark = false;
-          Z.themes?.applyThemeAndLayout?.();
-          Z.db.markPrefsDirty(true);
-          renderStudioPopover();
-        },
-      });
-
-      const colorFields = [
-        ['bg', 'Background'],
-        ['surface', 'Surface'],
-        ['sidebar', 'Sidebars'],
-        ['userBubble', 'User bubble'],
-        ['text', 'Text'],
-        ['muted', 'Muted'],
-        ['accent', 'Accent'],
-        ['border', 'Border'],
-      ];
-
-      const colorSwatches = colorFields.map(([key, label]) => {
-        const initColor = normalizeHexColor(activeTheme[key]) || '#888888';
-        const picker = h('input', {
-          type: 'color',
-          className: 'zs-te-color-in',
-          value: initColor,
-          onClick: (e) => e.stopPropagation(),
-        });
-        const hexInput = h('input', {
-          type: 'text',
-          className: 'zs-te-hex-in',
-          value: initColor,
-          maxlength: '7',
-          spellcheck: 'false',
-          autocomplete: 'off',
-          title: 'Copy or enter HEX color (e.g. #8ab4f8)',
-          onClick: (e) => e.stopPropagation(),
-        });
-        const applyHex = (hex, immediateSave = false, fastPaint = false) => {
-          getWritableThemeStore(curId)[key] = hex;
-          if (picker.value !== hex) picker.value = hex;
-          if (hexInput.value !== hex) hexInput.value = hex;
-          hexInput.classList.remove('invalid');
-          if (fastPaint) {
-            scheduleFastThemeColorPaint();
-          } else {
-            Z.themes?.applyThemeAndLayout?.();
-            updateActiveCardVisual();
-          }
-          Z.db.markPrefsDirty(immediateSave);
-        };
-        picker.addEventListener('input', (e) => applyHex(e.target.value, false, true));
-        picker.addEventListener('change', () => {
-          Z.themes?.applyThemeAndLayout?.();
-          updateActiveCardVisual();
-          Z.db.markPrefsDirty(true);
-        });
-        hexInput.addEventListener('input', (e) => {
-          const norm = normalizeHexColor(e.target.value);
-          if (norm) {
-            getWritableThemeStore(curId)[key] = norm;
-            picker.value = norm;
-            hexInput.classList.remove('invalid');
-            scheduleFastThemeColorPaint();
-            Z.db.markPrefsDirty(false);
-          } else {
-            hexInput.classList.add('invalid');
-          }
-        });
-        hexInput.addEventListener('blur', () => {
-          const norm = normalizeHexColor(hexInput.value);
-          if (norm) {
-            applyHex(norm, true);
-          } else {
-            const fallback = normalizeHexColor(picker.value) || initColor;
-            hexInput.value = fallback;
-            hexInput.classList.remove('invalid');
-          }
-        });
-        hexInput.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            hexInput.blur();
-          }
-        });
-        return h('div', { className: 'zs-te-swatch', onClick: (e) => e.stopPropagation() },
-          picker,
-          h('div', { className: 'zs-te-meta' },
-            h('span', { className: 'zs-te-lbl', textContent: label }),
-            hexInput
-          )
-        );
-      });
-
-      const rawAlphaVal = activeTheme.borderAlpha !== undefined && activeTheme.borderAlpha !== null ? Number(activeTheme.borderAlpha) : 75;
-      const alphaVal = Math.max(0, Math.min(100, Number.isFinite(rawAlphaVal) ? rawAlphaVal : 75));
-      const alphaLabel = h('span', { style: 'text-align:right; font-variant-numeric:tabular-nums;', textContent: `${alphaVal}%` });
-      const alphaRow = h('div', { className: 'zs-slider-row' },
-        h('span', { textContent: 'Border alpha' }),
-        h('input', {
-          type: 'range',
-          min: '0',
-          max: '100',
-          step: '1',
-          value: String(alphaVal),
-          onClick: (e) => e.stopPropagation(),
-          onInput: (e) => {
-            const v = Number(e.target.value);
-            getWritableThemeStore(curId).borderAlpha = v;
-            alphaLabel.textContent = `${v}%`;
-            scheduleFastThemeColorPaint();
-            Z.db.markPrefsDirty(false);
-          },
-          onChange: () => {
-            Z.themes?.applyThemeAndLayout?.();
-            updateActiveCardVisual();
-            Z.db.markPrefsDirty(true);
-          },
-        }),
-        alphaLabel
-      );
-
-      let resetOrDeleteBtn = null;
-      if (isCustom) {
-        resetOrDeleteBtn = h('button', {
-          type: 'button',
-          className: 'zs-small-btn danger',
-          textContent: 'Delete theme',
-          onClick: (e) => {
-            e.stopPropagation();
-            delete p.customThemes[curId];
-            p.themeId = 'default';
-            Z.themes?.applyThemeAndLayout?.();
-            Z.db.markPrefsDirty(true);
-            renderStudioPopover();
-          },
-        });
-      } else if (activeTheme.isModified) {
-        resetOrDeleteBtn = h('button', {
-          type: 'button',
-          className: 'zs-small-btn',
-          textContent: 'Reset preset',
-          onClick: (e) => {
-            e.stopPropagation();
-            delete p.themeOverrides[curId];
-            Z.themes?.applyThemeAndLayout?.();
-            Z.db.markPrefsDirty(true);
-            renderStudioPopover();
-          },
-        });
-      }
-
-      editorDrawer = h('div', { className: 'zs-te-drawer', onClick: (e) => e.stopPropagation() },
-        h('div', { className: 'zs-te-top' },
-          nameIn,
-          h('div', { className: 'zs-seg' }, darkBtn, lightBtn)
-        ),
-        h('div', { className: 'zs-te-grid' }, ...colorSwatches),
-        alphaRow,
-        resetOrDeleteBtn ? h('div', { style: 'display:flex; justify-content:flex-end;' }, resetOrDeleteBtn) : null
-      );
-    }
+    },
+      h('span', { className: 'zs-theme-card-name', textContent: t.name }),
+      h('span', { className: 'zs-swatch', style: `background:${t.bg}; box-shadow: inset 0 0 0 4px ${t.accent};` })
+    ));
 
     const curW = Number(p.chatMaxWidthPx) || 1000;
     const widthValLabel = h('span', {
@@ -6930,11 +5805,8 @@
 
     uiRefs.studioPop.replaceChildren(
       studioHead,
-      tabsRow,
       h('div', { className: 'zs-studio-body' }, ...[
         h('div', { className: 'zs-theme-grid' }, ...themeCards),
-        h('div', { className: 'zs-te-actions' }, editToggleBtn, newThemeBtn),
-        editorDrawer,
         h('div', { style: 'display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
           h('div', { className: 'zs-slider-row' },
             h('span', { textContent: 'Chat width' }),
@@ -7166,7 +6038,6 @@
     const prefs = Z.db.store.prefs;
     uiRefs.leftSide.classList.toggle('collapsed', Boolean(prefs.leftCollapsed));
     uiRefs.rightSide.classList.toggle('collapsed', Boolean(prefs.rightCollapsed));
-    Z.themes?.syncBgFocusLayout?.();
 
     renderChatsList();
     renderChatMessages();
@@ -7196,7 +6067,6 @@
         store.prefs.leftCollapsed = !store.prefs.leftCollapsed;
         Z.db.markPrefsDirty(true);
         uiRefs.leftSide.classList.toggle('collapsed', store.prefs.leftCollapsed);
-        Z.themes?.syncBgFocusLayout?.();
       },
     }, makeSvg(ICONS.menu, 18));
 
@@ -7289,7 +6159,7 @@
           syncAccountUi();
           if (Z.uiState.studioOpen && studioPop) {
             Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open', 'is-bg-drag-over');
+            studioPop.classList.remove('open');
           }
           const rect = acctBtn.getBoundingClientRect();
           const leftPx = Math.max(8, Math.min(window.innerWidth - 316, Math.round(rect.left)));
@@ -7483,7 +6353,7 @@
           Z.emit('popovers:closeOthers', 'bookmarks');
           if (Z.uiState.studioOpen && studioPop) {
             Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open', 'is-bg-drag-over');
+            studioPop.classList.remove('open');
           }
           if (acctOpen && acctPop) {
             acctOpen = false;
@@ -7566,7 +6436,7 @@
         Z.themes?.applyThemeAndLayout?.();
         renderStudioPopover();
       },
-    }, makeSvg(ICONS.palette, 18));
+    }, makeSvg(ICONS.settings, 18));
 
     const rightToggleBtn = h('button', {
       type: 'button',
@@ -7576,7 +6446,6 @@
         store.prefs.rightCollapsed = !store.prefs.rightCollapsed;
         Z.db.markPrefsDirty(true);
         uiRefs.rightSide.classList.toggle('collapsed', store.prefs.rightCollapsed);
-        Z.themes?.syncBgFocusLayout?.();
       },
     }, makeSvg(ICONS.tune, 18));
 
@@ -7786,15 +6655,6 @@
         }
       },
     });
-    const sttBtn = h('button', {
-      type: 'button',
-      className: 'zs-stt-btn',
-      title: 'Speech to text (click to record)',
-      'aria-label': 'Speech to text',
-    },
-      h('span', { className: 'zs-stt-ic' }, makeSvg(ICONS.mic, 16)),
-      h('canvas')
-    );
     let savedComposerSel = null;
     const captureComposerSelection = () => {
       if (!composerTa) return;
@@ -8006,7 +6866,7 @@
           Z.emit('popovers:closeOthers', 'snippets');
           if (Z.uiState.studioOpen && studioPop) {
             Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open', 'is-bg-drag-over');
+            studioPop.classList.remove('open');
           }
           if (acctOpen && acctPop) {
             acctOpen = false;
@@ -8264,7 +7124,6 @@
       hideThoughtsBtn,
       largePasteBtn,
       attachBtn,
-      sttBtn,
       snippetsBtn,
       dualSendBtn,
       sendBtn,
@@ -8323,7 +7182,6 @@
       await handleComposerFiles(files);
     });
     composerTa.addEventListener('paste', async (e) => {
-      if (Z.uiState.studioOpen && Z.uiState.studioTab === 'backgrounds') return;
       const dt = e.clipboardData;
       if (!dt) return;
       const files = [];
@@ -8351,10 +7209,6 @@
       }
     }, true);
 
-    const chatBgLayer = h('div', { className: 'zs-chat-bg-layer' },
-      h('div', { className: 'zs-chat-bg-ambient' }),
-      h('img', { className: 'zs-chat-bg-focus', alt: '', decoding: 'async' })
-    );
     const findBarQueryEl = h('span', { className: 'zs-chat-find-q' });
     const findBarCntEl = h('span', { className: 'zs-chat-find-cnt' });
     const findBarPrevBtn = h('button', {
@@ -8616,71 +7470,6 @@
 
     const studioPop = h('div', { className: 'zs-studio-pop' });
     studioPop.addEventListener('click', (e) => e.stopPropagation());
-    const isBgDropOrPasteReady = () => Boolean(
-      Z.uiState.studioOpen &&
-      Z.uiState.studioTab === 'backgrounds' &&
-      studioPop.classList.contains('open') &&
-      !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')
-    );
-    let dragDepth = 0;
-    studioPop.addEventListener('dragenter', (e) => {
-      if (!isBgDropOrPasteReady()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      dragDepth++;
-      studioPop.classList.add('is-bg-drag-over');
-    });
-    studioPop.addEventListener('dragover', (e) => {
-      if (!isBgDropOrPasteReady()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-      studioPop.classList.add('is-bg-drag-over');
-    });
-    studioPop.addEventListener('dragleave', (e) => {
-      if (!isBgDropOrPasteReady()) return;
-      e.stopPropagation();
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0 || !studioPop.contains(e.relatedTarget)) {
-        dragDepth = 0;
-        studioPop.classList.remove('is-bg-drag-over');
-      }
-    });
-    studioPop.addEventListener('drop', async (e) => {
-      dragDepth = 0;
-      studioPop.classList.remove('is-bg-drag-over');
-      if (!isBgDropOrPasteReady()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const files = e.dataTransfer?.files;
-      if (files?.length) await importBgImages(files);
-    });
-    if (!bgPasteBound) {
-      bgPasteBound = true;
-      window.addEventListener('paste', async (e) => {
-        if (!Z.uiState.studioOpen || Z.uiState.studioTab !== 'backgrounds') return;
-        if (!uiRefs?.studioPop?.classList?.contains('open')) return;
-        if (document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) return;
-        const dt = e.clipboardData;
-        if (!dt) return;
-        const imgs = [];
-        for (const f of Array.from(dt.files || [])) {
-          if (isBgImageFile(f)) imgs.push(f);
-        }
-        if (!imgs.length && dt.items) {
-          for (const it of Array.from(dt.items)) {
-            if (it.kind === 'file' && String(it.type || '').startsWith('image/')) {
-              const f = it.getAsFile?.();
-              if (f) imgs.push(f);
-            }
-          }
-        }
-        if (!imgs.length) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        await importBgImages(imgs);
-      }, true);
-    }
     let bmSelPopEl = null;
     const closeBmSelPop = () => {
       if (bmSelPopEl) {
@@ -8690,15 +7479,13 @@
     };
     let bmSelTimer = 0;
     document.addEventListener('mouseup', (e) => {
-      if (e.target?.closest?.('.zs-bm-sel-pop, .zs-img-pop, .zs-tts-pop, .zs-bm-pop')) return;
+      if (e.target?.closest?.('.zs-bm-sel-pop, .zs-bm-pop')) return;
       closeBmSelPop();
       clearTimeout(bmSelTimer);
       bmSelTimer = setTimeout(() => {
         if (!uiRefs?.chatCol?.isConnected) return;
         const meta = captureSelectionBookmarkMeta();
         if (!meta || !meta.quote || meta.quote.length < 2) return;
-        // Если уже открыт объединённый тулбар 13_image_gen (в котором есть наша кнопка), дубль не нужен
-        if (document.querySelector('.zs-img-pop')) return;
         const sel = window.getSelection?.();
         if (!sel || !sel.rangeCount) return;
         const r = sel.getRangeAt(0).getBoundingClientRect();
@@ -8739,7 +7526,7 @@
       }
       if (Z.uiState.studioOpen && !studioPop.contains(e.target) && !studioBtn.contains(e.target)) {
         Z.uiState.studioOpen = false;
-        studioPop.classList.remove('open', 'is-bg-drag-over');
+        studioPop.classList.remove('open');
       }
       if (acctOpen && acctPop && !acctPop.contains(e.target) && !acctBtn.contains(e.target)) {
         acctOpen = false;
@@ -8798,7 +7585,6 @@
     Z.on('topbarActions:added', mountTopbarProvider);
 
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
-      chatBgLayer,
       topbarEl,
       h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide),
       acctPop,
@@ -8814,8 +7600,8 @@
       leftSide, rightSide, titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed,
       composerBox, attTray, attachBtn, largePasteBtn, syncLargePasteBtn, attachInput,
-      chatsListBox, promptsListBox, chatCol, scroller, chatBgLayer, jumpBottomBtn,
-      composerTa, sttBtn, snippetsBtn, snippetsPop, syncSnippetsBadgeUi, renderSnippetsPopover, closeSnippetsPop, insertSnippetIntoComposer,
+      chatsListBox, promptsListBox, chatCol, scroller, jumpBottomBtn,
+      composerTa, snippetsBtn, snippetsPop, syncSnippetsBadgeUi, renderSnippetsPopover, closeSnippetsPop, insertSnippetIntoComposer,
       dualSendBtn, sendBtn, stopBtn, errLine, hdrTokBtn, collapseCodeBtn, hideThoughtsBtn,
       bookmarksBtn, bookmarksPop, syncBookmarkBadgeUi, renderBookmarksPopover, closeBookmarksPop,
       exactMatchCb, caseSearchBtn, chatsSearch,
@@ -8824,7 +7610,6 @@
       studioWidthRange: null, studioWidthLabel: null, studioWrapCb: null, studioMmBtn: null, studioClBtn: null,
     };
     Z.uiRefs = uiRefs;
-    Z.stt?.mountSttButton?.(sttBtn);
 
     if (!navKeyBound) {
       navKeyBound = true;
@@ -8910,7 +7695,7 @@
       return h('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:4px;padding-top:4px;border-top:1px solid var(--ais-border-soft, rgba(255,255,255,0.1));' },
         h('button', {
           type: 'button',
-          className: 'zs-img-pop-btn',
+          className: 'zs-pill-btn',
           style: 'flex:1 1 auto;justify-content:center;',
           title: 'Save highlighted text to Bookmarks',
           onMousedown: (e) => e.preventDefault(),
@@ -8952,9 +7737,6 @@
   Z.on('chats:indexed', () => {
     renderChatsList();
   });
-  Z.on('bgs:changed', () => {
-    if (Z.uiState.studioOpen && Z.uiState.studioTab === 'backgrounds') renderStudioPopover();
-  });
   Z.on('media:changed', () => renderComposerAttachments());
   Z.on('sync:chats', (msgId) => {
     renderChatsList();
@@ -8989,9 +7771,6 @@
     handleComposerFiles,
     maybeHandleLargeComposerPaste,
     openImageLightbox,
-    addYouTubeAttachment,
-    openYouTubeAttachModal,
-    openVideoTimecodeModal,
     openTextAttachmentModal,
     openStorageManagerModal,
     openDriveSplitSettingsModal,
@@ -9000,7 +7779,6 @@
     closeContextManagerModal,
     refreshContextManagerIfOpen,
     downloadAttachmentObj,
-    useAttachmentAsChatBg,
     formatStorageBytes,
     updateComposerButtons,
     notifyUndecidedDualPair,

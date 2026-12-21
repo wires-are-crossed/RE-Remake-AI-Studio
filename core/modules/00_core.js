@@ -38,7 +38,6 @@
   const ICONS = {
     menu: 'M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z',
     add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
-    palette: 'M12 3c-4.97 0-9 3.58-9 8 0 2.9 1.98 5.44 4.86 6.26.74.21 1.14.95.92 1.69-.18.61-.28 1.24-.28 1.88 0 .65.52 1.17 1.17 1.17h2.33c4.97 0 9-4.03 9-9 0-4.97-4.03-10-9-10zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
     tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
     settings: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
     shield: 'M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z',
@@ -59,7 +58,6 @@
     close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
     download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
     upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
-    mic: 'M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z',
     warn: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
     codeCollapse: 'M7.41 18.59L8.83 20 12 16.83 15.17 20l1.41-1.41L12 14l-4.59 4.59zm9.18-13.18L15.17 4 12 7.17 8.83 4 7.41 5.41 12 10l4.59-4.59zM4 11h16v2H4v-2z',
     codeExpand: 'M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z',
@@ -73,7 +71,6 @@
     drive: 'M7.71 3.5L1.15 15l3.43 6 6.55-11.5L7.71 3.5zM9.73 15L6.3 21h13.12l3.43-6H9.73zm11.1-1.5L14.28 2H7.43l6.55 11.5h6.85z',
     db: 'M12 3C7.58 3 4 4.79 4 7s3.58 4 8 4 8-1.79 8-4-3.58-4-8-4zm0 10c-4.42 0-8-1.79-8-4v3c0 2.21 3.58 4 8 4s8-1.79 8-4V9c0 2.21-3.58 4-8 4zm0 5c-4.42 0-8-1.79-8-4v3c0 2.21 3.58 4 8 4s8-1.79 8-4v-3c0 2.21-3.58 4-8 4z',
     trimCut: 'M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3z',
-    youtube: 'M21.58 7.19c-.23-.86-.91-1.54-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42c-.86.23-1.54.91-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81c.23.86.91 1.54 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42c.86-.23 1.54-.91 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3-5.2 3z',
     video: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z',
     audio: 'M12 3v9.28c-.47-.17-.97-.28-1.5-.28C8.01 12 6 14.01 6 16.5S8.01 21 10.5 21c2.31 0 4.2-1.75 4.45-4H15V6h4V3h-7z',
     timer: 'M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z',
@@ -379,48 +376,7 @@
     try { return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); } catch (_) { return ''; }
   };
 
-  function hexToRgb(hex) {
-    const clean = String(hex || '#131314').replace('#', '');
-    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.padEnd(6, '0');
-    return [parseInt(full.slice(0, 2), 16) || 0, parseInt(full.slice(2, 4), 16) || 0, parseInt(full.slice(4, 6), 16) || 0];
-  }
-
-  function hexToRgba(hex, a) {
-    const [r, g, b] = hexToRgb(hex);
-    return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
-  }
-
-  function parseTimecodeInput(raw) {
-    const s = String(raw ?? '').trim();
-    if (!s) return { ok: true, sec: null };
-    if (/^\d+(?:\.\d+)?$/.test(s)) {
-      const n = Math.floor(Number(s));
-      return Number.isFinite(n) && n >= 0 ? { ok: true, sec: n } : { ok: false, sec: null };
-    }
-    if (/^\d{1,3}:[0-5]?\d(?::[0-5]?\d)?$/.test(s)) {
-      const parts = s.split(':').map(x => parseInt(x, 10));
-      let total = 0;
-      for (const p of parts) {
-        if (!Number.isFinite(p) || p < 0) return { ok: false, sec: null };
-        total = (total * 60) + p;
-      }
-      return { ok: true, sec: total };
-    }
-    const hms = s.toLowerCase().match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
-    if (hms && (hms[1] || hms[2] || hms[3])) {
-      const total = ((parseInt(hms[1] || '0', 10) * 3600)
-        + (parseInt(hms[2] || '0', 10) * 60)
-        + parseInt(hms[3] || '0', 10));
-      return Number.isFinite(total) && total >= 0 ? { ok: true, sec: total } : { ok: false, sec: null };
-    }
-    return { ok: false, sec: null };
-  }
-
-  function parseTimecodeSec(raw) {
-    return parseTimecodeInput(raw).sec;
-  }
-
-  function formatTimecodeSec(sec) {
+  function formatDurationSec(sec) {
     if (sec === null || sec === undefined || sec === '') return '';
     const n = Math.floor(Number(sec));
     if (!Number.isFinite(n) || n < 0) return '';
@@ -431,94 +387,15 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
   }
 
-  function formatMediaRangeLabel(startSec, endSec) {
-    const s = (startSec != null && Number.isFinite(Number(startSec)) && Number(startSec) >= 0) ? Math.floor(Number(startSec)) : null;
-    const e = (endSec != null && Number.isFinite(Number(endSec)) && Number(endSec) > 0) ? Math.floor(Number(endSec)) : null;
-    if (e === null && (s === null || s <= 0)) return '';
-    const sLbl = formatTimecodeSec(s ?? 0) || '0:00';
-    return e !== null ? `${sLbl}-${formatTimecodeSec(e)}` : `${sLbl}+`;
+  function hexToRgb(hex) {
+    const clean = String(hex || '#131314').replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.padEnd(6, '0');
+    return [parseInt(full.slice(0, 2), 16) || 0, parseInt(full.slice(2, 4), 16) || 0, parseInt(full.slice(4, 6), 16) || 0];
   }
 
-  function parseFpsInput(raw) {
-    const s = String(raw ?? '').trim();
-    if (!s) return { ok: true, fps: null };
-    if (!/^\d+$/.test(s)) return { ok: false, fps: null };
-    const n = parseInt(s, 10);
-    if (!Number.isFinite(n) || n < 1 || n > 24) return { ok: false, fps: null };
-    return { ok: true, fps: n };
-  }
-
-  function formatMediaMetaLabel(startSec, endSec, fps) {
-    const range = formatMediaRangeLabel(startSec, endSec);
-    const f = (fps != null && Number.isFinite(Number(fps)) && Number(fps) >= 1 && Number(fps) <= 24) ? Math.round(Number(fps)) : null;
-    if (range && f !== null) return `${range} · ${f}fps`;
-    if (range) return range;
-    if (f !== null) return `${f}fps`;
-    return '';
-  }
-
-  function parseYouTubeUrlInfo(raw, allowBareId = false) {
-    const s = String(raw || '').trim();
-    if (!s || /\s/.test(s)) return null;
-    if (allowBareId && /^[A-Za-z0-9_-]{11}$/.test(s)) {
-      return { videoId: s, url: `https://www.youtube.com/watch?v=${s}`, startSec: null, endSec: null };
-    }
-    if (!/^https?:\/\//i.test(s) && !/^(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)\//i.test(s)) {
-      return null;
-    }
-    let u;
-    try {
-      u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
-    } catch (_) {
-      return null;
-    }
-    const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    const isShort = host === 'youtu.be';
-    const isYt = host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com';
-    if (!isShort && !isYt) return null;
-
-    let videoId = '';
-    const segs = u.pathname.split('/').filter(Boolean);
-    if (isShort) {
-      videoId = segs[0] || '';
-    } else if (segs[0] === 'watch' || !segs.length) {
-      videoId = u.searchParams.get('v') || '';
-    } else if (segs[0] === 'shorts' || segs[0] === 'embed' || segs[0] === 'live' || segs[0] === 'v') {
-      videoId = segs[1] || '';
-    }
-    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
-
-    let tRaw = u.searchParams.get('start') ?? u.searchParams.get('t') ?? '';
-    if (!tRaw && u.hash) {
-      const hm = u.hash.match(/(?:^|[#&?])(?:t|start)=([^&]+)/i);
-      if (hm) tRaw = decodeURIComponent(hm[1] || '');
-    }
-    const startSec = tRaw ? parseTimecodeSec(tRaw) : null;
-    const endRaw = u.searchParams.get('end');
-    let endSec = endRaw ? parseTimecodeSec(endRaw) : null;
-    if (endSec !== null && (endSec <= 0 || (startSec !== null && endSec <= startSec))) endSec = null;
-    return {
-      videoId,
-      url: `https://www.youtube.com/watch?v=${videoId}`,
-      startSec,
-      endSec,
-    };
-  }
-
-  function buildYouTubeEmbedUrl(videoId, startSec = null, endSec = null) {
-    const id = String(videoId || '').trim();
-    if (!id) return '';
-    const params = ['rel=0', 'modestbranding=1'];
-    const s = (startSec != null && Number.isFinite(Number(startSec)) && Number(startSec) >= 0) ? Math.floor(Number(startSec)) : null;
-    const e = (endSec != null && Number.isFinite(Number(endSec)) && Number(endSec) > 0) ? Math.floor(Number(endSec)) : null;
-    if (s !== null && s > 0) params.push(`start=${s}`);
-    if (e !== null && (s === null || e > s)) params.push(`end=${e}`);
-    return `https://www.youtube.com/embed/${encodeURIComponent(id)}?${params.join('&')}`;
-  }
-
-  function buildYouTubeThumbUrl(videoId) {
-    const id = String(videoId || '').trim();
-    return id ? `https://ytimg.googleusercontent.com/vi/${encodeURIComponent(id)}/hqdefault.jpg` : '';
+  function hexToRgba(hex, a) {
+    const [r, g, b] = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
   }
 
   const Z = {
@@ -538,10 +415,8 @@
       activeFind: null,
       bookmarksOpen: false,
       snippetsOpen: false,
-      studioOpen: false,
-      themeEditorOpen: false,
     },
-    dom: { h, makeSvg, makeGoogleGIcon, ICONS, getOneLineHeight, autoResize, triggerBlobDownload, buildTextPreviewSnippet, getTextFilePillLabel, buildTextPreviewBody, applyTextPreviewZones, fitMiddleFilename, refitAllMediaFootnames, uid, fmtTime, hexToRgb, hexToRgba, parseTimecodeInput, parseTimecodeSec, formatTimecodeSec, formatMediaRangeLabel, parseFpsInput, formatMediaMetaLabel, parseYouTubeUrlInfo, buildYouTubeEmbedUrl, buildYouTubeThumbUrl },
+    dom: { h, makeSvg, makeGoogleGIcon, ICONS, getOneLineHeight, autoResize, triggerBlobDownload, buildTextPreviewSnippet, getTextFilePillLabel, buildTextPreviewBody, applyTextPreviewZones, fitMiddleFilename, refitAllMediaFootnames, uid, fmtTime, formatDurationSec, hexToRgb, hexToRgba },
 
     isEnabled(id) {
       return toggles[id] !== false;
