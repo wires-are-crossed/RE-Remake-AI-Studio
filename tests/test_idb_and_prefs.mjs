@@ -15,6 +15,7 @@ const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_st
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
 const SRC_07 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07_workspace_ui.js'), 'utf8');
+const SRC_09 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '09_export_import.js'), 'utf8');
 
 function cloneIdbVal(v) {
   if (v === null || v === undefined || typeof v !== 'object') return v;
@@ -275,6 +276,9 @@ class MockElement {
     child.parentNode = this;
     return child;
   }
+  append(...nodes) {
+    for (const n of nodes) if (n && typeof n === 'object') this.appendChild(n);
+  }
   insertBefore(newNode, refNode) {
     if (!refNode) return this.appendChild(newNode);
     const idx = this.children.indexOf(refNode);
@@ -432,7 +436,7 @@ function matchesSimpleSelector(el, sel) {
   return true;
 }
 
-function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, initialPathname = '', mountNativeShell = false } = {}) {
+function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, withIo = false, initialPathname = '', mountNativeShell = false } = {}) {
   const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
   const localMap = new Map();
   const docListeners = new Map();
@@ -603,8 +607,15 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     TextEncoder,
     TextDecoder,
     AbortController,
+    Blob,
+    Uint8Array,
+    crypto: globalThis.crypto,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
     location: locationObj,
     history: historyObj,
+    open: (url) => { sandbox.__openedUrls.push(url); return {}; },
+    __openedUrls: [],
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
     indexedDB: mockIdb.indexedDB,
     localStorage: {
@@ -623,6 +634,7 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     cancelAnimationFrame: (id) => clearTimeout(id),
     setTimeout,
     clearTimeout,
+    queueMicrotask,
     setInterval: () => 0,
     clearInterval() {},
     getComputedStyle: () => ({ lineHeight: '20px', fontSize: '14px', boxSizing: 'border-box', borderTopWidth: '0', borderBottomWidth: '0', paddingTop: '0', paddingBottom: '0' }),
@@ -649,6 +661,9 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
     vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
     vm.runInContext(SRC_07, ctx, { filename: '07_workspace_ui.js' });
+  }
+  if (withIo) {
+    vm.runInContext(SRC_09, ctx, { filename: '09_export_import.js' });
   }
 
   return {
@@ -817,6 +832,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
 
   const prefs = h.Z.db.store.prefs;
   assert.equal(prefs.autoOpenWorkspace, false);
+  assert.equal(prefs.showChatRowQuickActions, true);
   assert.equal(prefs.persistLastSystemPrompt, true);
   assert.equal(prefs.lastSystemPromptId, null);
   assert.equal(prefs.enableManualTurns, false);
@@ -1221,4 +1237,180 @@ test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-na
   await new Promise(r => setTimeout(r, 15));
   assert.equal(autoOnBilling.Z.uiState.workspaceOpen, false);
   assert.equal(autoOnBilling.body.querySelector('#__zero_root').classList.contains('ais-re-hidden'), true);
+});
+
+test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more]), header Drive Sync popover, and Pull/Push round-trip', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    withIo: true,
+    initialPathname: '/prompts/drive_abc123',
+  });
+  await h.Z.db.initDb();
+  await new Promise(r => setTimeout(r, 15));
+
+  // Mock Drive APIs on Z.rpc
+  const driveFiles = new Map();
+  let nextSeq = 1;
+  let uploadedBlobs = 0;
+  h.Z.rpc = {
+    state: { errorText: '' },
+    getAccountInfo: () => ({ email: 'tester@example.com', uIndex: '0' }),
+    getModelMeta: () => ({ defaultTemp: 1, defaultTopP: 0.95, maxOutTokens: 32768 }),
+    isDriveForeignToAccount: () => false,
+    async uploadBlobToDrive({ name }) {
+      uploadedBlobs++;
+      return { driveId: `drv_media_${uploadedBlobs}`, driveOwner: 'tester@example.com', reused: false, name };
+    },
+    async saveDrivePromptFile({ driveId, name, jsonObj }) {
+      const isUpdate = Boolean(driveId && driveFiles.has(driveId));
+      const id = isUpdate ? driveId : `drv_prompt_${nextSeq++}`;
+      driveFiles.set(id, { id, name, jsonObj });
+      return { id, name, updated: isUpdate, url: `https://aistudio.google.com/prompts/${id}` };
+    },
+    async getDriveFileMeta(id) {
+      const f = driveFiles.get(id);
+      return f ? { id: f.id, name: f.name, mimeType: 'application/vnd.google-makersuite.prompt' } : null;
+    },
+    async downloadDriveBlob(id) {
+      const f = driveFiles.get(id);
+      if (!f) throw new Error('Not found');
+      return new Blob([JSON.stringify(f.jsonObj)], { type: 'application/json' });
+    },
+  };
+
+  // Seed a chat with text attachment, local image media blob, hidden turn, thought + text
+  const store = h.Z.db.store;
+  const imgRec = await h.Z.db.saveMediaBlob({
+    blob: new Blob(['fake-png-bytes'], { type: 'image/png' }),
+    mimeType: 'image/png',
+    name: 'diagram.png',
+    kind: 'image',
+  });
+  const activeChat = h.Z.db.getActiveChat();
+  activeChat.title = 'Linked Session';
+  store.prefs.temperature = 0.4;
+  store.prefs.topP = 0.8;
+  store.prefs.maxOutputTokens = 4096;
+  store.prefs.safetySettings = { 7: 5, 8: 2, 9: 3, 10: 1 };
+  h.Z.db.setChatSystemPrompt('pr_coder');
+  store.bodies.set(activeChat.id, [
+    {
+      id: 'm1',
+      role: 'user',
+      text: 'Analyze this diagram',
+      attachments: [
+        { id: 'a_txt', kind: 'text', name: 'notes.txt', text: 'hello notes' },
+        { id: 'a_img', kind: 'image', name: 'diagram.png', mimeType: 'image/png', mediaId: imgRec.id, sha256: imgRec.sha256 },
+      ],
+    },
+    { id: 'm_hid', role: 'user', text: 'Should be skipped', hidden: true },
+    { id: 'm2', role: 'model', thought: 'Thinking carefully', text: 'Here is the analysis.' },
+  ]);
+  activeChat.messageCount = 3;
+  await h.Z.db.markChatDirty(activeChat.id, true);
+  h.Z.ui.renderChatsList();
+
+  // Default ON: chat row has 3 action buttons ([*], [delete], [more])
+  const getRowActs = () => h.documentElement.querySelectorAll('.zs-chat-nav-item .zs-nav-actions button');
+  assert.equal(getRowActs().length, 3);
+
+  // Per-chat [...] menu includes Drive Save + Delete
+  const chatMoreBtn = h.documentElement.querySelector('.zs-chat-nav-item [aria-label="Chat actions"]');
+  chatMoreBtn.click();
+  const rowMenu = h.documentElement.querySelector('.zs-move-menu');
+  assert.ok(rowMenu);
+  for (const label of ['Save to AI Studio Drive', 'Rename chat', 'Duplicate chat', 'Export chat', 'Delete chat']) {
+    assert.ok(rowMenu.textContent.includes(label), `missing row menu item: ${label}`);
+  }
+  const dispatchEsc = () => {
+    const ev = { key: 'Escape', preventDefault() {}, stopPropagation() {} };
+    for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
+  };
+  dispatchEsc();
+
+  // Toggle quick actions OFF -> only 1 button ([more])
+  store.prefs.showChatRowQuickActions = false;
+  h.Z.ui.renderChatsList();
+  assert.equal(getRowActs().length, 1);
+  store.prefs.showChatRowQuickActions = true;
+  h.Z.ui.renderChatsList();
+  assert.equal(getRowActs().length, 3);
+
+  // Serialize check: maps safety enums, uploads local image once, skips hidden turn
+  assert.equal(h.Z.io.getCurrentNativeDrivePromptId(), 'drive_abc123');
+  assert.equal(h.Z.io.getCurrentNativeDrivePromptId('/prompts/new_chat'), null);
+  const ser = await h.Z.io.serializeToNativeAiStudioPromptAsync(activeChat.id);
+  assert.equal(ser.uploadedMediaCount, 1);
+  assert.equal(ser.jsonObj.runSettings.temperature, 0.4);
+  assert.equal(ser.jsonObj.runSettings.topP, 0.8);
+  assert.equal(ser.jsonObj.runSettings.maxOutputTokens, 4096);
+  assert.deepEqual(JSON.parse(JSON.stringify(ser.jsonObj.runSettings.safetySettings)), [
+    { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'OFF' },
+    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_LOW_AND_ABOVE' },
+  ]);
+  assert.ok(ser.jsonObj.systemInstruction.text.length > 0);
+  const chunks = ser.jsonObj.chunkedPrompt.chunks;
+  assert.ok(chunks.some(c => c.text && c.text.includes('notes.txt')));
+  assert.ok(chunks.some(c => c.driveImage?.id === 'drv_media_1'));
+  assert.ok(chunks.some(c => c.isThought === true && c.text === 'Thinking carefully'));
+  assert.equal(chunks.some(c => c.text === 'Should be skipped'), false);
+
+  // Push #1 creates linked Drive file and shows badge + header linked class
+  const p1 = await h.Z.io.pushChatToDrive(activeChat.id);
+  assert.equal(p1.ok, true);
+  assert.equal(p1.updated, false);
+  assert.equal(activeChat.linkedDriveId, 'drv_prompt_1');
+  assert.equal(uploadedBlobs, 1); // reused cached driveId on second serialization!
+  assert.ok(h.documentElement.querySelector('.zs-item-drive-mark'));
+  assert.equal(h.Z.uiRefs.driveSyncBtn.classList.contains('is-linked'), true);
+
+  // Push #2 updates in place
+  const p2 = await h.Z.io.pushChatToDrive(activeChat.id, { openAfter: true });
+  assert.equal(p2.ok, true);
+  assert.equal(p2.updated, true);
+  assert.equal(p2.id, 'drv_prompt_1');
+  assert.equal(h.ctx.__openedUrls[0], 'https://aistudio.google.com/prompts/drv_prompt_1');
+
+  // Header Drive Sync popover shows linked controls + Pull Current AI Studio Chat
+  h.Z.uiRefs.driveSyncBtn.click();
+  const syncMenu = h.documentElement.querySelector('.zs-move-menu');
+  assert.ok(syncMenu);
+  for (const label of ['Update on AI Studio Drive', 'Pull Latest from Drive', 'Open in AI Studio', 'Unlink Drive ID', 'Pull Current AI Studio Chat']) {
+    assert.ok(syncMenu.textContent.includes(label), `missing drive sync menu item: ${label}`);
+  }
+  dispatchEsc();
+
+  // Pull updates existing linked chat in place
+  driveFiles.get('drv_prompt_1').jsonObj.chunkedPrompt.chunks.push({ role: 'user', text: 'Continued on native AIS' });
+  const pullUpdate = await h.Z.io.pullDrivePromptById('drv_prompt_1', { targetChatId: activeChat.id, skipConfirm: true });
+  assert.equal(pullUpdate.ok, true);
+  assert.equal(pullUpdate.updated, true);
+  const updatedMsgs = await h.Z.db.loadChatBody(activeChat.id);
+  assert.ok(updatedMsgs.some(m => m.text.includes('Continued on native AIS')));
+
+  // Pull new native Drive prompt creates linked local chat
+  driveFiles.set('drive_abc123', {
+    id: 'drive_abc123',
+    name: 'Native AIS Chat',
+    jsonObj: {
+      runSettings: { model: 'models/gemini-2.5-flash' },
+      systemInstruction: { text: 'Be helpful.' },
+      chunkedPrompt: { chunks: [{ role: 'user', text: 'Hello from native' }] },
+    },
+  });
+  const pullNew = await h.Z.io.pullDrivePromptById('drive_abc123');
+  assert.equal(pullNew.ok, true);
+  assert.equal(pullNew.updated, false);
+  const pulledChat = store.chats.find(c => c.id === pullNew.chatId);
+  assert.equal(pulledChat.linkedDriveId, 'drive_abc123');
+
+  // Unlink clears linkedDriveId locally without deleting messages
+  const unlinked = await h.Z.io.unlinkChatDrive(activeChat.id);
+  assert.equal(unlinked, true);
+  assert.equal(activeChat.linkedDriveId, undefined);
+  assert.ok((await h.Z.db.loadChatBody(activeChat.id)).length > 0);
 });

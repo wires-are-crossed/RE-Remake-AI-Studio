@@ -957,6 +957,8 @@
       updatedAt: sortOrderTs,
       messageCount: cleanMsgs.length,
     };
+    if (parsed.linkedDriveId) chatMeta.linkedDriveId = String(parsed.linkedDriveId);
+    if (parsed.linkedDriveSyncedAt) chatMeta.linkedDriveSyncedAt = Number(parsed.linkedDriveSyncedAt) || sortOrderTs;
     return { chatMeta, cleanMsgs };
   }
 
@@ -1680,7 +1682,11 @@
             downloadOver25Mb: opts.downloadOver25Mb !== false,
             ownerEmail: curAcctEmail,
           });
-          if (nat) parsedBatch[i] = nat;
+          if (nat) {
+            nat.linkedDriveId = String(ent.id);
+            nat.linkedDriveSyncedAt = Date.now();
+            parsedBatch[i] = nat;
+          }
         } catch (err) {
           console.warn('[AISZero:driveImport]', ent?.name, err);
         } finally {
@@ -2088,6 +2094,316 @@
     host.appendChild(backdrop);
   }
 
+  const NATIVE_SAFETY_CATEGORIES = {
+    7: 'HARM_CATEGORY_HARASSMENT',
+    8: 'HARM_CATEGORY_HATE_SPEECH',
+    9: 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+    10: 'HARM_CATEGORY_DANGEROUS_CONTENT',
+  };
+  const NATIVE_SAFETY_THRESHOLDS = {
+    1: 'BLOCK_LOW_AND_ABOVE',
+    2: 'BLOCK_MEDIUM_AND_ABOVE',
+    3: 'BLOCK_ONLY_HIGH',
+    4: 'BLOCK_NONE',
+    5: 'OFF',
+  };
+
+  function getCurrentNativeDrivePromptId(pathname) {
+    const raw = typeof pathname === 'string'
+      ? pathname
+      : (typeof location !== 'undefined' && typeof location.pathname === 'string' ? location.pathname : '');
+    const m = String(raw || '').match(/^(\/u\/\d+)?(\/app)?\/prompts\/([^/?#]+)\/?$/);
+    if (!m) return null;
+    const id = decodeURIComponent(m[3]);
+    return id && id !== 'new_chat' ? id : null;
+  }
+
+  function resolveOrCreateImportedPromptId(store, parsed, salt = 0) {
+    const sp = parsed?.systemPrompt;
+    if (sp && (normPromptText(sp.text) || String(sp.title || '').trim())) {
+      const spNorm = normPromptText(sp.text);
+      const spTitle = String(sp.title || '').trim() || `${String(parsed.title || '').trim() || 'Chat'} prompt`;
+      if (sp.id && spNorm) {
+        const byId = store.prompts.find(p => p.id === sp.id && normPromptText(p.text) === spNorm);
+        if (byId) return { id: byId.id, created: false };
+      }
+      const existing = spNorm
+        ? findExistingPromptByText(store.prompts, spNorm)
+        : store.prompts.find(p => String(p.title || '').trim() === spTitle);
+      if (existing) return { id: existing.id, created: false };
+      const nowPr = Date.now() + salt;
+      const newPrId = uid('pr');
+      store.prompts.unshift({
+        id: newPrId,
+        title: spTitle,
+        text: String(sp.text || ''),
+        sortOrder: nowPr,
+        updatedAt: nowPr,
+      });
+      Z.db.markPromptDirty(newPrId, false);
+      return { id: newPrId, created: true };
+    }
+    if (parsed?.systemPromptId === null) return { id: null, created: false };
+    return { id: undefined, created: false };
+  }
+
+  async function serializeToNativeAiStudioPromptAsync(chatId = null) {
+    await Z.db.initDb();
+    const store = Z.db.store;
+    const targetId = chatId || store.prefs?.activeChatId;
+    const chat = store.chats.find(c => c.id === targetId) || null;
+    if (!chat) throw new Error('Chat not found');
+    const msgs = await Z.db.loadChatBody(chat.id);
+    const prefs = store.prefs || {};
+    const meta = Z.rpc?.getModelMeta?.(prefs.modelId) || null;
+
+    const sysId = Z.db.getChatSystemPromptId?.(chat) ?? chat.systemPromptId ?? null;
+    const sysPr = sysId ? store.prompts.find(p => p.id === sysId) : null;
+    const sysText = String(sysPr?.text || '');
+
+    const rawModel = String(prefs.modelId || 'models/gemini-2.5-flash').trim();
+    const model = rawModel.startsWith('models/') ? rawModel : `models/${rawModel}`;
+    const numOr = (val, fallback) => {
+      if (val === null || val === undefined || val === '') return fallback;
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const sMap = (prefs.safetySettings && typeof prefs.safetySettings === 'object') ? prefs.safetySettings : {};
+    const safetySettings = [7, 8, 9, 10].map((cat) => ({
+      category: NATIVE_SAFETY_CATEGORIES[cat],
+      threshold: NATIVE_SAFETY_THRESHOLDS[Number(sMap[cat]) || 5] || 'OFF',
+    }));
+
+    const runSettings = {
+      temperature: numOr(prefs.temperature, numOr(meta?.defaultTemp, 1)),
+      model,
+      topP: numOr(prefs.topP, numOr(meta?.defaultTopP, 0.95)),
+      topK: 64,
+      maxOutputTokens: numOr(prefs.maxOutputTokens, numOr(meta?.maxOutTokens, 65536)),
+      safetySettings,
+      enableCodeExecution: false,
+      enableSearchAsATool: Boolean(prefs.useGoogleSearch),
+      enableBrowseAsATool: Boolean(prefs.useUrlContext),
+      enableAutoFunctionResponse: false,
+    };
+
+    const chunks = [];
+    let uploadedMediaCount = 0;
+    let skippedMediaCount = 0;
+    let dirtyAtt = false;
+
+    for (let i = 0; i < (msgs || []).length; i++) {
+      const m = msgs[i];
+      if (!m || m.hidden) continue;
+      const role = m.role === 'model' ? 'model' : 'user';
+
+      if (Array.isArray(m.attachments)) {
+        for (const att of m.attachments) {
+          if (!att || att.hidden) continue;
+          if (att.kind === 'text') {
+            chunks.push({ text: `Attachment: ${att.name || 'file.txt'}\n\n${att.text || ''}`, role });
+            continue;
+          }
+          let driveId = (att.driveId && !Z.rpc?.isDriveForeignToAccount?.(att)) ? String(att.driveId) : '';
+          if (!driveId && att.mediaId && Z.db?.getMediaRecord && Z.rpc?.uploadBlobToDrive) {
+            try {
+              const rec = await Z.db.getMediaRecord(att.mediaId);
+              if (rec?.blob) {
+                const up = await Z.rpc.uploadBlobToDrive({
+                  blob: rec.blob,
+                  name: att.name || 'attachment',
+                  mimeType: att.mimeType || rec.mimeType || 'application/octet-stream',
+                  sha256: att.sha256 || rec.sha256 || undefined,
+                });
+                if (up?.driveId) {
+                  driveId = String(up.driveId);
+                  att.driveId = driveId;
+                  if (up.driveOwner) att.driveOwner = up.driveOwner;
+                  dirtyAtt = true;
+                  if (!up.reused) uploadedMediaCount++;
+                }
+              }
+            } catch (err) {
+              console.warn('[AISZero:drivePushMedia]', att?.name, err);
+            }
+          }
+          if (!driveId) {
+            skippedMediaCount++;
+            continue;
+          }
+          if (att.kind === 'image') chunks.push({ role, driveImage: { id: driveId } });
+          else if (att.kind === 'audio') chunks.push({ role, driveAudio: { id: driveId } });
+          else if (att.kind === 'video') chunks.push({ role, driveVideo: { id: driveId } });
+          else chunks.push({ role, driveDocument: { id: driveId } });
+        }
+      }
+
+      if (role === 'model' && m.thought && !m.thoughtHidden) {
+        chunks.push({ text: String(m.thought), role: 'model', isThought: true });
+      }
+      if (m.text) {
+        chunks.push({ text: String(m.text), role });
+      }
+    }
+
+    if (dirtyAtt) {
+      await Z.db.markChatDirty(chat.id, false);
+    }
+
+    return {
+      title: String(chat.title || '').trim() || 'Untitled',
+      jsonObj: {
+        runSettings,
+        systemInstruction: sysText ? { text: sysText } : {},
+        chunkedPrompt: { chunks },
+      },
+      uploadedMediaCount,
+      skippedMediaCount,
+    };
+  }
+
+  function openLinkedInNativeAiStudio(driveId) {
+    if (!driveId) return false;
+    const url = 'https://aistudio.google.com/prompts/' + encodeURIComponent(String(driveId));
+    try {
+      window.open(url, '_blank', 'noopener');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function pushChatToDrive(chatId = null, opts = {}) {
+    try {
+      await Z.db.initDb();
+      await Z.db.flushPendingSaves();
+      const store = Z.db.store;
+      const targetId = chatId || store.prefs?.activeChatId;
+      const chat = store.chats.find(c => c.id === targetId);
+      if (!chat) {
+        showToast('Chat not found');
+        return { ok: false, error: 'Chat not found' };
+      }
+      if (!Z.rpc?.saveDrivePromptFile) {
+        showToast('Google Drive save helper unavailable');
+        return { ok: false, error: 'Google Drive save helper unavailable' };
+      }
+      const { title, jsonObj, uploadedMediaCount, skippedMediaCount } = await serializeToNativeAiStudioPromptAsync(chat.id);
+      const res = await Z.rpc.saveDrivePromptFile({
+        driveId: opts.forceNew ? null : (chat.linkedDriveId || null),
+        name: title,
+        jsonObj,
+      });
+      chat.linkedDriveId = String(res.id);
+      chat.linkedDriveSyncedAt = Date.now();
+      await Z.db.markChatDirty(chat.id, true);
+      Z.ui?.renderChatsList?.();
+      Z.ui?.syncDriveSyncBtn?.();
+
+      const parts = [res.updated ? 'Updated on AI Studio Drive' : 'Saved to AI Studio Drive'];
+      if (uploadedMediaCount > 0) parts.push(`${uploadedMediaCount} media uploaded`);
+      if (skippedMediaCount > 0) parts.push(`${skippedMediaCount} media skipped`);
+      showToast(parts.join(' · '));
+      if (opts.openAfter) openLinkedInNativeAiStudio(res.id);
+      return { ok: true, ...res, uploadedMediaCount, skippedMediaCount };
+    } catch (err) {
+      const errMsg = String(err?.message || err);
+      showToast('Drive push failed: ' + errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }
+
+  async function pullDrivePromptById(driveId, opts = {}) {
+    const cleanId = String(driveId || '').trim();
+    if (!cleanId) {
+      showToast('Missing Google Drive prompt ID');
+      return { ok: false, error: 'Missing Drive ID' };
+    }
+    if (!Z.rpc?.downloadDriveBlob) {
+      showToast('Google Drive download helper unavailable');
+      return { ok: false, error: 'Google Drive download helper unavailable' };
+    }
+    try {
+      await Z.db.initDb();
+      await Z.db.flushPendingSaves();
+      const store = Z.db.store;
+      const meta = Z.rpc.getDriveFileMeta ? await Z.rpc.getDriveFileMeta(cleanId).catch(() => null) : null;
+      const blob = await Z.rpc.downloadDriveBlob(cleanId);
+      const jsonObj = JSON.parse(await blob.text());
+      const nat = await parseNativeAiStudioPromptAsync(jsonObj, meta?.name || 'Drive chat', {
+        downloadUnder25Mb: true,
+        downloadOver25Mb: true,
+      });
+      if (!nat) throw new Error('Invalid native AI Studio prompt format');
+
+      const target = opts.targetChatId
+        ? store.chats.find(c => c.id === opts.targetChatId)
+        : (!opts.createNew ? store.chats.find(c => c.linkedDriveId === cleanId) : null);
+
+      if (target) {
+        const hasTurns = (Number(target.messageCount) || 0) > 0 || (store.bodies.get(target.id)?.length || 0) > 0;
+        if (hasTurns && !opts.skipConfirm && typeof Z.confirm === 'function') {
+          const ok = await Z.confirm({
+            title: 'Pull from AI Studio Drive?',
+            message: `Replace local turns in "${target.title || 'Untitled'}" with the latest Drive version?`,
+            confirmLabel: 'Pull & Replace',
+            danger: true,
+          });
+          if (!ok) return { ok: false, cancelled: true };
+        }
+        const now = Date.now();
+        const { cleanMsgs } = makeImportedChatRecord(nat, now);
+        const spRes = resolveOrCreateImportedPromptId(store, nat, 0);
+        if (spRes.id !== undefined) target.systemPromptId = spRes.id;
+        if (spRes.created) {
+          store.prompts.sort((a, b) => (b.sortOrder || b.updatedAt || 0) - (a.sortOrder || a.updatedAt || 0));
+        }
+        if (nat.title) target.title = nat.title;
+        target.messageCount = cleanMsgs.length;
+        target.updatedAt = now;
+        target.linkedDriveId = cleanId;
+        target.linkedDriveSyncedAt = now;
+        store.bodies.set(target.id, cleanMsgs);
+        if (opts.activate !== false) {
+          store.prefs.activeChatId = target.id;
+          Z.db.syncActivePromptFromChat?.(target);
+          Z.db.markPrefsDirty(false);
+        }
+        Z.db.markChatDirty(target.id, false);
+        await Z.db.flushPendingSaves();
+        Z.emit('ui:renderAll');
+        Z.ui?.syncDriveSyncBtn?.();
+        showToast('Pulled latest session from AI Studio Drive');
+        return { ok: true, updated: true, chatId: target.id, driveId: cleanId };
+      }
+
+      nat.linkedDriveId = cleanId;
+      nat.linkedDriveSyncedAt = Date.now();
+      const res = await commitParsedChatsBatch([nat]);
+      Z.ui?.syncDriveSyncBtn?.();
+      return { ok: true, updated: false, chatId: res.chatIds[0] || null, driveId: cleanId };
+    } catch (err) {
+      const errMsg = String(err?.message || err);
+      showToast('Drive pull failed: ' + errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }
+
+  async function unlinkChatDrive(chatId = null) {
+    await Z.db.initDb();
+    const store = Z.db.store;
+    const targetId = chatId || store.prefs?.activeChatId;
+    const chat = store.chats.find(c => c.id === targetId);
+    if (!chat) return false;
+    delete chat.linkedDriveId;
+    delete chat.linkedDriveSyncedAt;
+    await Z.db.markChatDirty(chat.id, true);
+    Z.ui?.renderChatsList?.();
+    Z.ui?.syncDriveSyncBtn?.();
+    showToast('Unlinked from AI Studio Drive (local copy kept)');
+    return true;
+  }
+
   Z.io = {
     showToast,
     buildZipBlob,
@@ -2095,6 +2411,12 @@
     buildChatMarkdown,
     parseChatMarkdown,
     parseNativeAiStudioPromptAsync,
+    getCurrentNativeDrivePromptId,
+    serializeToNativeAiStudioPromptAsync,
+    pushChatToDrive,
+    pullDrivePromptById,
+    unlinkChatDrive,
+    openLinkedInNativeAiStudio,
     buildPromptMarkdown,
     parsePromptsFromMarkdown,
     parsePromptsFromJson,

@@ -730,6 +730,7 @@
     if (!uiRefs) return;
     const rpc = Z.rpc?.state;
     uiRefs.errLine.textContent = rpc?.errorText ? `Error: ${rpc.errorText}` : '';
+    uiRefs?.syncDriveSyncBtn?.();
   }
 
   function updateComposerButtons() {
@@ -1165,7 +1166,7 @@
     closeMoveMenu();
     Z.emit('popovers:closeOthers', 'moveMenu');
 
-    const host = document.getElementById('__zero_root') || document.body;
+    const host = cachedPortalEl || document.getElementById('__zero_root') || document.body;
     const menu = h('div', { className: 'zs-move-menu', onClick: (e) => e.stopPropagation() });
 
     if (folder) {
@@ -1210,6 +1211,45 @@
         },
       }, makeSvg(ICONS.trash, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Delete folder (keep items)' })));
     } else if (item) {
+      if (kind === 'chat' && isContext) {
+        menu.appendChild(h('div', { className: 'zs-move-lbl', textContent: 'AI Studio Drive' }));
+        if (item.linkedDriveId) {
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            onClick: () => {
+              closeMoveMenu();
+              Z.io?.pushChatToDrive?.(item.id);
+            },
+          }, makeSvg(ICONS.upload, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Update on AI Studio Drive' })));
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            onClick: () => {
+              closeMoveMenu();
+              Z.io?.pullDrivePromptById?.(item.linkedDriveId, { targetChatId: item.id });
+            },
+          }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Pull from AI Studio Drive' })));
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            onClick: () => {
+              closeMoveMenu();
+              Z.io?.openLinkedInNativeAiStudio?.(item.linkedDriveId);
+            },
+          }, makeSvg(ICONS.openExt, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Open in AI Studio' })));
+        } else {
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            onClick: () => {
+              closeMoveMenu();
+              Z.io?.pushChatToDrive?.(item.id);
+            },
+          }, makeSvg(ICONS.drive, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Save to AI Studio Drive' })));
+        }
+        menu.appendChild(h('div', { className: 'zs-move-sep' }));
+      }
       menu.appendChild(h('button', {
         type: 'button',
         className: 'zs-move-item' + (item.starred ? ' is-current' : ''),
@@ -1315,6 +1355,18 @@
             }
           },
         }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: kind === 'chat' ? 'Export chat' : 'Export prompt (.md)' })));
+        if (kind === 'chat') {
+          menu.appendChild(h('div', { className: 'zs-move-sep' }));
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            style: 'color:#f28b82;',
+            onClick: () => {
+              closeMoveMenu();
+              deleteChatInteractive(item);
+            },
+          }, makeSvg(ICONS.trash, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Delete chat' })));
+        }
       }
     }
 
@@ -1684,6 +1736,9 @@
         titleNode = h('div', { className: 'zs-chat-nav-title-row' },
           dotCls ? h('span', { className: `zs-chat-state-dot ${dotCls}`, title: dotTitle }) : null,
           makeStarIndicatorBtn('chat', c),
+          c.linkedDriveId
+            ? h('span', { className: 'zs-item-drive-mark', title: 'Linked to Google AI Studio Drive' }, makeSvg(ICONS.drive, 11))
+            : null,
           titleSpan
         );
       }
@@ -1761,72 +1816,52 @@
                     },
                   }, makeSvg(ICONS.close, 13))
                 )
-              : h('div', { className: 'zs-nav-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act' + (c.starred ? ' is-starred' : ''),
-                    title: c.starred ? 'Remove from Favorites' : 'Add to Favorites (★)',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      hidePreviewNow();
-                      Z.db?.toggleItemStar?.('chat', c.id);
-                    },
-                  }, makeSvg(c.starred ? ICONS.star : ICONS.starOutline, 13)),
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act',
-                    title: 'Move to folder...',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      openTreeActionMenu({ kind: 'chat', item: c, anchorEl: e.currentTarget, onEdit: startRenameChat });
-                    },
-                  }, makeSvg(ICONS.moveFolder, 13)),
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act',
-                    title: 'Duplicate chat',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      hidePreviewNow();
-                      Z.io?.duplicateChat?.(c.id);
-                    },
-                  }, makeSvg(ICONS.copy, 13)),
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act',
-                    title: 'Rename chat',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      startRenameChat();
-                    },
-                  }, makeSvg(ICONS.edit, 13)),
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act',
-                    title: 'Export chat (.zip / .md)',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      hidePreviewNow();
-                      if (Z.io?.exportSingleChat) Z.io.exportSingleChat(c.id);
-                      else Z.io?.exportChatMarkdown?.(c.id);
-                    },
-                  }, makeSvg(ICONS.download, 13)),
-                  h('button', {
-                    type: 'button',
-                    className: 'zs-nav-act danger',
-                    title: 'Delete chat',
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      hidePreviewNow();
-                      confirmingDeleteChatId = c.id;
-                      const hadPr = confirmingDeletePromptId !== null;
-                      confirmingDeletePromptId = null;
-                      confirmingDeleteFolderKey = null;
-                      renderChatsList();
-                      if (hadPr) renderPromptsList();
-                    },
-                  }, makeSvg(ICONS.trash, 13))
-                )
+              : (() => {
+                  const showQuick = store.prefs.showChatRowQuickActions !== false;
+                  return h('div', { className: 'zs-nav-actions' },
+                    showQuick
+                      ? h('button', {
+                          type: 'button',
+                          className: 'zs-nav-act' + (c.starred ? ' is-starred' : ''),
+                          title: c.starred ? 'Remove from Favorites' : 'Add to Favorites (★)',
+                          'aria-label': c.starred ? 'Remove from Favorites' : 'Add to Favorites',
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            hidePreviewNow();
+                            Z.db?.toggleItemStar?.('chat', c.id);
+                          },
+                        }, makeSvg(c.starred ? ICONS.star : ICONS.starOutline, 13))
+                      : null,
+                    showQuick
+                      ? h('button', {
+                          type: 'button',
+                          className: 'zs-nav-act danger',
+                          title: 'Delete chat',
+                          'aria-label': 'Delete chat',
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            hidePreviewNow();
+                            confirmingDeleteChatId = c.id;
+                            const hadPr = confirmingDeletePromptId !== null;
+                            confirmingDeletePromptId = null;
+                            confirmingDeleteFolderKey = null;
+                            renderChatsList();
+                            if (hadPr) renderPromptsList();
+                          },
+                        }, makeSvg(ICONS.trash, 13))
+                      : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'zs-nav-act',
+                      title: 'More actions',
+                      'aria-label': 'Chat actions',
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        openTreeActionMenu({ kind: 'chat', item: c, anchorEl: e.currentTarget, isContext: true, onEdit: startRenameChat });
+                      },
+                    }, makeSvg(ICONS.moreVert, 14))
+                  );
+                })()
           );
 
       const onRowClick = () => {
@@ -1964,6 +1999,7 @@
     if (revealHitListEl?.isConnected) {
       try { revealHitListEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
     }
+    uiRefs?.syncDriveSyncBtn?.();
     if (renameFocusTarget) {
       requestAnimationFrame(() => {
         if (!renameFocusTarget.isConnected) return;
@@ -5938,6 +5974,16 @@
           p.persistLastSystemPrompt !== false,
           (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }
         ),
+        makeSwitchRow(
+          'Chat row quick actions',
+          p.showChatRowQuickActions !== false,
+          (v) => {
+            p.showChatRowQuickActions = v;
+            Z.db.markPrefsDirty(true);
+            renderChatsList();
+          },
+          { desc: 'Show Favorite & Delete icons on hover' }
+        ),
         h('div', { className: 'zs-rs-param-row' },
           h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Theme' })),
           h('div', { className: 'zs-select-wrap' },
@@ -6633,7 +6679,13 @@
             await fn();
           },
         }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
-        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() },
+        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() });
+        const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
+        if (nativeDriveId) {
+          menu.appendChild(makeMenuItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
+          menu.appendChild(h('div', { className: 'zs-move-sep' }));
+        }
+        menu.append(
           makeMenuItem(ICONS.folderPlus, 'New Folder', async () => {
             await Z.db.initDb();
             const fld = Z.db.addFolder('chat');
@@ -6655,6 +6707,79 @@
         leftOverflowMenuEl = menu;
       },
     }, makeSvg(ICONS.moreVert, 16));
+
+    let driveSyncMenuEl = null;
+    const closeDriveSyncMenu = () => {
+      if (driveSyncMenuEl) {
+        driveSyncMenuEl.remove();
+        driveSyncMenuEl = null;
+      }
+    };
+    const driveSyncBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-tb-btn',
+      title: 'Sync session with Google AI Studio Drive',
+      'aria-label': 'AI Studio Drive sync',
+      onClick: (e) => {
+        e.stopPropagation();
+        if (driveSyncMenuEl) {
+          closeDriveSyncMenu();
+          return;
+        }
+        Z.emit('popovers:closeOthers', 'driveSync');
+        const activeChat = Z.db.getActiveChat();
+        const linkedId = activeChat?.linkedDriveId || '';
+        const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
+        const makeItem = (icon, label, fn, extraStyle = '') => h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          style: extraStyle,
+          onClick: async (ev) => {
+            ev.stopPropagation();
+            closeDriveSyncMenu();
+            await fn();
+          },
+        }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
+
+        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() },
+          h('div', { className: 'zs-move-lbl', textContent: linkedId ? 'Linked to AI Studio Drive' : 'Local-only session' })
+        );
+        if (activeChat) {
+          if (linkedId) {
+            menu.append(
+              makeItem(ICONS.upload, 'Update on AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id)),
+              makeItem(ICONS.download, 'Pull Latest from Drive', () => Z.io?.pullDrivePromptById?.(linkedId, { targetChatId: activeChat.id })),
+              makeItem(ICONS.copy, 'Save as New Drive Copy', () => Z.io?.pushChatToDrive?.(activeChat.id, { forceNew: true })),
+              makeItem(ICONS.openExt, 'Open in AI Studio', () => Z.io?.openLinkedInNativeAiStudio?.(linkedId)),
+              makeItem(ICONS.close, 'Unlink Drive ID', () => Z.io?.unlinkChatDrive?.(activeChat.id), 'color:var(--ais-muted,#8c8c8c);')
+            );
+          } else {
+            menu.append(
+              makeItem(ICONS.drive, 'Save to AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id))
+            );
+          }
+          menu.append(h('div', { className: 'zs-move-sep' }));
+        }
+        if (nativeDriveId) {
+          menu.append(makeItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
+        }
+        menu.append(makeItem(ICONS.folderOpen, 'Browse Google Drive Chats...', () => Z.io?.openChatImportModal?.()));
+
+        const rect = driveSyncBtn.getBoundingClientRect();
+        const mw = 232;
+        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, Math.round(rect.right - mw)))}px`;
+        menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+        (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
+        driveSyncMenuEl = menu;
+      },
+    }, makeSvg(ICONS.drive, 17));
+    const syncDriveSyncBtn = () => {
+      const linked = Boolean(Z.db.getActiveChat()?.linkedDriveId);
+      driveSyncBtn.classList.toggle('is-linked', linked);
+      driveSyncBtn.title = linked
+        ? 'Linked to Google AI Studio Drive (click to sync)'
+        : 'Sync session with Google AI Studio Drive';
+    };
 
     const newLocalChatBtn = h('button', {
       type: 'button',
@@ -8192,6 +8317,9 @@
       if (leftOverflowMenuEl && !leftOverflowMenuEl.contains(e.target) && !leftMenuBtn.contains(e.target)) {
         closeLeftOverflowMenu();
       }
+      if (driveSyncMenuEl && !driveSyncMenuEl.contains(e.target) && !driveSyncBtn.contains(e.target)) {
+        closeDriveSyncMenu();
+      }
       if (bmSelPopEl && !bmSelPopEl.contains(e.target)) closeBmSelPop();
       if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) {
         closeBookmarksPop();
@@ -8220,6 +8348,7 @@
 
     const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' },
       hdrTokBtn,
+      driveSyncBtn,
       newLocalChatBtn,
       reopenRightBtn
     );
@@ -8326,7 +8455,7 @@
     };
 
     uiRefs = {
-      leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
+      leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, driveSyncBtn, syncDriveSyncBtn, closeDriveSyncMenu, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
       openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
       modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
       titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
@@ -8391,6 +8520,7 @@
         if (e.key === 'Escape') {
           closeMoveMenu();
           closeLeftOverflowMenu();
+          closeDriveSyncMenu();
           if (!document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSystemDrawer();
           }
@@ -8455,6 +8585,7 @@
   function closeTransientPopovers() {
     closeMoveMenu();
     uiRefs?.closeLeftOverflowMenu?.();
+    uiRefs?.closeDriveSyncMenu?.();
     uiRefs?.closeSystemDrawer?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();
@@ -8629,10 +8760,11 @@
   Z.on('popovers:closeOthers', (who) => {
     if (who !== 'moveMenu') closeMoveMenu();
     if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
+    if (who !== 'driveSync') uiRefs?.closeDriveSyncMenu?.();
     if (who !== 'systemDrawer') uiRefs?.closeSystemDrawer?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
-    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'moveMenu') {
+    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'driveSync' && who !== 'moveMenu') {
       closeSettingsModal();
     }
   });
@@ -8707,6 +8839,7 @@
     renderAll,
     renderStatus,
     renderChatsList,
+    syncDriveSyncBtn: () => uiRefs?.syncDriveSyncBtn?.(),
     renderPromptsList,
     renderChatMessages,
     renderModelSelect,

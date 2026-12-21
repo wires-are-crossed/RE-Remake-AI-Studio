@@ -393,6 +393,9 @@
         background: var(--ais-surface-highest, #2a2a2a);
         color: var(--ais-text, #d4d4d4);
       }
+      .ais-re-tb-btn.is-linked {
+        color: var(--ais-accent, #8ab4f8);
+      }
       #__zero_root.zs-boot-pending > * { opacity: 0 !important; pointer-events: none !important; }
       #__zero_root *, #__zero_root *::before, #__zero_root *::after,
       #__zero_right_host *, #__zero_right_host *::before, #__zero_right_host *::after,
@@ -1355,7 +1358,7 @@
       /* Folders, Stars, Drag&Drop & Move Menu */
       .zs-side-left .zs-side-title { overflow: hidden; text-overflow: ellipsis; }
       .zs-side-left .zs-nav-actions { gap: 2px; }
-      .zs-side-left .zs-nav-act { width: 22px; height: 24px; border-radius: 6px; }
+      .zs-side-left .zs-nav-act { width: 24px; height: 24px; border-radius: 6px; }
       .zs-side-right .zs-nav-actions { gap: 3px; }
       .zs-side-right .zs-nav-act { width: 25px; height: 26px; border-radius: 6px; }
       .zs-folder-wrap { flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; border-radius: 10px; padding: 1px 0; transition: background-color 0.12s, box-shadow 0.12s; }
@@ -1376,6 +1379,7 @@
       .zs-folder-body { flex-shrink: 0; display: flex; flex-direction: column; gap: 3px; margin-left: 9px; padding-left: 5px; border-left: 1.5px solid var(--ais-border-soft, rgba(255,255,255,0.12)); }
       .zs-folder-empty { font-size: 11px; color: var(--ais-muted, #8c8c8c); opacity: 0.72; padding: 5px 8px; font-style: italic; }
       .zs-item-star-mark { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: none; background: transparent; color: #fdd663; cursor: pointer; opacity: 0.94; transition: transform 0.12s; }
+      .zs-item-drive-mark { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; color: var(--ais-accent, #8ab4f8); opacity: 0.85; }
       .zs-item-star-mark:hover { transform: scale(1.16); }
       .zs-nav-act.is-starred { color: #fdd663 !important; border-color: rgba(253,214,99,0.45) !important; background: rgba(253,214,99,0.14) !important; }
       .zs-chat-nav-item.is-dragging, .zs-prompt-item.is-dragging { opacity: 0.44; }

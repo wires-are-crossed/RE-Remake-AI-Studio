@@ -2190,6 +2190,111 @@
     }
   }
 
+  async function findAiStudioDriveFolderId(tok = null) {
+    const curEmail = String(getAccountInfo()?.email || '').trim().toLowerCase();
+    if (state.aiStudioFolderId && (!curEmail || state.aiStudioFolderEmail === curEmail)) {
+      return state.aiStudioFolderId;
+    }
+    let bearer = tok || await getDriveBearerToken(false);
+    const fetchWithRetry = async (url) => {
+      let resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` } });
+      if (resp.status === 401) {
+        bearer = await getDriveBearerToken(true);
+        resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` } });
+      }
+      return resp;
+    };
+    const promptQ = encodeURIComponent("trashed = false and mimeType = 'application/vnd.google-makersuite.prompt'");
+    try {
+      const r1 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${promptQ}&pageSize=1&fields=files(id,parents)`);
+      if (r1.ok) {
+        const d1 = await r1.json().catch(() => null);
+        const pId = d1?.files?.[0]?.parents?.[0] || '';
+        if (pId) {
+          state.aiStudioFolderId = String(pId);
+          state.aiStudioFolderEmail = curEmail;
+          return state.aiStudioFolderId;
+        }
+      }
+    } catch (_) {}
+    const folderQ = encodeURIComponent("trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Google AI Studio'");
+    try {
+      const r2 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${folderQ}&pageSize=1&fields=files(id)`);
+      if (r2.ok) {
+        const d2 = await r2.json().catch(() => null);
+        const fId = d2?.files?.[0]?.id || '';
+        if (fId) {
+          state.aiStudioFolderId = String(fId);
+          state.aiStudioFolderEmail = curEmail;
+          return state.aiStudioFolderId;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function saveDrivePromptFile({ driveId = null, name = 'Untitled', jsonObj } = {}) {
+    if (!jsonObj || typeof jsonObj !== 'object') {
+      throw new Error('Invalid prompt payload for Drive save');
+    }
+    const cleanName = String(name || 'Untitled').trim() || 'Untitled';
+    let tok = await getDriveBearerToken(false);
+    let isUpdate = false;
+    if (driveId) {
+      let alive = await checkDriveFileAlive(driveId, tok);
+      if (!alive) {
+        tok = await getDriveBearerToken(true);
+        alive = await checkDriveFileAlive(driveId, tok);
+      }
+      isUpdate = Boolean(alive);
+    }
+    const parentId = isUpdate ? null : await findAiStudioDriveFolderId(tok).catch(() => null);
+    const jsonBody = JSON.stringify(jsonObj, null, 2);
+    const doSave = async (bearer) => {
+      const crlf = '\r\n';
+      const bnd = '===zero_prompt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      const metaObj = isUpdate
+        ? { name: cleanName }
+        : {
+            name: cleanName,
+            mimeType: 'application/vnd.google-makersuite.prompt',
+            ...(parentId ? { parents: [parentId] } : {}),
+          };
+      const meta = JSON.stringify(metaObj);
+      const head = `--${bnd}${crlf}Content-Type: application/json; charset=UTF-8${crlf}${crlf}${meta}${crlf}--${bnd}${crlf}Content-Type: application/json; charset=UTF-8${crlf}${crlf}`;
+      const tail = `${crlf}--${bnd}--`;
+      const url = isUpdate
+        ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(driveId)}?uploadType=multipart&fields=id,name,mimeType,modifiedTime`
+        : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime';
+      return fetch(url, {
+        method: isUpdate ? 'PATCH' : 'POST',
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          'Content-Type': `multipart/related; boundary="${bnd}"`,
+        },
+        body: new Blob([head, jsonBody, tail]),
+      });
+    };
+    let resp = await doSave(tok);
+    if (resp.status === 401) {
+      tok = await getDriveBearerToken(true);
+      resp = await doSave(tok);
+    }
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      throw new Error(`Drive save HTTP ${resp.status}: ${errTxt.slice(0, 160)}`);
+    }
+    const json = await resp.json();
+    if (!json?.id) throw new Error('Drive save returned no file ID');
+    return {
+      id: json.id,
+      name: json.name || cleanName,
+      modifiedTime: json.modifiedTime || '',
+      updated: isUpdate,
+      url: 'https://aistudio.google.com/prompts/' + encodeURIComponent(json.id),
+    };
+  }
+
   function formatTextAttachmentForModel(att, forceFull = false) {
     const nm = String(att?.name || 'file.txt').trim();
     let body = String(att?.text ?? '');
@@ -3694,6 +3799,8 @@
     deleteDriveFile,
     listDrivePromptFiles,
     getDriveFileMeta,
+    findAiStudioDriveFolderId,
+    saveDrivePromptFile,
     runGeneration,
     runDualGeneration,
     stopGeneration,

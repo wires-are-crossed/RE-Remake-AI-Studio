@@ -4,6 +4,21 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.6.0] - 2026-12-22
+
+### Added
+- **Manual Native AI Studio Drive Pull/Push (`core/modules/03_rpc_engine.js`, `core/modules/09_export_import.js`)**:
+  - Added `findAiStudioDriveFolderId()` (locale-proof resolution via existing `makersuite.prompt` `parents[0]`, `'Google AI Studio'` folder fallback, or root fallback) and `saveDrivePromptFile()` (multipart `POST` create with `parents` / `PATCH` update without `parents`, `401` retry, dead-ID fallback).
+  - Added `getCurrentNativeDrivePromptId()`, `serializeToNativeAiStudioPromptAsync()` (maps `safetySettings` enums, `runSettings`, `systemInstruction`, text attachments, Drive media upload/reuse, thoughts, skips hidden turns), `pushChatToDrive()`, `pullDrivePromptById()` (update-in-place with confirm or import new linked chat), `unlinkChatDrive()`, and `openLinkedInNativeAiStudio()`.
+  - Preserved `linkedDriveId` / `linkedDriveSyncedAt` during Drive imports (`makeImportedChatRecord`, `importDrivePromptEntries`).
+- **Header Drive Sync Popover & Per-Chat Action Menu (`core/modules/07_workspace_ui.js`, `core/modules/01_css_themes.js`)**: Added header Drive Sync icon (`is-linked` indicator when linked), linked Drive row badge (`.zs-item-drive-mark`), top AI Studio Drive actions + bottom `Delete chat` inside per-chat `⋮` menu, and `Pull Current AI Studio Chat` when on `/prompts/<driveId>`.
+
+### Changed
+- **Compact Chat Row Hover Actions**: Reduced left-rail `.zs-chat-nav-item .zs-nav-actions` from 6 crowded buttons to `[★] [🗑] [⋮]` by default, and added `Chat row quick actions` (`showChatRowQuickActions`, default `true`) under `Workspace options -> General & Display` to toggle down to `[⋮]` only.
+- **Version & Verification**: Bumped `@version` to `0.6.0` (`1,369,346 B`, `-662,595 B` / `-32.6%` vs upstream `2,031,941 B`); expanded unit tests to `18/18` passing and browser mock E2E `S0`–`S5` (`16` PNGs, `0` errors). Live Google Drive OAuth write-scope and native `.prompt` acceptance remain `UNTESTED` pending live AI Studio verification.
+
+---
+
 ## [0.5.0] - 2026-12-22
 
 ### Changed

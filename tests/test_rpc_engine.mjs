@@ -1045,3 +1045,130 @@ test('CP 4-1: wipeOriginalSite() preserves native AI Studio DOM and stylesheets 
     cleanup();
   }
 });
+
+test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST create, PATCH update (no parents), 401 retry, and dead-ID fallback', async () => {
+  const requests = [];
+  let tokenCounter = 0;
+  let force401Once = true;
+  const aliveIds = new Set(['drv_existing_1']);
+  let promptListReturnsParent = true;
+  let folderListReturnsId = true;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    const auth = init.headers?.Authorization || init.headers?.authorization || '';
+    let bodyText = '';
+    if (init.body && typeof init.body.text === 'function') bodyText = await init.body.text();
+    else if (typeof init.body === 'string') bodyText = init.body;
+    requests.push({ method, url, auth, bodyText });
+
+    if (url.includes('/drive/v3/files?q=') && method === 'GET') {
+      if (url.includes('makersuite.prompt')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ files: promptListReturnsParent ? [{ id: 'p_any', parents: ['fld_ais_99'] }] : [] }),
+        };
+      }
+      if (url.includes('google-apps.folder')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ files: folderListReturnsId ? [{ id: 'fld_named_77' }] : [] }),
+        };
+      }
+    }
+    if (url.match(/\/drive\/v3\/files\/([^?]+)\?fields=id,trashed/) && method === 'GET') {
+      const id = decodeURIComponent(RegExp.$1);
+      const alive = aliveIds.has(id);
+      return {
+        ok: alive,
+        status: alive ? 200 : 404,
+        json: async () => (alive ? { id, trashed: false } : {}),
+      };
+    }
+    if (url.includes('/upload/drive/v3/files')) {
+      if (force401Once && method === 'PATCH') {
+        force401Once = false;
+        return { ok: false, status: 401, text: async () => 'unauthorized' };
+      }
+      const nextId = method === 'PATCH'
+        ? decodeURIComponent(url.match(/\/files\/([^?]+)/)[1])
+        : 'drv_created_1';
+      aliveIds.add(nextId);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: nextId, name: 'Saved Prompt', modifiedTime: '2026-12-22T00:00:00.000Z' }),
+      };
+    }
+    return { ok: false, status: 404, text: async () => 'not found' };
+  };
+
+  const { sandbox, rpc, cleanup } = createRpcHarness({ fetchImpl });
+  try {
+    sandbox.Blob = Blob;
+    sandbox.location = {
+      origin: 'https://aistudio.google.com',
+      pathname: '/prompts/new_chat',
+      href: 'https://aistudio.google.com/prompts/new_chat',
+    };
+    rpc.state.liveFy = {};
+    rpc.state.genAccessTokenReqFn = () => ({ req: 'users/me' });
+    rpc.state.genAccessTokenFn = async () => `ya29.mock_drive_oauth_token_1234567890_${++tokenCounter}`;
+
+    // 1. Folder lookup prefers existing prompt parent
+    assert.equal(await rpc.findAiStudioDriveFolderId(), 'fld_ais_99');
+
+    // Clear cache and test named folder fallback
+    rpc.state.aiStudioFolderId = '';
+    promptListReturnsParent = false;
+    assert.equal(await rpc.findAiStudioDriveFolderId(), 'fld_named_77');
+
+    // Clear cache and test null fallback when neither exists
+    rpc.state.aiStudioFolderId = '';
+    folderListReturnsId = false;
+    assert.equal(await rpc.findAiStudioDriveFolderId(), null);
+
+    // 2. POST create with parents when folder is resolved
+    rpc.state.aiStudioFolderId = 'fld_ais_99';
+    const created = await rpc.saveDrivePromptFile({
+      driveId: null,
+      name: 'My Local Chat',
+      jsonObj: { runSettings: {}, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
+    });
+    assert.equal(created.id, 'drv_created_1');
+    assert.equal(created.updated, false);
+    assert.equal(created.url, 'https://aistudio.google.com/prompts/drv_created_1');
+    const postReq = requests.find(r => r.method === 'POST');
+    assert.ok(postReq);
+    assert.ok(postReq.bodyText.includes('application/vnd.google-makersuite.prompt'));
+    assert.ok(postReq.bodyText.includes('"parents":["fld_ais_99"]'));
+
+    // 3. PATCH update on alive driveId omits parents and retries once on 401
+    const updated = await rpc.saveDrivePromptFile({
+      driveId: 'drv_existing_1',
+      name: 'Updated Chat',
+      jsonObj: { runSettings: {}, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
+    });
+    assert.equal(updated.id, 'drv_existing_1');
+    assert.equal(updated.updated, true);
+    const patchReqs = requests.filter(r => r.method === 'PATCH');
+    assert.equal(patchReqs.length, 2);
+    assert.equal(patchReqs[0].bodyText.includes('"parents"'), false);
+    assert.notEqual(patchReqs[0].auth, patchReqs[1].auth);
+
+    // 4. Dead/trashed driveId falls back cleanly to POST create
+    const postCountBefore = requests.filter(r => r.method === 'POST').length;
+    const recreated = await rpc.saveDrivePromptFile({
+      driveId: 'drv_deleted_404',
+      name: 'Recreated Chat',
+      jsonObj: { runSettings: {}, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
+    });
+    assert.equal(recreated.id, 'drv_created_1');
+    assert.equal(recreated.updated, false);
+    assert.equal(requests.filter(r => r.method === 'POST').length, postCountBefore + 1);
+  } finally {
+    cleanup();
+  }
+});
