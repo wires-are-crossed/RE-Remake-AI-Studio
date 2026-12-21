@@ -23,12 +23,10 @@
   let loadedDraftChatId = null;
   let navKeyBound = false;
   let navHighlightTimer = 0;
-  const PLAYGROUND_ROUTE_RE = /^(\/u\/\d+)?\/prompts(\/|$)/;
+  const PLAYGROUND_ROUTE_RE = /^(\/u\/\d+)?(\/app)?\/prompts\/new_chat\/?$/;
   let uiBuilt = false;
   let uiMountedEmitted = false;
   let cachedRootEl = null;
-  let cachedWorkspaceEl = null;
-  let cachedRightHostEl = null;
   let cachedPortalEl = null;
   let cachedToolbarGroupEl = null;
   let routeSyncScheduled = false;
@@ -44,43 +42,58 @@
     return Boolean(document.querySelector('app-root, ms-app, ms-chunk-editor'));
   }
 
-  function getNativePlaygroundHosts() {
-    const chunkEditor = document.querySelector('ms-chunk-editor');
-    if (!chunkEditor) return { chunkEditor: null, mainSection: null, rightPanelHost: null, toolbarRight: null, overflowWrapper: null };
-    const mainSection = chunkEditor.querySelector('section.chunk-editor-main');
-    const rightPanelHost = chunkEditor.querySelector('ms-right-side-panel') || document.querySelector('ms-right-side-panel');
-    const toolbar = chunkEditor.querySelector('ms-playground-toolbar') || document.querySelector('ms-playground-toolbar');
-    const toolbarRight = toolbar ? toolbar.querySelector('.toolbar-right') : null;
-    const overflowWrapper = toolbarRight ? toolbarRight.querySelector('.overflow-menu-wrapper') : null;
-    return { chunkEditor, mainSection, rightPanelHost, toolbarRight, overflowWrapper };
+  function navigateNativeRoute(targetPath, selectorList = []) {
+    try { flushActiveDraft?.(); } catch (_) {}
+    try { Z.db?.flushPendingSaves?.(); } catch (_) {}
+    const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
+    const uMatch = rawPath.match(/^(\/u\/\d+)(?:\/|$)/);
+    const prefix = uMatch ? uMatch[1] : '';
+    const fullTarget = targetPath.startsWith('http') ? targetPath : `${prefix}${targetPath}`;
+    const navScope = document.querySelector('ms-navbar-v2') || document.querySelector('app-root') || document;
+    let matchedEl = null;
+    for (const sel of selectorList || []) {
+      try {
+        const hit = navScope.querySelector(sel);
+        if (hit) { matchedEl = hit; break; }
+      } catch (_) {}
+    }
+    if (matchedEl && typeof matchedEl.click === 'function') {
+      const targetAttr = typeof matchedEl.getAttribute === 'function' ? matchedEl.getAttribute('target') : null;
+      matchedEl.click();
+      if (targetAttr !== '_blank') {
+        setTimeout(() => {
+          try {
+            if (isPlaygroundRoute(location.pathname) && typeof location.assign === 'function') {
+              location.assign(fullTarget);
+            }
+          } catch (_) {}
+        }, 280);
+      }
+      return true;
+    }
+    try {
+      if (typeof location !== 'undefined' && typeof location.assign === 'function') {
+        location.assign(fullTarget);
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   function isMountedInExpectedHosts() {
     if (!uiBuilt || !cachedRootEl) return false;
     const htmlEl = document.documentElement;
-    if (!hasNativeShellContainer()) {
-      const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
-      if (rawPath.startsWith('/')) return false;
-      return cachedRootEl.parentNode === document.body && Boolean(htmlEl?.classList?.contains('ais-re-active'));
-    }
-    if (!isPlaygroundRoute()) {
+    const nativeShell = hasNativeShellContainer();
+    const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
+    const shouldMount = (!nativeShell && !rawPath.startsWith('/')) || isPlaygroundRoute(rawPath);
+    if (!shouldMount) {
       return !htmlEl?.classList?.contains('ais-re-active')
         && !cachedRootEl.parentNode
-        && (!cachedRightHostEl || cachedRightHostEl.parentNode === cachedWorkspaceEl || !cachedRightHostEl.parentNode)
-        && (!cachedPortalEl || !cachedPortalEl.parentNode)
-        && (!cachedToolbarGroupEl || !cachedToolbarGroupEl.parentNode);
+        && (!cachedPortalEl || !cachedPortalEl.parentNode);
     }
-    const { mainSection, rightPanelHost, toolbarRight } = getNativePlaygroundHosts();
-    if (!mainSection) {
-      return !htmlEl?.classList?.contains('ais-re-active') && !cachedRootEl.parentNode;
-    }
-    const rootOk = cachedRootEl.parentNode === mainSection && cachedRootEl.classList.contains('ais-re-embedded');
-    const portalOk = !cachedPortalEl || cachedPortalEl.parentNode === document.body;
-    const rightOk = rightPanelHost
-      ? cachedRightHostEl?.parentNode === rightPanelHost
-      : (!cachedRightHostEl || !cachedWorkspaceEl || cachedRightHostEl.parentNode === cachedWorkspaceEl);
-    const toolbarOk = !toolbarRight || !cachedToolbarGroupEl || cachedToolbarGroupEl.parentNode === toolbarRight;
-    return rootOk && portalOk && rightOk && toolbarOk && Boolean(htmlEl?.classList?.contains('ais-re-active'));
+    return cachedRootEl.parentNode === document.body
+      && (!cachedPortalEl || cachedPortalEl.parentNode === document.body)
+      && Boolean(htmlEl?.classList?.contains('ais-re-active'));
   }
 
   function appendMarkedSnippet(container, fullText, start, len, radius = 90) {
@@ -5765,7 +5778,6 @@
     if (store?.prefs?.rightCollapsed) {
       store.prefs.rightCollapsed = false;
       Z.db.markPrefsDirty(true);
-      document.documentElement?.classList?.remove('ais-re-right-collapsed');
       uiRefs.rightSide?.classList?.remove('collapsed');
       uiRefs.syncPanelReopenBtns?.();
     }
@@ -6232,9 +6244,10 @@
   function renderAll() {
     if (!uiRefs) return;
     const prefs = Z.db.store.prefs;
-    uiRefs.rightSide.classList.toggle('collapsed', Boolean(prefs.rightCollapsed));
-    document.documentElement?.classList?.toggle('ais-re-right-collapsed', Boolean(prefs.rightCollapsed));
+    uiRefs.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+    uiRefs.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
     uiRefs.syncPanelReopenBtns?.();
+    uiRefs.syncAccountChip?.();
 
     renderChatsList();
     renderChatMessages();
@@ -6500,43 +6513,6 @@
     );
     syncBookmarkBadgeUi();
 
-    const studioBtn = h('button', {
-      type: 'button',
-      className: 'zs-icon-btn',
-      title: 'Settings (Alt+Shift+S · Right-click to switch Dark/Light)',
-      'aria-label': 'Settings',
-      onClick: (e) => {
-        e.stopPropagation();
-        hidePreviewNow();
-        closeBookmarksPop();
-        document.querySelector('.zs-mm-tip')?.classList.remove('visible');
-        if (Z.uiState.settingsOpen) closeSettingsModal();
-        else openSettingsModal();
-      },
-      onContextmenu: (e) => {
-        e.preventDefault();
-        const keys = Object.keys(Z.themes?.getAllThemes?.() || Z.themes?.presets || { default: {} });
-        const curIdx = Math.max(0, keys.indexOf(store.prefs.themeId));
-        store.prefs.themeId = keys[(curIdx + 1) % keys.length];
-        Z.db.markPrefsDirty(true);
-        Z.themes?.applyThemeAndLayout?.();
-        renderStudioPopover();
-      },
-    }, makeSvg(ICONS.settings, 18));
-
-    const rightToggleBtn = h('button', {
-      type: 'button',
-      className: 'zs-icon-btn',
-      title: 'Toggle Run Settings panel',
-      onClick: () => {
-        store.prefs.rightCollapsed = !store.prefs.rightCollapsed;
-        Z.db.markPrefsDirty(true);
-        document.documentElement?.classList?.toggle('ais-re-right-collapsed', store.prefs.rightCollapsed);
-        uiRefs.rightSide.classList.toggle('collapsed', store.prefs.rightCollapsed);
-        uiRefs.syncPanelReopenBtns?.();
-      },
-    }, makeSvg(ICONS.tune, 18));
-
     const refreshActiveFindAfterOptChange = () => {
       const qCur = Z.uiState.chatFilter.trim();
       if (qCur.length < 2) {
@@ -6700,34 +6676,6 @@
       },
     }, makeSvg(ICONS.moreVert, 16));
 
-    let localChatsDrawerBackdrop = null;
-    const closeLocalChatsDrawer = () => {
-      if (!localChatsDrawerBackdrop) return;
-      localChatsDrawerBackdrop.classList.remove('open');
-      localChatsBtn.classList.remove('is-active');
-      Z.uiState.localChatsOpen = false;
-      closeLeftOverflowMenu();
-    };
-    const openLocalChatsDrawer = () => {
-      if (!localChatsDrawerBackdrop) return;
-      Z.emit('popovers:closeOthers', 'localChats');
-      localChatsDrawerBackdrop.classList.add('open');
-      localChatsBtn.classList.add('is-active');
-      Z.uiState.localChatsOpen = true;
-      renderChatsList();
-      requestAnimationFrame(() => chatsSearch?.focus?.());
-    };
-    const localChatsBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-tb-btn',
-      title: 'Local Chats',
-      'aria-label': 'Local Chats',
-      onClick: (e) => {
-        e.stopPropagation();
-        if (Z.uiState.localChatsOpen) closeLocalChatsDrawer();
-        else openLocalChatsDrawer();
-      },
-    }, makeSvg(ICONS.folder, 18));
     const newLocalChatBtn = h('button', {
       type: 'button',
       className: 'ais-re-tb-btn',
@@ -6748,7 +6696,6 @@
         e.stopPropagation();
         store.prefs.rightCollapsed = false;
         Z.db.markPrefsDirty(true);
-        document.documentElement?.classList?.remove('ais-re-right-collapsed');
         uiRefs?.rightSide?.classList?.remove('collapsed');
         syncPanelReopenBtns();
       },
@@ -6763,47 +6710,94 @@
         e.stopPropagation();
         store.prefs.leftCollapsed = false;
         Z.db.markPrefsDirty(true);
-        document.documentElement?.classList?.remove('ais-re-nav-collapsed');
+        uiRefs?.leftSide?.classList?.remove('collapsed');
         syncPanelReopenBtns();
       },
     }, makeSvg(ICONS.menu, 18));
     const syncPanelReopenBtns = () => {
-      const rightClosed = Boolean(store.prefs.rightCollapsed || document.documentElement?.classList?.contains('ais-re-right-collapsed'));
-      const navClosed = Boolean(document.documentElement?.classList?.contains('ais-re-nav-collapsed'));
-      reopenRightBtn.style.display = rightClosed ? '' : 'none';
-      reopenNavBtn.style.display = navClosed ? '' : 'none';
+      reopenRightBtn.style.display = store.prefs.rightCollapsed ? '' : 'none';
+      reopenNavBtn.style.display = store.prefs.leftCollapsed ? '' : 'none';
     };
 
+    const makeNativeNavLink = (label, iconPath, targetPath, selectors) => h('button', {
+      type: 'button',
+      className: 'ais-re-nav-link',
+      'data-native-route': targetPath,
+      onClick: () => navigateNativeRoute(targetPath, selectors),
+    }, makeSvg(iconPath, 16), h('span', { textContent: label }));
+
+    const acctAvaEl = h('span', { className: 'ais-re-acct-ava', textContent: 'A' });
+    const acctLblEl = h('span', { className: 'ais-re-acct-lbl', textContent: 'Account' });
+    const acctSlotEl = h('span', { className: 'ais-re-acct-slot', textContent: '/u/0' });
+    const syncAccountChip = () => {
+      const info = Z.rpc?.getAccountInfo?.() || {};
+      const email = String(info.email || '').trim();
+      const idx = String(info.uIndex ?? '0');
+      const shortLbl = email ? email.split('@')[0] : 'Google Account';
+      const letter = (email || 'A').charAt(0).toUpperCase() || 'A';
+      acctLblEl.textContent = shortLbl;
+      acctSlotEl.textContent = `/u/${idx}`;
+      if (info.avatarUrl) acctAvaEl.replaceChildren(h('img', { src: info.avatarUrl, alt: letter }));
+      else acctAvaEl.textContent = letter;
+    };
+    const acctFooterBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-left-acct-btn',
+      title: 'Switch Google account',
+      onClick: async () => {
+        const url = Z.rpc?.buildSwitchAccountUrl?.()
+          || `https://accounts.google.com/v3/signin/accountchooser?continue=${encodeURIComponent(`${location.origin}/prompts/new_chat`)}&faa=1&flowName=GlifWebSignIn&flowEntry=AccountChooser`;
+        try {
+          flushActiveDraft();
+          await Z.db?.flushPendingSaves?.();
+          await Z.db?.releaseActiveChatLock?.();
+        } catch (_) {}
+        try { if (typeof location !== 'undefined' && typeof location.assign === 'function') location.assign(url); } catch (_) {}
+      },
+    }, acctAvaEl, acctLblEl, acctSlotEl);
+    syncAccountChip();
+    Z.on('account:updated', syncAccountChip);
+    Z.on('rpc:status', syncAccountChip);
+
     const leftSide = h('aside', {
-      className: 'ais-re-chats-drawer zs-side-left',
-      onClick: (e) => e.stopPropagation(),
+      className: 'ais-re-left-rail zs-side-left',
+      'aria-label': 'Local chats and AI Studio navigation',
     },
-      h('div', { className: 'ais-re-chats-drawer-head' },
-        h('span', { className: 'zs-side-title', textContent: 'Local Chats' }),
-        h('div', { className: 'zs-side-head-acts' },
-          h('button', {
-            type: 'button',
-            className: 'zs-pill-btn',
-            onClick: () => createNewChatHelper(null),
-          }, makeSvg(ICONS.add, 15), 'New'),
-          leftMenuBtn,
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Close Local Chats',
-            'aria-label': 'Close Local Chats',
-            onClick: closeLocalChatsDrawer,
-          }, makeSvg(ICONS.close, 15))
-        )
+      h('div', { className: 'ais-re-left-brand-row' },
+        h('span', { className: 'ais-re-left-brand', textContent: 'Google AI Studio' }),
+        h('button', {
+          type: 'button',
+          className: 'ais-re-tb-btn',
+          title: 'Collapse navigation',
+          'aria-label': 'Collapse navigation',
+          onClick: () => {
+            store.prefs.leftCollapsed = true;
+            Z.db.markPrefsDirty(true);
+            leftSide.classList.add('collapsed');
+            syncPanelReopenBtns();
+          },
+        }, makeSvg(ICONS.menu, 18))
       ),
-      titleWrap,
+      h('div', { className: 'ais-re-left-actions-row' },
+        h('button', {
+          type: 'button',
+          className: 'zs-pill-btn ais-re-left-new-btn',
+          onClick: () => createNewChatHelper(null),
+        }, makeSvg(ICONS.add, 15), 'New chat'),
+        leftMenuBtn
+      ),
       searchWrapEl,
-      chatsListBox
+      chatsListBox,
+      h('nav', { className: 'ais-re-left-native-nav', 'aria-label': 'AI Studio' },
+        h('div', { className: 'ais-re-nav-sec-lbl', textContent: 'AI Studio' }),
+        makeNativeNavLink('Build', ICONS.split, '/apps', ['a[href*="/apps"]', 'button[data-nav-path="/apps"]']),
+        makeNativeNavLink('Drive History', ICONS.folderOpen, '/library', ['a[href*="/library"]', 'button[data-nav-path="/library"]']),
+        makeNativeNavLink('Dashboard', ICONS.db, '/billing', ['a[href*="/billing"]', 'button[data-nav-path="/billing"]']),
+        makeNativeNavLink('API keys', ICONS.link, '/apikey', ['a[href*="/apikey"]', 'a[href*="/api-keys"]', 'button[aria-label*="API key" i]', 'button[data-nav-path="/apikey"]']),
+        makeNativeNavLink('Documentation', ICONS.openExt, '/docs', ['a[href*="/docs"]', 'a[href*="ai.google.dev"]', 'button[data-nav-path="/docs"]'])
+      ),
+      h('div', { className: 'ais-re-left-acct-row' }, acctFooterBtn)
     );
-    localChatsDrawerBackdrop = h('div', {
-      className: 'ais-re-chats-drawer-backdrop',
-      onClick: closeLocalChatsDrawer,
-    }, leftSide);
 
     const chatCol = h('div', { className: 'zs-chat-column' });
     const scroller = h('div', { className: 'zs-scroller' }, chatCol);
@@ -8166,7 +8160,6 @@
           onClick: () => {
             store.prefs.rightCollapsed = true;
             Z.db.markPrefsDirty(true);
-            document.documentElement?.classList?.add('ais-re-right-collapsed');
             rightSide.classList.add('collapsed');
             uiRefs?.syncPanelReopenBtns?.();
           },
@@ -8177,7 +8170,6 @@
     const syncRunSettingsCollapsed = () => {
       const col = store.prefs.rightCollapsed === true;
       rightSide.classList.toggle('collapsed', col);
-      document.documentElement?.classList?.toggle('ais-re-right-collapsed', col);
       uiRefs?.syncPanelReopenBtns?.();
     };
     const workspaceOptionsSectionEl = buildWorkspaceOptionsSection();
@@ -8275,22 +8267,21 @@
 
     const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
     if (bootSnap) {
+      leftSide.classList.toggle('collapsed', Boolean(bootSnap.leftCollapsed));
       rightSide.classList.toggle('collapsed', Boolean(bootSnap.rightCollapsed));
     }
 
     const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' },
       hdrTokBtn,
-      localChatsBtn,
       newLocalChatBtn,
-      reopenNavBtn,
       reopenRightBtn
     );
 
-    const topbarEl = h('header', { className: 'zs-topbar' },
-      h('span', { className: 'zs-brand', textContent: 'Playground' }),
+    const headerEl = h('header', { className: 'ais-re-header' },
+      reopenNavBtn,
+      titleWrap,
       h('span', { className: 'zs-grow' }),
-      studioBtn,
-      rightToggleBtn
+      toolbarGroupEl
     );
 
     const mountedTopbarProviders = new Set();
@@ -8300,7 +8291,7 @@
       try {
         const res = provider();
         const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
-        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : reopenNavBtn;
+        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : reopenRightBtn;
         for (const n of nodes) toolbarGroupEl.insertBefore(n, anchor);
       } catch (err) {
         console.error('[AISZero:topbarAction]', err);
@@ -8309,17 +8300,15 @@
     for (const provider of Z.getTopbarActionProviders?.() || []) mountTopbarProvider(provider);
     Z.on('topbarActions:added', mountTopbarProvider);
 
-    const workspaceEl = h('div', { className: 'zs-workspace' }, centerMain, rightSide);
-    const portalEl = h('div', { id: '__zero_portal' }, localChatsDrawerBackdrop, sysDrawerBackdrop);
+    const centerColEl = h('div', { className: 'ais-re-center-col' }, headerEl, centerMain);
+    const portalEl = h('div', { id: '__zero_portal' }, sysDrawerBackdrop, sidePreview);
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
-      topbarEl,
-      workspaceEl,
-      sidePreview
+      leftSide,
+      centerColEl,
+      rightSide
     );
 
     cachedRootEl = root;
-    cachedWorkspaceEl = workspaceEl;
-    cachedRightHostEl = rightSide;
     cachedPortalEl = portalEl;
     cachedToolbarGroupEl = toolbarGroupEl;
     uiBuilt = true;
@@ -8356,7 +8345,7 @@
 
       const bmOn = isFeatEnabled('enableBookmarks');
       if (bmOn) {
-        if (!bookmarksBtn.isConnected) toolbarGroupEl.insertBefore(bookmarksBtn, reopenNavBtn);
+        if (!bookmarksBtn.isConnected) toolbarGroupEl.insertBefore(bookmarksBtn, reopenRightBtn);
         if (!bookmarksPop.isConnected) portalEl.appendChild(bookmarksPop);
         syncBookmarkBadgeUi();
       } else {
@@ -8391,8 +8380,8 @@
     };
 
     uiRefs = {
-      leftSide, rightSide, topbarEl, studioBtn, toolbarGroupEl, portalEl, localChatsBtn, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
-      openLocalChatsDrawer, closeLocalChatsDrawer, openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
+      leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
+      openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop, syncAccountChip,
       modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
       titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams,
@@ -8415,8 +8404,7 @@
       const nextCollapsed = !(Boolean(store.prefs.leftCollapsed) && Boolean(store.prefs.rightCollapsed));
       store.prefs.leftCollapsed = nextCollapsed;
       store.prefs.rightCollapsed = nextCollapsed;
-      document.documentElement?.classList?.toggle('ais-re-nav-collapsed', nextCollapsed);
-      document.documentElement?.classList?.toggle('ais-re-right-collapsed', nextCollapsed);
+      leftSide.classList.toggle('collapsed', nextCollapsed);
       rightSide.classList.toggle('collapsed', nextCollapsed);
       syncPanelReopenBtns();
       Z.db.markPrefsDirty(true);
@@ -8446,7 +8434,6 @@
         if (e.key === 'Escape') {
           closeMoveMenu();
           closeLeftOverflowMenu();
-          closeLocalChatsDrawer();
           if (!document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSystemDrawer();
           }
@@ -8511,7 +8498,6 @@
   function closeTransientPopovers() {
     closeMoveMenu();
     uiRefs?.closeLeftOverflowMenu?.();
-    uiRefs?.closeLocalChatsDrawer?.();
     uiRefs?.closeSystemDrawer?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();
@@ -8523,62 +8509,21 @@
     const htmlEl = document.documentElement;
     const nativeShell = hasNativeShellContainer();
     const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
-    const isBareUnitEnv = !nativeShell && !rawPath.startsWith('/');
+    const shouldMount = (!nativeShell && !rawPath.startsWith('/')) || isPlaygroundRoute(rawPath);
 
-    if (isBareUnitEnv) {
-      const root = ensureUiBuilt();
-      if (!root) return false;
-      root.classList.remove('ais-re-embedded');
-      if (root.parentNode !== document.body) document.body.appendChild(root);
-      if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
-      if (cachedToolbarGroupEl && uiRefs?.topbarEl && cachedToolbarGroupEl.parentNode !== uiRefs.topbarEl) {
-        uiRefs.topbarEl.insertBefore(cachedToolbarGroupEl, uiRefs.studioBtn || null);
-      }
-      if (cachedRightHostEl && cachedWorkspaceEl && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
-        cachedWorkspaceEl.appendChild(cachedRightHostEl);
-      }
-      htmlEl?.classList?.add('ais-re-active');
-      if (!uiMountedEmitted) {
-        uiMountedEmitted = true;
-        Z.themes?.applyThemeAndLayout?.();
-        renderAll();
-        Z.emit('ui:mounted');
-      }
-      return true;
-    }
-
-    const onPlayground = isPlaygroundRoute(rawPath);
-    const { mainSection, rightPanelHost, toolbarRight, overflowWrapper } = onPlayground
-      ? getNativePlaygroundHosts()
-      : { mainSection: null, rightPanelHost: null, toolbarRight: null, overflowWrapper: null };
-
-    if (onPlayground && mainSection) {
+    if (shouldMount) {
       const root = ensureUiBuilt();
       if (!root) return false;
       const wasDetached = !root.parentNode;
-      root.classList.add('ais-re-embedded');
-      if (root.parentNode !== mainSection) mainSection.appendChild(root);
+      if (root.parentNode !== document.body) document.body.appendChild(root);
       if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
-      if (rightPanelHost && cachedRightHostEl) {
-        if (cachedRightHostEl.parentNode !== rightPanelHost) rightPanelHost.appendChild(cachedRightHostEl);
-      } else if (cachedRightHostEl && cachedWorkspaceEl && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
-        cachedWorkspaceEl.appendChild(cachedRightHostEl);
-      }
-      if (toolbarRight && cachedToolbarGroupEl) {
-        if (cachedToolbarGroupEl.parentNode !== toolbarRight) {
-          if (overflowWrapper && overflowWrapper.parentNode === toolbarRight) {
-            toolbarRight.insertBefore(cachedToolbarGroupEl, overflowWrapper);
-          } else {
-            toolbarRight.appendChild(cachedToolbarGroupEl);
-          }
-        }
-      } else if (cachedToolbarGroupEl?.parentNode) {
-        cachedToolbarGroupEl.remove();
-      }
       htmlEl?.classList?.add('ais-re-active');
-      htmlEl?.classList?.toggle('ais-re-nav-collapsed', Boolean(Z.db?.store?.prefs?.leftCollapsed));
-      htmlEl?.classList?.toggle('ais-re-right-collapsed', Boolean(Z.db?.store?.prefs?.rightCollapsed));
-      uiRefs?.syncPanelReopenBtns?.();
+      const prefs = Z.db?.store?.prefs;
+      if (prefs) {
+        uiRefs?.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+        uiRefs?.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
+        uiRefs?.syncPanelReopenBtns?.();
+      }
       if (!uiMountedEmitted) {
         uiMountedEmitted = true;
         Z.themes?.applyThemeAndLayout?.();
@@ -8593,16 +8538,10 @@
     }
 
     htmlEl?.classList?.remove('ais-re-active');
-    htmlEl?.classList?.remove('ais-re-nav-collapsed');
-    htmlEl?.classList?.remove('ais-re-right-collapsed');
     if (uiBuilt) {
       closeTransientPopovers();
       if (cachedRootEl?.parentNode) cachedRootEl.remove();
-      if (cachedToolbarGroupEl?.parentNode) cachedToolbarGroupEl.remove();
       if (cachedPortalEl?.parentNode) cachedPortalEl.remove();
-      if (cachedRightHostEl && cachedRightHostEl.parentNode && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
-        cachedRightHostEl.remove();
-      }
     }
     return false;
   }
@@ -8691,11 +8630,10 @@
   Z.on('popovers:closeOthers', (who) => {
     if (who !== 'moveMenu') closeMoveMenu();
     if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
-    if (who !== 'localChats') uiRefs?.closeLocalChatsDrawer?.();
     if (who !== 'systemDrawer') uiRefs?.closeSystemDrawer?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
-    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'localChats' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'moveMenu') {
+    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'moveMenu') {
       closeSettingsModal();
     }
   });
@@ -8754,6 +8692,7 @@
     mountUi,
     syncRouteAndMount,
     isPlaygroundRoute,
+    navigateNativeRoute,
     createNewChatHelper,
     renderAll,
     renderStatus,

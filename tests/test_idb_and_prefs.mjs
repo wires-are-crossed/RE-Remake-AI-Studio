@@ -395,8 +395,13 @@ function matchesSimpleSelector(el, sel) {
   let rest = sel;
   const attrMatches = [];
   rest = rest.replace(/\[([^\]]+)\]/g, (_, inner) => {
-    const [k, rawV] = inner.split('=');
-    attrMatches.push([k.trim(), rawV !== undefined ? rawV.trim().replace(/^["']|["']$/g, '') : null]);
+    const m = inner.match(/^([^=~*]+)(\*=|=)?(.*)$/);
+    if (m) {
+      const k = m[1].trim();
+      const op = m[2] || '';
+      const val = op ? m[3].trim().replace(/\s+i$/, '').replace(/^["']|["']$/g, '') : null;
+      attrMatches.push([k, op, val]);
+    }
     return '';
   });
   const classMatches = [];
@@ -407,10 +412,11 @@ function matchesSimpleSelector(el, sel) {
   const tag = rest.trim().toUpperCase();
   if (tag && el.tagName !== tag) return false;
   for (const cls of classMatches) if (!el.classList.contains(cls)) return false;
-  for (const [k, v] of attrMatches) {
+  for (const [k, op, v] of attrMatches) {
     const actual = el.getAttribute(k);
     if (actual === null) return false;
-    if (v !== null && actual !== v) return false;
+    if (op === '*=' && !actual.toLowerCase().includes(String(v || '').toLowerCase())) return false;
+    if (op === '=' && actual !== v) return false;
   }
   return true;
 }
@@ -849,7 +855,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('CP 4-3: Official AIS right Run settings, System instructions drawer, integrated Workspace options, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic UI', async () => {
+test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace options, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic/Remake branding', async () => {
   const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 10));
@@ -859,10 +865,10 @@ test('CP 4-3: Official AIS right Run settings, System instructions drawer, integ
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
   };
 
-  // Toolbar has no VIBE/Remake branding and hides Bookmarks button while enableBookmarks=false
-  const topbar = h.documentElement.querySelector('.zs-topbar');
-  assert.ok(topbar);
-  assert.equal(/vibe/i.test(topbar.textContent), false);
+  // Header & entire DOM have zero VIBE / Remake branding; Bookmarks hidden while enableBookmarks=false
+  const header = h.documentElement.querySelector('.ais-re-header');
+  assert.ok(header);
+  assert.equal(/vibe/i.test(header.textContent), false);
   assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram/i.test(h.documentElement.textContent), false);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
@@ -871,15 +877,15 @@ test('CP 4-3: Official AIS right Run settings, System instructions drawer, integ
   h.Z.setFeatureEnabled('enableBookmarks', false);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
-  // Local Chats drawer header has [+ New] + overflow menu button opening clean 4-action menu
-  const leftSide = h.documentElement.querySelector('.ais-re-chats-drawer');
-  const leftHead = leftSide?.querySelector('.ais-re-chats-drawer-head');
-  assert.ok(leftHead);
-  assert.ok(h.Z.uiRefs.localChatsBtn);
-  assert.ok(h.Z.uiRefs.newLocalChatBtn);
-  h.Z.uiRefs.localChatsBtn.click();
-  assert.equal(h.Z.uiState.localChatsOpen, true);
-  const overflowBtn = leftHead.querySelector('[aria-label="More chat actions"]');
+  // Unified left rail has [+ New chat], overflow 4-action menu, and 5 native AI Studio links
+  const leftSide = h.documentElement.querySelector('.ais-re-left-rail');
+  assert.ok(leftSide);
+  const nativeLinks = leftSide.querySelectorAll('.ais-re-nav-link');
+  assert.deepEqual(
+    nativeLinks.map(b => b.textContent),
+    ['Build', 'Drive History', 'Dashboard', 'API keys', 'Documentation']
+  );
+  const overflowBtn = leftSide.querySelector('[aria-label="More chat actions"]');
   assert.ok(overflowBtn);
   overflowBtn.click();
   const leftMenu = h.documentElement.querySelector('.zs-move-menu');
@@ -892,7 +898,7 @@ test('CP 4-3: Official AIS right Run settings, System instructions drawer, integ
   dispatchWinKey({ key: 'Escape' });
   assert.equal(h.documentElement.querySelector('.zs-move-menu'), null);
 
-  // No chat-top System Instructions bar; right panel has Model card + System instructions card opening sliding drawer
+  // Single right panel has Model card + System instructions card opening sliding drawer
   assert.equal(h.documentElement.querySelector('.zs-sys-bar'), null);
   const rightSide = h.documentElement.querySelector('#__zero_right_host');
   assert.ok(rightSide);
@@ -933,23 +939,25 @@ test('CP 4-3: Official AIS right Run settings, System instructions drawer, integ
   assert.equal(h.Z.uiState.settingsOpen, false);
   assert.equal(wsSection.classList.contains('is-collapsed'), true);
 
-  // Alt+Shift+F toggles nav + right panel collapse classes together
+  // Alt+Shift+F toggles BOTH left rail and right panel together and reveals reopen buttons
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
 
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, true);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, true);
-  assert.equal(h.documentElement.classList.contains('ais-re-nav-collapsed'), true);
-  assert.equal(h.documentElement.classList.contains('ais-re-right-collapsed'), true);
+  assert.equal(leftSide.classList.contains('collapsed'), true);
   assert.equal(rightSide.classList.contains('collapsed'), true);
+  assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, '');
+  assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, '');
 
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
-  assert.equal(h.documentElement.classList.contains('ais-re-nav-collapsed'), false);
-  assert.equal(h.documentElement.classList.contains('ais-re-right-collapsed'), false);
+  assert.equal(leftSide.classList.contains('collapsed'), false);
   assert.equal(rightSide.classList.contains('collapsed'), false);
+  assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, 'none');
+  assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, 'none');
 
   // Official AIS v3/v4 Dark (#191919) and Light (#fcfcfc) tokens
   assert.equal(h.Z.themes.getEffectiveTheme('default').bg, '#191919');
@@ -957,7 +965,7 @@ test('CP 4-3: Official AIS right Run settings, System instructions drawer, integ
   assert.equal(h.Z.themes.getEffectiveTheme('light').bg, '#fcfcfc');
 });
 
-test('CP 4-1: SPA route guard embeds inside native AIS shell on /prompts/* and detaches cleanly on native routes', async () => {
+test('CP 4-5: Route guard matches ONLY /prompts/new_chat, keeps Drive chats /prompts/<id> native, and routes Dashboard SPA link cleanly', async () => {
   const h = createIdbHarness({
     initialDbs: {},
     supportDatabasesApi: true,
@@ -968,77 +976,65 @@ test('CP 4-1: SPA route guard embeds inside native AIS shell on /prompts/* and d
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 10));
 
-  const routerOutlet = h.body.querySelector('.router-outlet-wrapper');
-  const mountPlaygroundDom = () => {
-    const renderer = h.ctx.document.createElement('ms-prompt-renderer');
-    const chunkEditor = h.ctx.document.createElement('ms-chunk-editor');
-    const mainSection = h.ctx.document.createElement('section');
-    mainSection.className = 'chunk-editor-main';
-    const toolbar = h.ctx.document.createElement('ms-playground-toolbar');
-    const toolbarRight = h.ctx.document.createElement('div');
-    toolbarRight.className = 'toolbar-right';
-    const overflow = h.ctx.document.createElement('div');
-    overflow.className = 'overflow-menu-wrapper';
-    toolbarRight.appendChild(overflow);
-    toolbar.appendChild(toolbarRight);
-    mainSection.appendChild(toolbar);
-    const rightPanel = h.ctx.document.createElement('ms-right-side-panel');
-    const nativeRs = h.ctx.document.createElement('ms-run-settings');
-    rightPanel.appendChild(nativeRs);
-    chunkEditor.appendChild(mainSection);
-    chunkEditor.appendChild(rightPanel);
-    renderer.appendChild(chunkEditor);
-    routerOutlet.replaceChildren(renderer);
-    return { mainSection, rightPanel, toolbarRight, overflow };
-  };
+  const navbar = h.body.querySelector('ms-navbar-v2');
+  const billingLink = h.ctx.document.createElement('a');
+  billingLink.setAttribute('href', '/billing');
+  billingLink.textContent = 'Dashboard';
+  billingLink.addEventListener('click', () => {
+    h.historyObj.pushState({}, '', '/billing');
+  });
+  navbar.appendChild(billingLink);
 
-  const dom1 = mountPlaygroundDom();
   let mountedCount = 0;
   h.Z.on('ui:mounted', () => { mountedCount++; });
   h.Z.ui.syncRouteAndMount();
 
+  // Exact route matching: /prompts/new_chat only (NOT /prompts/<driveId>)
   assert.equal(h.Z.ui.isPlaygroundRoute('/prompts/new_chat'), true);
-  assert.equal(h.Z.ui.isPlaygroundRoute('/u/1/prompts/abc123'), true);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/u/1/prompts/new_chat'), true);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/app/prompts/new_chat'), true);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/prompts/1a2b3c_drive_id'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/u/1/prompts/abc123'), false);
   assert.equal(h.Z.ui.isPlaygroundRoute('/billing'), false);
   assert.equal(h.Z.ui.isPlaygroundRoute('/apps'), false);
   assert.equal(h.Z.ui.isPlaygroundRoute('/library'), false);
   assert.equal(h.Z.ui.isPlaygroundRoute('/docs'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/apikey'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/'), false);
 
   assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
   const zeroRoot = h.body.querySelector('#__zero_root');
-  const rightHost = h.body.querySelector('#__zero_right_host');
   const portalEl = h.body.querySelector('#__zero_portal');
-  assert.ok(zeroRoot);
-  assert.equal(zeroRoot.parentNode, dom1.mainSection);
-  assert.equal(zeroRoot.classList.contains('ais-re-embedded'), true);
-  assert.equal(rightHost?.parentNode, dom1.rightPanel);
+  assert.equal(zeroRoot?.parentNode, h.body);
   assert.equal(portalEl?.parentNode, h.body);
-  assert.ok(dom1.toolbarRight.querySelector('.ais-re-toolbar-group'));
-  assert.equal(dom1.toolbarRight.children[0].classList.contains('ais-re-toolbar-group'), true);
-  assert.equal(dom1.toolbarRight.children[1], dom1.overflow);
+  assert.ok(h.body.querySelector('#__zero_right_host'));
+  assert.ok(h.body.querySelector('ms-app'));
+  assert.equal(mountedCount, 0);
 
-  // Navigate to non-Playground native routes
-  for (const route of ['/billing', '/apps', '/library', '/docs']) {
-    h.historyObj.pushState({}, '', route);
-    const nativeView = h.ctx.document.createElement('div');
-    nativeView.className = 'mock-native-page';
-    routerOutlet.replaceChildren(nativeView);
-    await new Promise(r => setTimeout(r, 15));
-    assert.equal(h.documentElement.classList.contains('ais-re-active'), false, `should deactivate on ${route}`);
-    assert.equal(h.body.querySelector('#__zero_root'), null, `root should detach on ${route}`);
-    assert.equal(h.body.querySelector('#__zero_right_host'), null, `right host should detach on ${route}`);
-    assert.equal(h.body.querySelector('#__zero_portal'), null, `portal should detach on ${route}`);
-    assert.ok(h.body.querySelector('ms-app'), `native ms-app must remain on ${route}`);
-    assert.ok(h.body.querySelector('ms-navbar-v2'), `native navbar must remain on ${route}`);
-  }
+  // Clicking Dashboard in our left rail triggers native ms-navbar-v2 link via SPA pushState
+  const dashBtn = zeroRoot.querySelector('.ais-re-nav-link[data-native-route="/billing"]');
+  assert.ok(dashBtn);
+  dashBtn.click();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(h.locationObj.pathname, '/billing');
+  assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
+  assert.equal(h.body.querySelector('#__zero_root'), null);
+  assert.equal(h.body.querySelector('#__zero_portal'), null);
+  assert.ok(h.body.querySelector('ms-app'));
 
-  // Navigate back to /u/1/prompts/saved_id and confirm clean re-attach
-  h.historyObj.pushState({}, '', '/u/1/prompts/saved_id');
-  const dom2 = mountPlaygroundDom();
+  // Opening Drive chat /prompts/drive_file_123 from History stays native (never hijacked!)
+  h.historyObj.pushState({}, '', '/library');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
+  h.historyObj.pushState({}, '', '/prompts/drive_file_123');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
+  assert.equal(h.body.querySelector('#__zero_root'), null);
+
+  // Returning to /prompts/new_chat re-attaches cleanly without re-emitting ui:mounted
+  h.historyObj.pushState({}, '', '/prompts/new_chat');
   await new Promise(r => setTimeout(r, 15));
   assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
   assert.equal(h.body.querySelector('#__zero_root'), zeroRoot);
-  assert.equal(zeroRoot.parentNode, dom2.mainSection);
-  assert.equal(rightHost.parentNode, dom2.rightPanel);
-  assert.equal(mountedCount, 1); // ui:mounted emits once on initial attach and never repeats on route switch
+  assert.equal(mountedCount, 0);
 });
