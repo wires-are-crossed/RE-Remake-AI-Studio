@@ -10,7 +10,14 @@
   const MODULE_ID = '00_core';
   if (window.__aisZero && window.__aisZero.__coreReady) return;
 
-  const TOGGLES_KEY = 'ais_zero_v1_toggles';
+  const TOGGLES_KEY = 'ais_reremake_v1_toggles';
+  const FEATURE_TOGGLE_DEFAULTS = {
+    enableDualGen: false,
+    enableMinimap: false,
+    enableBookmarks: false,
+    enableBookmarkSelectionPopup: false,
+    enableSnippets: false,
+  };
 
   function loadToggles() {
     try {
@@ -419,29 +426,75 @@
     dom: { h, makeSvg, makeGoogleGIcon, ICONS, getOneLineHeight, autoResize, triggerBlobDownload, buildTextPreviewSnippet, getTextFilePillLabel, buildTextPreviewBody, applyTextPreviewZones, fitMiddleFilename, refitAllMediaFootnames, uid, fmtTime, formatDurationSec, hexToRgb, hexToRgba },
 
     isEnabled(id) {
+      if (id === '05_minimap') {
+        const prefs = Z.db?.store?.prefs;
+        if (prefs && Object.prototype.hasOwnProperty.call(prefs, 'enableMinimap')) {
+          return Boolean(prefs.enableMinimap);
+        }
+        return toggles[id] === true;
+      }
       return toggles[id] !== false;
+    },
+    isFeatureEnabled(key) {
+      const prefs = Z.db?.store?.prefs;
+      if (key === 'enableBookmarkSelectionPopup') {
+        if (!prefs) return false;
+        return Boolean(prefs.enableBookmarks && prefs.enableBookmarkSelectionPopup);
+      }
+      if (prefs && Object.prototype.hasOwnProperty.call(prefs, key)) {
+        return Boolean(prefs[key]);
+      }
+      if (key === 'enableMinimap') return toggles['05_minimap'] === true;
+      return Boolean(FEATURE_TOGGLE_DEFAULTS[key]);
+    },
+    setFeatureEnabled(key, flag) {
+      const next = Boolean(flag);
+      const prefs = Z.db?.store?.prefs;
+      if (prefs) {
+        prefs[key] = next;
+        Z.db.markPrefsDirty?.(true);
+      }
+      if (key === 'enableMinimap') {
+        toggles['05_minimap'] = next;
+        saveToggles(toggles);
+        const m = modules.get('05_minimap');
+        if (m) {
+          m.enabled = next;
+          try { m.setEnabled?.(next); } catch (_) {}
+        }
+      }
+      Z.emit('features:changed', { key, enabled: Z.isFeatureEnabled(key) });
+      return Z.isFeatureEnabled(key);
     },
     registerModule(id, meta = {}) {
       if (modules.has(id)) return false;
       const on = Z.isEnabled(id);
       modules.set(id, { id, name: meta.name || id, enabled: on, setEnabled: meta.setEnabled || null });
-      return on;
+      return meta.alwaysInit ? true : on;
     },
     setEnabled(id, flag) {
-      toggles[id] = Boolean(flag);
+      const next = Boolean(flag);
+      toggles[id] = next;
       saveToggles(toggles);
+      if (id === '05_minimap' && Z.db?.store?.prefs) {
+        Z.db.store.prefs.enableMinimap = next;
+        Z.db.markPrefsDirty?.(true);
+      }
       const m = modules.get(id);
       if (m) {
-        m.enabled = Boolean(flag);
-        try { m.setEnabled?.(Boolean(flag)); } catch (_) {}
+        m.enabled = next;
+        try { m.setEnabled?.(next); } catch (_) {}
       }
-      return Boolean(flag);
+      if (id === '05_minimap') {
+        Z.emit('features:changed', { key: 'enableMinimap', enabled: next });
+      }
+      return next;
     },
     toggle(id) {
       return Z.setEnabled(id, !Z.isEnabled(id));
     },
     list() {
-      return Array.from(modules.values()).map(({ id, name, enabled }) => ({ id, name, enabled }));
+      return Array.from(modules.values()).map(({ id, name }) => ({ id, name, enabled: Z.isEnabled(id) }));
     },
 
     on(ev, fn) {

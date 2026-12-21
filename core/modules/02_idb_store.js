@@ -8,10 +8,8 @@
   if (!Z || !Z.registerModule('02_idb_store', { name: 'IndexedDB Persistence & Sync' })) return;
 
   const { uid } = Z.dom;
-  const LEGACY_CHATS_KEY = 'ais_zero_chats_v1';
-  const LEGACY_PROMPTS_KEY = 'ais_zero_prompts_v1';
-  const LEGACY_PREFS_KEY = 'ais_zero_prefs_v1';
-  const IDB_NAME = 'ais_zero_db_v1';
+  const LEGACY_IDB_NAME = 'ais_zero_db_v1';
+  const IDB_NAME = 'ais_reremake_db_v1';
   const IDB_VERSION = 2;
   const MEDIA_THUMB_KEY_PREFIX = 'mthumb_';
 
@@ -20,11 +18,21 @@
     thinkingLevel: null,
     thinkingLevelsByModel: {},
     useThinking: true,
-    temperature: 1,
-    topP: 0.95,
-    maxOutputTokens: 65536,
+    temperature: null,
+    topP: null,
+    maxOutputTokens: null,
+    mediaResolution: 0,
+    safetySettings: { 7: 5, 8: 5, 9: 5, 10: 5 },
     activeSystemId: 'pr_short',
     activeChatId: null,
+    persistLastSystemPrompt: true,
+    lastSystemPromptId: null,
+    migratedLegacyPrompts: false,
+    enableDualGen: false,
+    enableMinimap: false,
+    enableBookmarks: false,
+    enableBookmarkSelectionPopup: false,
+    enableSnippets: false,
     themeId: 'default',
     chatMaxWidthPx: 1000,
     userFontSizePx: 14,
@@ -40,7 +48,7 @@
     hideThoughtsCtx: false,
     leftCollapsed: false,
     rightCollapsed: false,
-    runSettingsCollapsed: true,
+    runSettingsCollapsed: false,
     useGoogleSearch: false,
     useUrlContext: false,
     uploadMediaToDrive: false,
@@ -172,9 +180,192 @@
         if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv', { keyPath: 'key' });
         if (!db.objectStoreNames.contains('media')) db.createObjectStore('media', { keyPath: 'id' });
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try { db.close(); } catch (_) {}
+          if (store.db === db) store.db = null;
+          store.initPromise = null;
+          store.ready = false;
+        };
+        resolve(db);
+      };
       req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
     });
+  }
+
+  async function hasLegacyDatabase(dbName = LEGACY_IDB_NAME) {
+    if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+      return { available: false, exists: false };
+    }
+    try {
+      const list = await indexedDB.databases();
+      const exists = Array.isArray(list) && list.some(d => d && d.name === dbName);
+      return { available: true, exists };
+    } catch (_) {
+      return { available: false, exists: false };
+    }
+  }
+
+  function openLegacyDbReadOnly(dbName = LEGACY_IDB_NAME) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(dbName);
+      let abortedUpgrade = false;
+      req.onupgradeneeded = (ev) => {
+        abortedUpgrade = true;
+        try { ev.target?.transaction?.abort(); } catch (_) {}
+        try { req.result?.close?.(); } catch (_) {}
+      };
+      req.onsuccess = () => {
+        if (abortedUpgrade) {
+          try { req.result?.close?.(); } catch (_) {}
+          resolve(null);
+          return;
+        }
+        resolve(req.result);
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to open legacy IndexedDB'));
+    });
+  }
+
+  async function runLegacyPromptMigration(targetDb, { force = false } = {}) {
+    if (!force && store.prefs.migratedLegacyPrompts) {
+      return { ok: true, skipped: true, reason: 'already-migrated', importedPrompts: 0, importedFolders: 0 };
+    }
+    const probe = await hasLegacyDatabase(LEGACY_IDB_NAME);
+    if (!probe.available) {
+      if (!force) store.prefs.migratedLegacyPrompts = true;
+      return { ok: false, skipped: true, reason: 'databases-api-unavailable', importedPrompts: 0, importedFolders: 0 };
+    }
+    if (!probe.exists) {
+      if (!force) store.prefs.migratedLegacyPrompts = true;
+      return { ok: true, skipped: true, reason: 'no-legacy-db', importedPrompts: 0, importedFolders: 0 };
+    }
+
+    let legacyDb = null;
+    let rawPrompts = [];
+    let rawPromptFolders = [];
+    try {
+      legacyDb = await openLegacyDbReadOnly(LEGACY_IDB_NAME);
+      if (!legacyDb) {
+        if (!force) store.prefs.migratedLegacyPrompts = true;
+        return { ok: true, skipped: true, reason: 'no-legacy-db', importedPrompts: 0, importedFolders: 0 };
+      }
+      const roStores = [];
+      if (legacyDb.objectStoreNames.contains('prompts')) roStores.push('prompts');
+      if (legacyDb.objectStoreNames.contains('folders')) roStores.push('folders');
+      if (legacyDb.objectStoreNames.contains('kv')) roStores.push('kv');
+      if (roStores.length) {
+        const ltx = legacyDb.transaction(roStores, 'readonly');
+        const pProm = roStores.includes('prompts') ? idbReq(ltx.objectStore('prompts').getAll()) : Promise.resolve([]);
+        const fProm = roStores.includes('folders') ? idbReq(ltx.objectStore('folders').getAll()) : Promise.resolve([]);
+        const kvProm = roStores.includes('kv') ? idbReq(ltx.objectStore('kv').get(FOLDERS_KV_KEY)) : Promise.resolve(null);
+        const [pRes, fRes, kvFoldersRec] = await Promise.all([pProm, fProm, kvProm]);
+        await txDone(ltx);
+        if (Array.isArray(pRes)) rawPrompts = pRes;
+        const fromKv = Array.isArray(kvFoldersRec?.value?.prompt) ? kvFoldersRec.value.prompt : [];
+        const fromStore = Array.isArray(fRes) ? fRes.filter(f => f && f.kind === 'prompt') : [];
+        rawPromptFolders = [...fromKv, ...fromStore];
+      }
+    } catch (err) {
+      if (!force) store.prefs.migratedLegacyPrompts = true;
+      return { ok: false, skipped: true, reason: String(err?.message || err), importedPrompts: 0, importedFolders: 0 };
+    } finally {
+      if (legacyDb) {
+        try { legacyDb.close(); } catch (_) {}
+      }
+    }
+
+    if (!store.folders || typeof store.folders !== 'object') store.folders = { chat: [], prompt: [] };
+    if (!Array.isArray(store.folders.prompt)) store.folders.prompt = [];
+    const existingFolderIds = new Set(store.folders.prompt.map(f => f?.id).filter(Boolean));
+    const addedFolders = [];
+    for (const f of normalizeFolderList(rawPromptFolders)) {
+      if (!f?.id || existingFolderIds.has(f.id)) continue;
+      existingFolderIds.add(f.id);
+      const copy = { ...f };
+      store.folders.prompt.push(copy);
+      addedFolders.push(copy);
+    }
+    if (addedFolders.length) sortDescOrder(store.folders.prompt);
+
+    const existingPromptIds = new Set(store.prompts.map(p => p?.id).filter(Boolean));
+    const existingPromptTexts = new Set(
+      store.prompts.map(p => String(p?.text ?? '').trim()).filter(Boolean)
+    );
+    const now = Date.now();
+    const addedPrompts = [];
+    for (let i = 0; i < rawPrompts.length; i++) {
+      const p = rawPrompts[i];
+      if (!p || typeof p !== 'object') continue;
+      const pid = String(p.id || uid('pr'));
+      const pText = String(p.text ?? '');
+      const trimmed = pText.trim();
+      if (existingPromptIds.has(pid)) continue;
+      if (trimmed && existingPromptTexts.has(trimmed)) continue;
+      existingPromptIds.add(pid);
+      if (trimmed) existingPromptTexts.add(trimmed);
+      const rec = {
+        id: pid,
+        title: String(p.title || '').trim() || `Prompt ${store.prompts.length + addedPrompts.length + 1}`,
+        text: pText,
+        sortOrder: Number(p.sortOrder) || (now - i),
+        updatedAt: Number(p.updatedAt) || now,
+      };
+      if (p.starred) rec.starred = true;
+      if (p.folderId && existingFolderIds.has(String(p.folderId))) rec.folderId = String(p.folderId);
+      store.prompts.push(rec);
+      addedPrompts.push(rec);
+    }
+    if (addedPrompts.length) sortDescOrder(store.prompts);
+
+    store.prefs.migratedLegacyPrompts = true;
+    const db = targetDb || store.db;
+    if (db && (addedPrompts.length || addedFolders.length || force)) {
+      const storesToWrite = [];
+      if (addedPrompts.length) storesToWrite.push('prompts');
+      if (addedFolders.length || force) storesToWrite.push('kv');
+      if (storesToWrite.length) {
+        const wtx = db.transaction(storesToWrite, 'readwrite');
+        if (addedPrompts.length) {
+          const pSt = wtx.objectStore('prompts');
+          for (const rec of addedPrompts) pSt.put({ ...rec });
+        }
+        if (addedFolders.length) {
+          wtx.objectStore('kv').put({
+            key: FOLDERS_KV_KEY,
+            value: {
+              chat: normalizeFolderList(store.folders?.chat),
+              prompt: normalizeFolderList(store.folders?.prompt),
+            },
+          });
+        }
+        if (force) {
+          wtx.objectStore('kv').put({ key: 'prefs', value: { ...store.prefs } });
+        }
+        await txDone(wtx);
+      }
+    }
+    if (addedPrompts.length) {
+      notifySync('prompts', addedPrompts[0].id);
+      Z.emit('sync:prompts', addedPrompts[0].id);
+    }
+    if (addedFolders.length) {
+      notifySync('folders', '');
+      Z.emit('folders:changed', { kind: 'prompt' });
+    }
+    return {
+      ok: true,
+      skipped: false,
+      reason: 'migrated',
+      importedPrompts: addedPrompts.length,
+      importedFolders: addedFolders.length,
+    };
+  }
+
+  async function importLegacyPrompts(opts = {}) {
+    await initDb();
+    return runLegacyPromptMigration(store.db, { force: true, ...opts });
   }
 
   function sortDescOrder(arr) {
@@ -196,8 +387,9 @@
 
   // ---------- Межвкладочная синхронизация и блокировка одного чата в 2 вкладках ----------
   const TAB_ID = uid('tab');
-  const TAB_CHAT_SESSION_KEY = 'ais_zero_tab_chat';
-  const LOCK_PREFIX = 'ais_zero_chat_';
+  const TAB_CHAT_SESSION_KEY = 'ais_reremake_tab_chat';
+  const LOCK_PREFIX = 'ais_reremake_chat_';
+  const SYNC_CHANNEL_NAME = 'ais_reremake_sync';
   const remoteTabClaims = new Map(); // tabId -> chatId
   const liveLockChatIds = new Set(); // актуальные chatId из navigator.locks.query()
   let lockPollTimer = 0;
@@ -304,7 +496,7 @@
         return true;
       }
       return new Promise((resolve) => {
-        const reqP = navigator.locks.request(`ais_zero_chat_${chatId}`, { ifAvailable: true }, (lock) => {
+        const reqP = navigator.locks.request(`${LOCK_PREFIX}${chatId}`, { ifAvailable: true }, (lock) => {
           if (myLockSeq !== lockReqSeq) {
             if (pendingLockChatId === chatId) pendingLockChatId = null;
             resolve(true);
@@ -346,7 +538,7 @@
       return false;
     }
     try {
-      return await navigator.locks.request(`ais_zero_chat_${chatId}`, { ifAvailable: true }, (lock) => !lock);
+      return await navigator.locks.request(`${LOCK_PREFIX}${chatId}`, { ifAvailable: true }, (lock) => !lock);
     } catch (_) {
       return false;
     }
@@ -413,7 +605,7 @@
       store.db = db;
 
       try {
-        store.bc = new BroadcastChannel('ais_zero_sync');
+        store.bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
         store.bc.onmessage = (ev) => onRemoteSync(ev.data);
       } catch (_) {}
 
@@ -476,61 +668,57 @@
       }
 
       if (!chats.length && !prompts.length && !prefsRec) {
-        const legacyChats = loadLegacyJson(LEGACY_CHATS_KEY);
-        const legacyPrompts = loadLegacyJson(LEGACY_PROMPTS_KEY);
-        const legacyPrefs = loadLegacyJson(LEGACY_PREFS_KEY);
         const now = Date.now();
-        const bodiesToWrite = [];
+        const firstId = uid('chat');
+        chats = [{ id: firstId, title: 'New chat', sortOrder: now, updatedAt: now, messageCount: 0 }];
+        const bodiesToWrite = [{ id: firstId, messages: [] }];
+        store.prefs.activeChatId = firstId;
+        store.prompts = [];
 
-        if (legacyChats && Array.isArray(legacyChats.chats) && legacyChats.chats.length) {
-          chats = legacyChats.chats.map((c, idx) => {
-            const msgs = Array.isArray(c.messages) ? c.messages : [];
-            bodiesToWrite.push({ id: c.id, messages: msgs });
-            return { id: c.id, title: c.title || 'Untitled', sortOrder: now - idx, updatedAt: c.updatedAt || now, messageCount: msgs.length };
-          });
-          store.prefs.activeChatId = legacyChats.activeId || chats[0].id;
-        } else {
-          const firstId = uid('chat');
-          chats = [{ id: firstId, title: 'New chat', sortOrder: now, updatedAt: now, messageCount: 0 }];
-          bodiesToWrite.push({ id: firstId, messages: [] });
-          store.prefs.activeChatId = firstId;
-        }
+        await runLegacyPromptMigration(db, { force: false });
 
-        if (legacyPrompts && Array.isArray(legacyPrompts.prompts)) {
-          prompts = legacyPrompts.prompts.map((p, idx) => ({
-            id: p.id, title: p.title || '', text: p.text || '', sortOrder: now - idx, updatedAt: now,
-          }));
-          store.prefs.activeSystemId = legacyPrompts.activeSystemId ?? null;
-        } else {
+        let seededDefaults = false;
+        if (!store.prompts.length) {
+          seededDefaults = true;
           prompts = [
             { id: 'pr_short', title: 'Concise assistant', text: 'Answer concisely, directly, and in the user’s language.', sortOrder: now + 1, updatedAt: now },
             { id: 'pr_coder', title: 'Senior developer', text: 'Write clean, working code with clear examples and no fluff.', sortOrder: now, updatedAt: now },
           ];
+          store.prompts = [...prompts];
           store.prefs.activeSystemId = 'pr_short';
+        } else {
+          prompts = store.prompts;
+          store.prefs.activeSystemId = prompts[0]?.id ?? null;
         }
 
-        if (legacyPrefs) {
-          if (typeof legacyPrefs.modelId === 'string') store.prefs.modelId = legacyPrefs.modelId;
-          if (typeof legacyPrefs.useThinking === 'boolean') store.prefs.useThinking = legacyPrefs.useThinking;
-        }
-
-        const wtx = db.transaction(['chats', 'chat_bodies', 'prompts', 'kv'], 'readwrite');
+        const wtx = db.transaction(seededDefaults ? ['chats', 'chat_bodies', 'prompts', 'kv'] : ['chats', 'chat_bodies', 'kv'], 'readwrite');
         for (const c of chats) wtx.objectStore('chats').put(c);
         for (const b of bodiesToWrite) {
           store.bodies.set(b.id, b.messages);
           wtx.objectStore('chat_bodies').put(b);
         }
-        for (const p of prompts) wtx.objectStore('prompts').put(p);
+        if (seededDefaults) {
+          for (const p of prompts) wtx.objectStore('prompts').put(p);
+        }
         wtx.objectStore('kv').put({ key: 'prefs', value: { ...store.prefs } });
         await txDone(wtx);
-
-        try {
-          localStorage.removeItem(LEGACY_CHATS_KEY);
-          localStorage.removeItem(LEGACY_PROMPTS_KEY);
-          localStorage.removeItem(LEGACY_PREFS_KEY);
-        } catch (_) {}
       } else {
-        if (prefsRec && prefsRec.value) Object.assign(store.prefs, prefsRec.value);
+        if (prefsRec && prefsRec.value) {
+          const prevSafety = prefsRec.value.safetySettings;
+          Object.assign(store.prefs, prefsRec.value);
+          store.prefs.safetySettings = {
+            ...DEFAULT_PREFS.safetySettings,
+            ...(prevSafety && typeof prevSafety === 'object' ? prevSafety : {}),
+          };
+        }
+        store.prompts = sortDescOrder(prompts);
+        if (!store.prefs.migratedLegacyPrompts) {
+          await runLegacyPromptMigration(db, { force: false });
+          prompts = store.prompts;
+          const wtxP = db.transaction(['kv'], 'readwrite');
+          wtxP.objectStore('kv').put({ key: 'prefs', value: { ...store.prefs } });
+          await txDone(wtxP);
+        }
         if (!chats.length) {
           const now = Date.now();
           const firstId = uid('chat');
@@ -1277,10 +1465,19 @@
 
   async function deletePromptRecord(promptId) {
     store.dirtyPrompts.delete(promptId);
+    if (store.prefs.lastSystemPromptId === promptId) {
+      store.prefs.lastSystemPromptId = null;
+      store.dirtyPrefs = true;
+    }
+    if (store.prefs.activeSystemId === promptId) {
+      store.prefs.activeSystemId = null;
+      store.dirtyPrefs = true;
+    }
     if (!store.db) return;
     const tx = store.db.transaction(['prompts'], 'readwrite');
     tx.objectStore('prompts').delete(promptId);
     await txDone(tx);
+    if (store.dirtyPrefs) await flushPendingSaves();
     notifySync('prompts', promptId);
   }
 
@@ -1409,12 +1606,23 @@
       markChatDirty(target.id);
     }
     if (!target || target.id === store.prefs.activeChatId) {
-      if (store.prefs.activeSystemId !== nextId) {
-        store.prefs.activeSystemId = nextId;
-        markPrefsDirty(true);
-      }
+      const changedActive = store.prefs.activeSystemId !== nextId;
+      const changedLast = store.prefs.lastSystemPromptId !== nextId;
+      if (changedActive) store.prefs.activeSystemId = nextId;
+      if (changedLast) store.prefs.lastSystemPromptId = nextId;
+      if (changedActive || changedLast) markPrefsDirty(true);
     }
     return nextId;
+  }
+
+  function getInheritedSystemPromptId() {
+    if (store.prefs.persistLastSystemPrompt === false) return null;
+    const lastId = store.prefs.lastSystemPromptId || null;
+    if (!lastId) return null;
+    if (store.prompts.some(p => p && p.id === lastId)) return lastId;
+    store.prefs.lastSystemPromptId = null;
+    markPrefsDirty(true);
+    return null;
   }
 
   function getActiveSystemPrompt(chat = null) {
@@ -1916,9 +2124,12 @@
     };
   }
 
+  store.importLegacyPrompts = importLegacyPrompts;
+
   Z.db = {
     store,
     initDb,
+    importLegacyPrompts,
     loadChatBody,
     warmAllChatBodies,
     getChatFirstPreview,
@@ -1981,6 +2192,7 @@
     getChatSystemPromptId,
     syncActivePromptFromChat,
     setChatSystemPrompt,
+    getInheritedSystemPromptId,
     getActiveSystemPrompt,
   };
 

@@ -1792,14 +1792,21 @@
       onClick: () => requestRerunTurn(getIdx(), messages),
     }, makeSvg(ICONS.rerun, 16));
 
-    const abRerunBtn = h('button', {
+    const dualEnabled = typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled('enableDualGen')
+      : Boolean(Z.db?.store?.prefs?.enableDualGen);
+    const bookmarksEnabled = typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled('enableBookmarks')
+      : Boolean(Z.db?.store?.prefs?.enableBookmarks);
+
+    const abRerunBtn = dualEnabled ? h('button', {
       type: 'button',
       'data-act': 'rerunAb',
       className: 'zs-act-btn',
       title: 'Regenerate dual A|B split from here',
       disabled: isGenerating,
       onClick: () => requestRerunDualTurn(getIdx(), messages),
-    }, makeSvg(ICONS.split, 15));
+    }, makeSvg(ICONS.split, 15)) : null;
 
     const copyBtn = h('button', {
       type: 'button',
@@ -1815,14 +1822,14 @@
       onClick: () => branchChatFrom(getIdx()),
     }, makeSvg(ICONS.branch, 15));
 
-    const isBm = Boolean(chat?.id && Z.db?.isMsgBookmarked?.(chat.id, m.id));
-    const bookmarkBtn = h('button', {
+    const isBm = bookmarksEnabled && Boolean(chat?.id && Z.db?.isMsgBookmarked?.(chat.id, m.id));
+    const bookmarkBtn = bookmarksEnabled ? h('button', {
       type: 'button',
       'data-act': 'bookmark',
       className: 'zs-act-btn' + (isBm ? ' bm-active' : ''),
       title: isBm ? 'Bookmarked (click to toggle message bookmark)' : 'Bookmark this message',
       onClick: () => Z.ui?.toggleTurnBookmark?.(m, chat, getIdx()),
-    }, makeSvg(isBm ? ICONS.bookmark : ICONS.bookmarkOutline, 15));
+    }, makeSvg(isBm ? ICONS.bookmark : ICONS.bookmarkOutline, 15)) : null;
 
     const extraBtns = [];
     for (const provider of Z.getTurnActionProviders?.() || []) {
@@ -1885,7 +1892,7 @@
 
     card.appendChild(h('div', { className: 'zs-turn-actions-sticky' },
       h('div', { className: 'zs-turn-actions' },
-        shieldBtn, eyeBtn, eyeUpBtn, editBtn, rerunBtn, abRerunBtn, copyBtn, bookmarkBtn, branchBtn, ...extraBtns, delBtn
+        ...[shieldBtn, eyeBtn, eyeUpBtn, editBtn, rerunBtn, abRerunBtn, copyBtn, bookmarkBtn, branchBtn, ...extraBtns, delBtn].filter(Boolean)
       )
     ));
 

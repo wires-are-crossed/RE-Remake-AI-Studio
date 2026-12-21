@@ -1,0 +1,783 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+const SRC_00 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '00_core.js'), 'utf8');
+const SRC_01 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '01_css_themes.js'), 'utf8');
+const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_store.js'), 'utf8');
+const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
+const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
+const SRC_07 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07_workspace_ui.js'), 'utf8');
+
+function cloneIdbVal(v) {
+  if (v === null || v === undefined || typeof v !== 'object') return v;
+  return structuredClone(v);
+}
+
+function createMockIndexedDB({ initialDbs = {}, supportDatabasesApi = true } = {}) {
+  const dbDefs = new Map();
+  for (const [name, def] of Object.entries(initialDbs)) {
+    const stores = new Map();
+    for (const [sName, sDef] of Object.entries(def.stores || {})) {
+      const records = new Map();
+      for (const rec of sDef.records || []) {
+        const key = rec[sDef.keyPath || 'id'];
+        records.set(key, cloneIdbVal(rec));
+      }
+      stores.set(sName, { keyPath: sDef.keyPath || 'id', records });
+    }
+    dbDefs.set(name, { version: def.version || 2, stores });
+  }
+
+  const openLog = [];
+  const txLog = [];
+  const closeLog = [];
+  const liveHandles = [];
+
+  function makeReq(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+    queueMicrotask(() => executor(req));
+    return req;
+  }
+
+  function makeDbHandle(name, def) {
+    let closed = false;
+    const objectStoreNames = {
+      contains(sName) {
+        return def.stores.has(sName);
+      },
+    };
+    const db = {
+      name,
+      version: def.version,
+      objectStoreNames,
+      onversionchange: null,
+      createObjectStore(sName, opts = {}) {
+        const s = { keyPath: opts.keyPath || 'id', records: new Map() };
+        def.stores.set(sName, s);
+        return {
+          createIndex() {},
+        };
+      },
+      close() {
+        closed = true;
+        closeLog.push({ name });
+      },
+      isClosed() {
+        return closed;
+      },
+      transaction(storeNames, mode = 'readonly') {
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        txLog.push({ db: name, stores: [...names], mode });
+        const tx = {
+          mode,
+          oncomplete: null,
+          onerror: null,
+          onabort: null,
+          abort() {
+            tx.error = new Error('Transaction aborted');
+            if (typeof tx.onabort === 'function') tx.onabort({ target: tx });
+          },
+          objectStore(sName) {
+            const st = def.stores.get(sName);
+            if (!st) throw new Error(`Missing objectStore ${sName} in ${name}`);
+            return {
+              get(key) {
+                return makeReq((r) => {
+                  r.result = st.records.has(key) ? cloneIdbVal(st.records.get(key)) : undefined;
+                  r.onsuccess?.({ target: r });
+                });
+              },
+              getAll() {
+                return makeReq((r) => {
+                  r.result = Array.from(st.records.values()).map(cloneIdbVal);
+                  r.onsuccess?.({ target: r });
+                });
+              },
+              getAllKeys() {
+                return makeReq((r) => {
+                  r.result = Array.from(st.records.keys());
+                  r.onsuccess?.({ target: r });
+                });
+              },
+              put(val) {
+                if (mode === 'readonly') throw new Error(`Write attempted on readonly transaction in ${name}`);
+                const copy = cloneIdbVal(val);
+                const key = copy[st.keyPath];
+                st.records.set(key, copy);
+                return makeReq((r) => {
+                  r.result = key;
+                  r.onsuccess?.({ target: r });
+                });
+              },
+              delete(key) {
+                if (mode === 'readonly') throw new Error(`Delete attempted on readonly transaction in ${name}`);
+                st.records.delete(key);
+                return makeReq((r) => {
+                  r.result = undefined;
+                  r.onsuccess?.({ target: r });
+                });
+              },
+            };
+          },
+        };
+        setTimeout(() => {
+          tx.oncomplete?.({ target: tx });
+        }, 0);
+        return tx;
+      },
+    };
+    liveHandles.push(db);
+    return db;
+  }
+
+  const indexedDB = {
+    open(name, version) {
+      openLog.push({ name, version: version ?? null });
+      const req = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+      queueMicrotask(() => {
+        let def = dbDefs.get(name);
+        let upgraded = false;
+        if (!def) {
+          def = { version: version || 1, stores: new Map() };
+          dbDefs.set(name, def);
+          upgraded = true;
+        } else if (version && version > def.version) {
+          def.version = version;
+          upgraded = true;
+        }
+        const db = makeDbHandle(name, def);
+        req.result = db;
+        if (upgraded && typeof req.onupgradeneeded === 'function') {
+          let aborted = false;
+          const upgTx = {
+            abort() {
+              aborted = true;
+              dbDefs.delete(name);
+            },
+          };
+          req.onupgradeneeded({ target: { result: db, transaction: upgTx } });
+          if (aborted) {
+            req.onsuccess?.({ target: req });
+            return;
+          }
+        }
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+
+  if (supportDatabasesApi) {
+    indexedDB.databases = async () => {
+      return Array.from(dbDefs.entries()).map(([name, def]) => ({ name, version: def.version }));
+    };
+  }
+
+  return { indexedDB, dbDefs, openLog, txLog, closeLog, liveHandles };
+}
+
+class MockClassList {
+  constructor(el) {
+    this.el = el;
+    this.set = new Set();
+  }
+  _syncFromAttr(str) {
+    this.set = new Set(String(str || '').split(/\s+/).filter(Boolean));
+  }
+  add(...tokens) {
+    for (const t of tokens) if (t) this.set.add(t);
+    this.el._className = Array.from(this.set).join(' ');
+  }
+  remove(...tokens) {
+    for (const t of tokens) this.set.delete(t);
+    this.el._className = Array.from(this.set).join(' ');
+  }
+  toggle(t, force) {
+    if (force === undefined) {
+      if (this.set.has(t)) { this.set.delete(t); this.el._className = Array.from(this.set).join(' '); return false; }
+      this.set.add(t); this.el._className = Array.from(this.set).join(' '); return true;
+    }
+    if (force) this.set.add(t); else this.set.delete(t);
+    this.el._className = Array.from(this.set).join(' ');
+    return Boolean(force);
+  }
+  contains(t) {
+    return this.set.has(t);
+  }
+}
+
+class MockElement {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName || 'DIV').toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.style = {
+      display: '',
+      setProperty() {},
+      removeProperty() {},
+    };
+    this._className = '';
+    this.classList = new MockClassList(this);
+    this._textContent = '';
+    this.id = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.clientHeight = 100;
+    this.clientWidth = 200;
+    this.offsetTop = 0;
+    this.offsetHeight = 40;
+    this.offsetWidth = 200;
+  }
+  get className() {
+    return this._className;
+  }
+  set className(v) {
+    this._className = String(v || '');
+    this.classList._syncFromAttr(this._className);
+  }
+  get textContent() {
+    if (this._textContent) return this._textContent;
+    return this.children.map(c => c.textContent || '').join('');
+  }
+  set textContent(v) {
+    this._textContent = String(v ?? '');
+    this.children = [];
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (cur._isDocRoot) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  appendChild(child) {
+    if (!child) return child;
+    if (child.parentNode && child.parentNode !== this) {
+      child.remove();
+    }
+    if (!this.children.includes(child)) this.children.push(child);
+    child.parentNode = this;
+    return child;
+  }
+  insertBefore(newNode, refNode) {
+    if (!refNode) return this.appendChild(newNode);
+    const idx = this.children.indexOf(refNode);
+    if (idx < 0) throw new Error('NotFoundError: refNode is not a child of this node');
+    if (newNode.parentNode) newNode.remove();
+    this.children.splice(idx, 0, newNode);
+    newNode.parentNode = this;
+    return newNode;
+  }
+  after(newNode) {
+    if (!this.parentNode) return;
+    if (newNode.parentNode) newNode.remove();
+    const idx = this.parentNode.children.indexOf(this);
+    this.parentNode.children.splice(idx + 1, 0, newNode);
+    newNode.parentNode = this.parentNode;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  replaceChildren(...nodes) {
+    for (const c of [...this.children]) c.parentNode = null;
+    this.children = [];
+    this._textContent = '';
+    for (const n of nodes) {
+      if (n && typeof n === 'object') this.appendChild(n);
+    }
+  }
+  replaceWith(node) {
+    if (!this.parentNode) return;
+    const p = this.parentNode;
+    const idx = p.children.indexOf(this);
+    this.parentNode = null;
+    if (node) {
+      if (node.parentNode) node.remove();
+      p.children.splice(idx, 1, node);
+      node.parentNode = p;
+    } else {
+      p.children.splice(idx, 1);
+    }
+  }
+  setAttribute(k, v) {
+    this.attributes.set(k, String(v));
+    if (k === 'id') this.id = String(v);
+    if (k.startsWith('data-')) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[camel] = String(v);
+    }
+  }
+  getAttribute(k) {
+    if (k === 'id') return this.id;
+    return this.attributes.get(k) ?? null;
+  }
+  addEventListener(type, fn, opts) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+    if (opts && typeof opts === 'object' && opts.signal) {
+      opts.signal.addEventListener('abort', () => this.listeners.get(type)?.delete(fn), { once: true });
+    }
+  }
+  removeEventListener(type, fn) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  getBoundingClientRect() {
+    return { top: 0, left: 0, right: 100, bottom: 40, width: 100, height: 40 };
+  }
+  contains(other) {
+    if (other === this) return true;
+    for (const c of this.children) if (c.contains?.(other)) return true;
+    return false;
+  }
+  closest(selector) {
+    const parts = String(selector || '').split(',').map(s => s.trim()).filter(Boolean);
+    let cur = this;
+    while (cur) {
+      for (const sel of parts) {
+        if (matchesSimpleSelector(cur, sel)) return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const parts = String(selector || '').split(',').map(s => s.trim()).filter(Boolean);
+    const walk = (node) => {
+      for (const c of node.children || []) {
+        for (const sel of parts) {
+          if (matchesSimpleSelector(c, sel)) { out.push(c); break; }
+        }
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  click() {
+    for (const fn of this.listeners.get('click') || []) fn({ target: this, stopPropagation() {}, preventDefault() {} });
+  }
+  focus() {}
+}
+
+function matchesSimpleSelector(el, sel) {
+  if (!el || el.nodeType !== 1) return false;
+  if (sel.startsWith('#')) return el.id === sel.slice(1);
+  let rest = sel;
+  const attrMatches = [];
+  rest = rest.replace(/\[([^\]]+)\]/g, (_, inner) => {
+    const [k, rawV] = inner.split('=');
+    attrMatches.push([k.trim(), rawV !== undefined ? rawV.trim().replace(/^["']|["']$/g, '') : null]);
+    return '';
+  });
+  const classMatches = [];
+  rest = rest.replace(/\.([A-Za-z0-9_-]+)/g, (_, cls) => {
+    classMatches.push(cls);
+    return '';
+  });
+  const tag = rest.trim().toUpperCase();
+  if (tag && el.tagName !== tag) return false;
+  for (const cls of classMatches) if (!el.classList.contains(cls)) return false;
+  for (const [k, v] of attrMatches) {
+    const actual = el.getAttribute(k);
+    if (actual === null) return false;
+    if (v !== null && actual !== v) return false;
+  }
+  return true;
+}
+
+function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false } = {}) {
+  const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
+  const localMap = new Map();
+  const docListeners = new Map();
+  const body = new MockElement('body');
+  const head = new MockElement('head');
+  const documentElement = new MockElement('html');
+  documentElement._isDocRoot = true;
+  documentElement.appendChild(head);
+  documentElement.appendChild(body);
+
+  const mockDocument = {
+    body,
+    head,
+    documentElement,
+    visibilityState: 'visible',
+    createElement(tag) { return new MockElement(tag); },
+    createElementNS(_ns, tag) { return new MockElement(tag); },
+    createTextNode(txt) { return { nodeType: 3, textContent: String(txt || ''), parentNode: null, remove() {} }; },
+    getElementById(id) { return documentElement.querySelector(`#${id}`); },
+    querySelector(sel) { return documentElement.querySelector(sel); },
+    querySelectorAll(sel) { return documentElement.querySelectorAll(sel); },
+    addEventListener(type, fn, opts) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+      if (opts && typeof opts === 'object' && opts.signal) {
+        opts.signal.addEventListener('abort', () => docListeners.get(type)?.delete(fn), { once: true });
+      }
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Set,
+    Map,
+    WeakSet,
+    RegExp,
+    Error,
+    Promise,
+    TextEncoder,
+    TextDecoder,
+    AbortController,
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    indexedDB: mockIdb.indexedDB,
+    localStorage: {
+      getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+      setItem: (k, v) => { localMap.set(k, String(v)); },
+      removeItem: (k) => { localMap.delete(k); },
+    },
+    sessionStorage: {
+      getItem: () => null,
+      setItem() {},
+      removeItem() {},
+    },
+    navigator: {},
+    document: mockDocument,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    getComputedStyle: () => ({ lineHeight: '20px', fontSize: '14px', boxSizing: 'border-box', borderTopWidth: '0', borderBottomWidth: '0', paddingTop: '0', paddingBottom: '0' }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.removeEventListener = () => {};
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(SRC_00, ctx, { filename: '00_core.js' });
+  if (withUi) vm.runInContext(SRC_01, ctx, { filename: '01_css_themes.js' });
+  vm.runInContext(SRC_02, ctx, { filename: '02_idb_store.js' });
+  if (withUi) {
+    vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
+    vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
+    vm.runInContext(SRC_07, ctx, { filename: '07_workspace_ui.js' });
+  }
+
+  return {
+    ctx,
+    Z: ctx.window.__aisZero,
+    mockIdb,
+    localMap,
+    docListeners,
+    body,
+    documentElement,
+  };
+}
+
+test('Empty-browser guard: never calls indexedDB.open("ais_zero_db_v1") when absent or databases() unavailable', async () => {
+  // Case A: indexedDB.databases() returns []
+  const h1 = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true });
+  await h1.Z.db.initDb();
+  assert.equal(h1.mockIdb.openLog.some(x => x.name === 'ais_zero_db_v1'), false);
+  assert.equal(h1.mockIdb.openLog.some(x => x.name === 'ais_reremake_db_v1'), true);
+  assert.equal(h1.Z.db.store.prefs.migratedLegacyPrompts, true);
+  assert.ok(h1.Z.db.store.prompts.length >= 2);
+  h1.Z.setEnabled('02_idb_store', false);
+  assert.ok(h1.localMap.has('ais_reremake_v1_toggles'));
+  assert.equal(h1.localMap.has('ais_zero_v1_toggles'), false);
+
+  // Case B: indexedDB.databases is unavailable
+  const h2 = createIdbHarness({ initialDbs: {}, supportDatabasesApi: false });
+  await h2.Z.db.initDb();
+  assert.equal(h2.mockIdb.openLog.some(x => x.name === 'ais_zero_db_v1'), false);
+  assert.equal(h2.Z.db.store.prefs.migratedLegacyPrompts, true);
+});
+
+test('1-time read-only legacy prompt migration copies only prompts + prompt folders and closes legacy handle', async () => {
+  const initialDbs = {
+    ais_zero_db_v1: {
+      version: 2,
+      stores: {
+        chats: {
+          keyPath: 'id',
+          records: [{ id: 'legacy_chat_1', title: 'Old Session', sortOrder: 10, messageCount: 1 }],
+        },
+        chat_bodies: {
+          keyPath: 'id',
+          records: [{ id: 'legacy_chat_1', messages: [{ id: 'm1', role: 'user', text: 'do not copy' }] }],
+        },
+        prompts: {
+          keyPath: 'id',
+          records: [
+            { id: 'pr_leg_1', title: 'Legacy Architect', text: 'Design clean systems.', sortOrder: 20, updatedAt: 20 },
+            { id: 'pr_leg_2', title: 'Legacy Reviewer', text: 'Find bugs fast.', folderId: 'pf_leg_1', sortOrder: 10, updatedAt: 10 },
+          ],
+        },
+        kv: {
+          keyPath: 'key',
+          records: [
+            {
+              key: 'folders_v1',
+              value: {
+                chat: [{ id: 'cf_leg_1', title: 'Legacy Chat Folder', sortOrder: 5 }],
+                prompt: [{ id: 'pf_leg_1', title: 'Legacy Prompt Folder', sortOrder: 5 }],
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const h1 = createIdbHarness({ initialDbs, supportDatabasesApi: true });
+  await h1.Z.db.initDb();
+
+  // Verified read-only access on legacy DB and zero reads on chats/chat_bodies
+  const legacyOpens = h1.mockIdb.openLog.filter(x => x.name === 'ais_zero_db_v1');
+  assert.equal(legacyOpens.length, 1);
+  const legacyTxs = h1.mockIdb.txLog.filter(x => x.db === 'ais_zero_db_v1');
+  assert.ok(legacyTxs.length >= 1);
+  for (const tx of legacyTxs) {
+    assert.equal(tx.mode, 'readonly');
+    assert.equal(tx.stores.includes('chats'), false);
+    assert.equal(tx.stores.includes('chat_bodies'), false);
+  }
+  assert.ok(h1.mockIdb.closeLog.some(x => x.name === 'ais_zero_db_v1'));
+
+  // Prompts + prompt folder copied; chats/chat_bodies/chat folders ignored
+  assert.deepEqual(Array.from(h1.Z.db.store.prompts.map(p => p.id)), ['pr_leg_1', 'pr_leg_2']);
+  assert.deepEqual(Array.from(h1.Z.db.store.folders.prompt.map(f => f.id)), ['pf_leg_1']);
+  assert.equal(h1.Z.db.store.folders.chat.length, 0);
+  assert.equal(h1.Z.db.store.chats.some(c => c.id === 'legacy_chat_1'), false);
+  assert.equal(h1.Z.db.store.prefs.migratedLegacyPrompts, true);
+
+  // Second boot with persisted DB does not probe ais_zero_db_v1 again
+  const exportedStores = {};
+  for (const [sName, sDef] of h1.mockIdb.dbDefs.get('ais_reremake_db_v1').stores.entries()) {
+    exportedStores[sName] = { keyPath: sDef.keyPath, records: Array.from(sDef.records.values()) };
+  }
+  const h2 = createIdbHarness({
+    initialDbs: {
+      ais_zero_db_v1: initialDbs.ais_zero_db_v1,
+      ais_reremake_db_v1: { version: 2, stores: exportedStores },
+    },
+    supportDatabasesApi: true,
+  });
+  await h2.Z.db.initDb();
+  assert.equal(h2.mockIdb.openLog.some(x => x.name === 'ais_zero_db_v1'), false);
+});
+
+test('Manual importLegacyPrompts({ force: true }) re-imports new legacy prompts and guards missing legacy DB', async () => {
+  const initialDbs = {
+    ais_zero_db_v1: {
+      version: 2,
+      stores: {
+        prompts: {
+          keyPath: 'id',
+          records: [{ id: 'pr_a', title: 'Prompt A', text: 'Alpha prompt', sortOrder: 10, updatedAt: 10 }],
+        },
+        kv: { keyPath: 'key', records: [] },
+      },
+    },
+  };
+  const h = createIdbHarness({ initialDbs, supportDatabasesApi: true });
+  await h.Z.db.initDb();
+  assert.equal(h.Z.db.store.prompts.length, 1);
+
+  // Add a second prompt in legacy DB after initial migration and force re-import
+  h.mockIdb.dbDefs.get('ais_zero_db_v1').stores.get('prompts').records.set('pr_b', {
+    id: 'pr_b', title: 'Prompt B', text: 'Beta prompt', sortOrder: 20, updatedAt: 20,
+  });
+  const res1 = await h.Z.db.store.importLegacyPrompts({ force: true });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.importedPrompts, 1);
+  assert.equal(h.Z.db.store.prompts.length, 2);
+
+  // Missing legacy DB guard on manual force re-import
+  h.mockIdb.dbDefs.delete('ais_zero_db_v1');
+  const opensBefore = h.mockIdb.openLog.filter(x => x.name === 'ais_zero_db_v1').length;
+  const res2 = await h.Z.db.importLegacyPrompts({ force: true });
+  const opensAfter = h.mockIdb.openLog.filter(x => x.name === 'ais_zero_db_v1').length;
+  assert.equal(res2.ok, true);
+  assert.equal(res2.skipped, true);
+  assert.equal(res2.reason, 'no-legacy-db');
+  assert.equal(opensAfter, opensBefore);
+});
+
+test('db.onversionchange closes DB handle and clears cached store handles', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true });
+  await h.Z.db.initDb();
+  const dbHandle = h.Z.db.store.db;
+  assert.ok(dbHandle);
+  assert.equal(h.Z.db.store.ready, true);
+
+  dbHandle.onversionchange();
+  assert.equal(dbHandle.isClosed(), true);
+  assert.equal(h.Z.db.store.db, null);
+  assert.equal(h.Z.db.store.initPromise, null);
+  assert.equal(h.Z.db.store.ready, false);
+});
+
+test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF feature toggles', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
+  await h.Z.db.initDb();
+  // Let microtask/db:ready handlers run
+  await new Promise(r => setTimeout(r, 10));
+
+  const prefs = h.Z.db.store.prefs;
+  assert.equal(prefs.persistLastSystemPrompt, true);
+  assert.equal(prefs.lastSystemPromptId, null);
+  assert.equal(prefs.enableDualGen, false);
+  assert.equal(prefs.enableMinimap, false);
+  assert.equal(prefs.enableBookmarks, false);
+  assert.equal(prefs.enableBookmarkSelectionPopup, false);
+  assert.equal(prefs.enableSnippets, false);
+  assert.equal(prefs.runSettingsCollapsed, false);
+  assert.equal(prefs.temperature, null);
+  assert.equal(prefs.topP, null);
+  assert.equal(prefs.maxOutputTokens, null);
+  assert.equal(prefs.mediaResolution, 0);
+  assert.deepEqual({ ...prefs.safetySettings }, { 7: 5, 8: 5, 9: 5, 10: 5 });
+
+  // Prompt persistence in createNewChatHelper
+  h.Z.db.setChatSystemPrompt('pr_coder');
+  assert.equal(prefs.lastSystemPromptId, 'pr_coder');
+  const chat1Id = await h.Z.ui.createNewChatHelper();
+  const chat1 = h.Z.db.store.chats.find(c => c.id === chat1Id);
+  assert.equal(chat1.systemPromptId, 'pr_coder');
+
+  // Clearing prompt persists null
+  h.Z.db.setChatSystemPrompt(null);
+  assert.equal(prefs.lastSystemPromptId, null);
+  const chat2Id = await h.Z.ui.createNewChatHelper();
+  const chat2 = h.Z.db.store.chats.find(c => c.id === chat2Id);
+  assert.equal(chat2.systemPromptId, null);
+
+  // persistLastSystemPrompt: false resets new chat prompt to null
+  h.Z.db.setChatSystemPrompt('pr_short');
+  prefs.persistLastSystemPrompt = false;
+  const chat3Id = await h.Z.ui.createNewChatHelper();
+  const chat3 = h.Z.db.store.chats.find(c => c.id === chat3Id);
+  assert.equal(chat3.systemPromptId, null);
+
+  // Deleted prompt falls back to null safely
+  prefs.persistLastSystemPrompt = true;
+  h.Z.db.setChatSystemPrompt('pr_short');
+  h.Z.db.store.prompts = h.Z.db.store.prompts.filter(p => p.id !== 'pr_short');
+  await h.Z.db.deletePromptRecord('pr_short');
+  const chat4Id = await h.Z.ui.createNewChatHelper();
+  const chat4 = h.Z.db.store.chats.find(c => c.id === chat4Id);
+  assert.equal(chat4.systemPromptId, null);
+
+  // Feature toggles default OFF state: zero controls/listeners mounted
+  const uiRefs = h.Z.uiRefs;
+  assert.equal(uiRefs.dualSendBtn.isConnected, false);
+  assert.equal(uiRefs.bookmarksBtn.isConnected, false);
+  assert.equal(uiRefs.bookmarksPop.isConnected, false);
+  assert.equal(uiRefs.snippetsBtn.isConnected, false);
+  assert.equal(uiRefs.snippetsPop.isConnected, false);
+  assert.equal(h.Z.minimap.state.root.isConnected, false);
+  assert.equal(h.Z.minimap.state.tip.isConnected, false);
+  assert.equal(h.Z.minimap.state.eventsBound, false);
+  assert.equal(h.Z.isEnabled('05_minimap'), false);
+
+  const sampleTurn = h.Z.turns.buildTurnCard(
+    { id: 'm_test', role: 'model', text: 'hello' },
+    0,
+    chat4,
+    [{ id: 'm_test', role: 'model', text: 'hello' }]
+  );
+  assert.equal(sampleTurn.querySelector('[data-act="rerunAb"]'), null);
+  assert.equal(sampleTurn.querySelector('[data-act="bookmark"]'), null);
+
+  // Selection popup stays inactive if enableBookmarkSelectionPopup=true while enableBookmarks=false
+  h.Z.setFeatureEnabled('enableBookmarkSelectionPopup', true);
+  assert.equal(h.Z.isFeatureEnabled('enableBookmarkSelectionPopup'), false);
+  assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
+  const selOutOff = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
+  assert.equal(selOutOff, null);
+
+  // Toggle all 4 ON
+  h.Z.setFeatureEnabled('enableDualGen', true);
+  h.Z.setFeatureEnabled('enableMinimap', true);
+  h.Z.setFeatureEnabled('enableBookmarks', true);
+  h.Z.setFeatureEnabled('enableSnippets', true);
+
+  assert.equal(uiRefs.dualSendBtn.isConnected, true);
+  assert.equal(uiRefs.bookmarksBtn.isConnected, true);
+  assert.equal(uiRefs.bookmarksPop.isConnected, true);
+  assert.equal(uiRefs.snippetsBtn.isConnected, true);
+  assert.equal(uiRefs.snippetsPop.isConnected, true);
+  assert.equal(h.Z.minimap.state.root.isConnected, true);
+  assert.equal(h.Z.minimap.state.tip.isConnected, true);
+  assert.equal(h.Z.minimap.state.eventsBound, true);
+  assert.equal(h.Z.isEnabled('05_minimap'), true);
+  assert.equal(h.Z.isFeatureEnabled('enableBookmarkSelectionPopup'), true);
+  assert.equal((h.docListeners.get('mouseup')?.size || 0), 1);
+
+  const sampleTurnOn = h.Z.turns.buildTurnCard(
+    { id: 'm_test', role: 'model', text: 'hello' },
+    0,
+    chat4,
+    [{ id: 'm_test', role: 'model', text: 'hello' }]
+  );
+  assert.ok(sampleTurnOn.querySelector('[data-act="rerunAb"]'));
+  assert.ok(sampleTurnOn.querySelector('[data-act="bookmark"]'));
+  const selOutOn = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
+  assert.ok(selOutOn);
+
+  // Toggle all back OFF cleanly removes DOM nodes & listeners
+  h.Z.setFeatureEnabled('enableDualGen', false);
+  h.Z.setFeatureEnabled('enableMinimap', false);
+  h.Z.setFeatureEnabled('enableBookmarks', false);
+  h.Z.setFeatureEnabled('enableSnippets', false);
+
+  assert.equal(uiRefs.dualSendBtn.isConnected, false);
+  assert.equal(uiRefs.bookmarksBtn.isConnected, false);
+  assert.equal(uiRefs.bookmarksPop.isConnected, false);
+  assert.equal(uiRefs.snippetsBtn.isConnected, false);
+  assert.equal(uiRefs.snippetsPop.isConnected, false);
+  assert.equal(h.Z.minimap.state.root.isConnected, false);
+  assert.equal(h.Z.minimap.state.tip.isConnected, false);
+  assert.equal(h.Z.minimap.state.eventsBound, false);
+  assert.equal(h.Z.isEnabled('05_minimap'), false);
+  assert.equal(h.Z.isFeatureEnabled('enableBookmarkSelectionPopup'), false);
+  assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
+});

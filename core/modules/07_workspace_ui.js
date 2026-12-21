@@ -726,8 +726,11 @@
     uiRefs.sendBtn.title = lockedAb
       ? 'Choose variant A or B first (click to scroll to undecided pair)'
       : 'Run single response (Enter)';
+    const dualEnabled = typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled('enableDualGen')
+      : Boolean(Z.db?.store?.prefs?.enableDualGen);
     if (uiRefs.dualSendBtn) {
-      uiRefs.dualSendBtn.style.display = gen ? 'none' : '';
+      uiRefs.dualSendBtn.style.display = (!dualEnabled || gen) ? 'none' : '';
       uiRefs.dualSendBtn.classList.toggle('is-ab-locked', lockedAb);
       uiRefs.dualSendBtn.dataset.abLocked = lockedAb ? '1' : '0';
       uiRefs.dualSendBtn.setAttribute('aria-disabled', lockedAb ? 'true' : 'false');
@@ -968,6 +971,11 @@
     const store = Z.db.store;
     const now = Date.now();
     const newId = uid('chat');
+    const inheritedPromptId = typeof Z.db.getInheritedSystemPromptId === 'function'
+      ? Z.db.getInheritedSystemPromptId()
+      : ((store.prefs.persistLastSystemPrompt !== false && store.prefs.lastSystemPromptId && store.prompts.some(p => p && p.id === store.prefs.lastSystemPromptId))
+        ? store.prefs.lastSystemPromptId
+        : null);
     const chatObj = {
       id: newId,
       title: `Chat ${store.chats.length + 1}`,
@@ -976,7 +984,7 @@
       messageCount: 0,
       previewText: '',
       previewRole: '',
-      systemPromptId: null,
+      systemPromptId: inheritedPromptId,
       folderId: folderId || null,
     };
     store.chats.unshift(chatObj);
@@ -2034,8 +2042,9 @@
             Z.db.markChatDirty(ch.id);
           }
         }
-        if (store.prefs.activeSystemId === draftItem.id) {
-          store.prefs.activeSystemId = null;
+        if (store.prefs.activeSystemId === draftItem.id || store.prefs.lastSystemPromptId === draftItem.id) {
+          if (store.prefs.activeSystemId === draftItem.id) store.prefs.activeSystemId = null;
+          if (store.prefs.lastSystemPromptId === draftItem.id) store.prefs.lastSystemPromptId = null;
           Z.db.markPrefsDirty(true);
         }
         closeModal();
@@ -2192,8 +2201,9 @@
         Z.db.markChatDirty(ch.id);
       }
     }
-    if (store.prefs.activeSystemId === p.id) {
-      store.prefs.activeSystemId = null;
+    if (store.prefs.activeSystemId === p.id || store.prefs.lastSystemPromptId === p.id) {
+      if (store.prefs.activeSystemId === p.id) store.prefs.activeSystemId = null;
+      if (store.prefs.lastSystemPromptId === p.id) store.prefs.lastSystemPromptId = null;
       Z.db.markPrefsDirty(true);
     }
     renderPromptsList();
@@ -5803,6 +5813,48 @@
     });
     uiRefs.studioWrapCb = wrapCb;
 
+    const persistPromptCb = h('input', {
+      type: 'checkbox',
+      checked: p.persistLastSystemPrompt !== false,
+      style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
+      onClick: (e) => e.stopPropagation(),
+      onChange: (e) => {
+        p.persistLastSystemPrompt = e.target.checked;
+        Z.db.markPrefsDirty(true);
+      },
+    });
+
+    const isFeatOn = (key) => (typeof Z.isFeatureEnabled === 'function' ? Z.isFeatureEnabled(key) : Boolean(p[key]));
+    const setFeatOn = (key, val) => {
+      if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
+      else {
+        p[key] = Boolean(val);
+        Z.db.markPrefsDirty(true);
+        Z.emit('features:changed', { key, enabled: isFeatOn(key) });
+      }
+    };
+    const makeFeatRow = (label, key, opts = {}) => {
+      const disabled = Boolean(opts.disabled);
+      const checked = disabled ? false : isFeatOn(key);
+      const cb = h('input', {
+        type: 'checkbox',
+        checked,
+        disabled,
+        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';',
+        onClick: (e) => e.stopPropagation(),
+        onChange: (e) => {
+          setFeatOn(key, e.target.checked);
+          if (opts.reRenderPopover) renderStudioPopover();
+        },
+      });
+      return h('label', {
+        style: `display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:${disabled ? 'not-allowed' : 'pointer'}; user-select:none; opacity:${disabled ? '0.5' : '1'};${opts.indent ? ' padding-left:14px;' : ''}`,
+      },
+        h('span', { textContent: label }),
+        cb
+      );
+    };
+
     uiRefs.studioPop.replaceChildren(
       studioHead,
       h('div', { className: 'zs-studio-body' }, ...[
@@ -5851,7 +5903,21 @@
         },
           h('span', { textContent: 'Wrap code lines' }),
           wrapCb
-        )
+        ),
+        h('label', {
+          style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;',
+        },
+          h('span', { textContent: 'Remember last system prompt' }),
+          persistPromptCb
+        ),
+        h('div', { className: 'zs-sec-head', style: 'border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
+          h('span', { textContent: 'Features (optional)' })
+        ),
+        makeFeatRow('A|B Dual generation', 'enableDualGen'),
+        makeFeatRow('Canvas Minimap', 'enableMinimap'),
+        makeFeatRow('Bookmarks', 'enableBookmarks', { reRenderPopover: true }),
+        makeFeatRow('Bookmark selection popup', 'enableBookmarkSelectionPopup', { indent: true, disabled: !isFeatOn('enableBookmarks') }),
+        makeFeatRow('Quick Snippets', 'enableSnippets')
       ].filter(Boolean))
     );
   }
@@ -6612,27 +6678,16 @@
     const mmRoot = h('div', { className: 'zs-minimap' }, mmCanvas, mmVisor);
     const mmTip = h('div', { className: 'zs-mm-tip' });
 
-    if (Z.minimap?.initEvents) {
-      Z.minimap.initEvents(mmRoot, mmCanvas, mmVisor, mmTip);
-      scroller.addEventListener('scroll', () => {
-        Z.minimap.updateLayout(false);
+    scroller.addEventListener('scroll', () => {
+      Z.turns?.schedulePinnedSubheads?.();
+      syncJumpBottomBtn();
+    }, { passive: true });
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => {
         Z.turns?.schedulePinnedSubheads?.();
         syncJumpBottomBtn();
-      }, { passive: true });
-      if (typeof ResizeObserver === 'function') {
-        new ResizeObserver(() => {
-          Z.minimap.scheduleUpdate();
-          Z.turns?.schedulePinnedSubheads?.();
-          syncJumpBottomBtn();
-          Z.dom?.refitAllMediaFootnames?.();
-        }).observe(scroller);
-      }
-    } else {
-      mmRoot.style.display = 'none';
-      scroller.addEventListener('scroll', () => {
-        Z.turns?.schedulePinnedSubheads?.();
-        syncJumpBottomBtn();
-      }, { passive: true });
+        Z.dom?.refitAllMediaFootnames?.();
+      }).observe(scroller);
     }
     scroller.addEventListener('wheel', stopJumpBottomAnim, { passive: true });
     scroller.addEventListener('touchstart', stopJumpBottomAnim, { passive: true });
@@ -7124,8 +7179,6 @@
       hideThoughtsBtn,
       largePasteBtn,
       attachBtn,
-      snippetsBtn,
-      dualSendBtn,
       sendBtn,
       stopBtn
     );
@@ -7246,8 +7299,9 @@
     );
 
     const composerWrap = h('div', { className: 'zs-composer-wrap' }, composerBox);
+    const centerStage = h('div', { className: 'zs-chat-stage' }, scroller, findBarEl, jumpBottomBtn);
     const centerMain = h('main', { className: 'zs-main' },
-      h('div', { className: 'zs-chat-stage' }, scroller, mmRoot, findBarEl, jumpBottomBtn),
+      centerStage,
       composerWrap
     );
     let lastComposerH = 0;
@@ -7478,11 +7532,14 @@
       }
     };
     let bmSelTimer = 0;
-    document.addEventListener('mouseup', (e) => {
+    let bmSelAbortCtrl = null;
+    const onBookmarkSelectionMouseUp = (e) => {
+      if (!isFeatEnabled('enableBookmarkSelectionPopup')) return;
       if (e.target?.closest?.('.zs-bm-sel-pop, .zs-bm-pop')) return;
       closeBmSelPop();
       clearTimeout(bmSelTimer);
       bmSelTimer = setTimeout(() => {
+        if (!isFeatEnabled('enableBookmarkSelectionPopup')) return;
         if (!uiRefs?.chatCol?.isConnected) return;
         const meta = captureSelectionBookmarkMeta();
         if (!meta || !meta.quote || meta.quote.length < 2) return;
@@ -7510,7 +7567,12 @@
         (document.getElementById('__zero_root') || document.body).appendChild(btn);
         bmSelPopEl = btn;
       }, 95);
-    }, { passive: true });
+    };
+    const isFeatEnabled = (key) => (typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled(key)
+      : (key === 'enableBookmarkSelectionPopup'
+        ? Boolean(store.prefs?.enableBookmarks && store.prefs?.enableBookmarkSelectionPopup)
+        : Boolean(store.prefs?.[key])));
 
     document.addEventListener('click', (e) => {
       if (e.target?.nodeType === 1 && !document.contains(e.target)) return;
@@ -7564,7 +7626,6 @@
       titleWrap,
       hdrTokBtn,
       h('span', { className: 'zs-grow' }),
-      bookmarksBtn,
       studioBtn,
       rightToggleBtn
     );
@@ -7576,7 +7637,8 @@
       try {
         const res = provider();
         const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
-        for (const n of nodes) topbarEl.insertBefore(n, bookmarksBtn);
+        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : studioBtn;
+        for (const n of nodes) topbarEl.insertBefore(n, anchor);
       } catch (err) {
         console.error('[AISZero:topbarAction]', err);
       }
@@ -7588,14 +7650,70 @@
       topbarEl,
       h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide),
       acctPop,
-      bookmarksPop,
-      snippetsPop,
       studioPop,
-      sidePreview,
-      mmTip
+      sidePreview
     );
 
     document.body.appendChild(root);
+
+    const syncFeatureVisibility = () => {
+      const dualOn = isFeatEnabled('enableDualGen');
+      if (dualOn) {
+        if (!dualSendBtn.isConnected) composerBarEl.insertBefore(dualSendBtn, sendBtn);
+      } else if (dualSendBtn.isConnected) {
+        dualSendBtn.remove();
+      }
+      updateComposerButtons();
+
+      const snOn = isFeatEnabled('enableSnippets');
+      if (snOn) {
+        if (!snippetsBtn.isConnected) {
+          composerBarEl.insertBefore(snippetsBtn, dualSendBtn.isConnected ? dualSendBtn : sendBtn);
+        }
+        if (!snippetsPop.isConnected) root.appendChild(snippetsPop);
+        syncSnippetsBadgeUi();
+      } else {
+        closeSnippetsPop(false);
+        if (snippetsBtn.isConnected) snippetsBtn.remove();
+        if (snippetsPop.isConnected) snippetsPop.remove();
+      }
+
+      const bmOn = isFeatEnabled('enableBookmarks');
+      if (bmOn) {
+        if (!bookmarksBtn.isConnected) topbarEl.insertBefore(bookmarksBtn, studioBtn);
+        if (!bookmarksPop.isConnected) root.appendChild(bookmarksPop);
+        syncBookmarkBadgeUi();
+      } else {
+        closeBookmarksPop();
+        if (bookmarksBtn.isConnected) bookmarksBtn.remove();
+        if (bookmarksPop.isConnected) bookmarksPop.remove();
+      }
+
+      const bmSelOn = isFeatEnabled('enableBookmarkSelectionPopup');
+      if (bmSelOn) {
+        if (!bmSelAbortCtrl) {
+          bmSelAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+          document.addEventListener(
+            'mouseup',
+            onBookmarkSelectionMouseUp,
+            bmSelAbortCtrl ? { passive: true, signal: bmSelAbortCtrl.signal } : { passive: true }
+          );
+        }
+      } else {
+        clearTimeout(bmSelTimer);
+        closeBmSelPop();
+        if (bmSelAbortCtrl) {
+          try { bmSelAbortCtrl.abort(); } catch (_) {}
+          bmSelAbortCtrl = null;
+        }
+      }
+
+      if (Z.minimap?.mount && Z.minimap?.unmount) {
+        if (isFeatEnabled('enableMinimap')) Z.minimap.mount();
+        else Z.minimap.unmount();
+      }
+    };
+
     uiRefs = {
       leftSide, rightSide, titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed,
@@ -7606,10 +7724,12 @@
       bookmarksBtn, bookmarksPop, syncBookmarkBadgeUi, renderBookmarksPopover, closeBookmarksPop,
       exactMatchCb, caseSearchBtn, chatsSearch,
       findBarEl, findBarQueryEl, findBarCntEl, findBarPrevBtn, findBarNextBtn,
-      studioPop, sidePreview,
+      studioPop, sidePreview, syncFeatureVisibility,
       studioWidthRange: null, studioWidthLabel: null, studioWrapCb: null, studioMmBtn: null, studioClBtn: null,
     };
     Z.uiRefs = uiRefs;
+    Z.minimap?.attachHost?.({ stage: centerStage, scroller, root: mmRoot, canvas: mmCanvas, visor: mmVisor, tip: mmTip, zeroRoot: root });
+    syncFeatureVisibility();
 
     if (!navKeyBound) {
       navKeyBound = true;
@@ -7680,6 +7800,10 @@
 
   if (typeof Z.registerSelectionProvider === 'function') {
     Z.registerSelectionProvider(({ selectedText, chatId, turnId, closePopover }) => {
+      const bmSelOn = typeof Z.isFeatureEnabled === 'function'
+        ? Z.isFeatureEnabled('enableBookmarkSelectionPopup')
+        : Boolean(Z.db?.store?.prefs?.enableBookmarks && Z.db?.store?.prefs?.enableBookmarkSelectionPopup);
+      if (!bmSelOn) return null;
       if (!turnId || !chatId) return null;
       const snap = captureSelectionBookmarkMeta();
       const bmPayload = snap || {
@@ -7729,10 +7853,18 @@
   Z.on('db:ready', () => {
     if (uiRefs?.exactMatchCb) uiRefs.exactMatchCb.checked = Z.db?.store?.prefs?.chatSearchExact !== false;
     if (uiRefs?.caseSearchBtn) uiRefs.caseSearchBtn.classList.toggle('active', Boolean(Z.db?.store?.prefs?.chatSearchCase));
+    uiRefs?.syncFeatureVisibility?.();
     uiRefs?.syncBookmarkBadgeUi?.();
     uiRefs?.syncSnippetsBadgeUi?.();
     Z.themes?.applyThemeAndLayout?.();
     renderAll();
+  });
+  Z.on('features:changed', ({ key } = {}) => {
+    uiRefs?.syncFeatureVisibility?.();
+    if (!key || key === 'enableDualGen' || key === 'enableBookmarks') {
+      renderChatMessages();
+    }
+    if (Z.uiState.studioOpen) renderStudioPopover();
   });
   Z.on('chats:indexed', () => {
     renderChatsList();
@@ -7759,6 +7891,7 @@
 
   Z.ui = {
     mountUi,
+    createNewChatHelper,
     renderAll,
     renderStatus,
     renderChatsList,

@@ -1976,6 +1976,11 @@
       ? `Found ${lsInfo.nonEmpty} instruction(s) in localStorage (${lsInfo.uniqueNew} new, duplicates skipped automatically)`
       : 'No saved AI Studio system instructions in localStorage';
 
+    const legacyStatusEl = h('div', {
+      style: 'font-size:11.5px; color:var(--ais-muted,#9aa0a6); line-height:1.35;',
+      textContent: 'Read-only copy of prompts and prompt folders from legacy ais_zero_db_v1 (chats are never imported).',
+    });
+
     const box = h('div', { className: 'zs-confirm-box', onClick: (e) => e.stopPropagation() },
       h('div', { className: 'zs-confirm-title', textContent: 'Import prompts' }),
       dropEl,
@@ -1995,6 +2000,36 @@
             try {
               await importPromptsFromNativeLocalStorage();
               closeModal();
+            } finally {
+              busy = false;
+            }
+          },
+        })
+      ),
+      h('div', { className: 'zs-imp-sep', textContent: 'or legacy Remake v2 DB' }),
+      h('div', { className: 'zs-imp-drv-panel' },
+        h('div', { style: 'font-size:13px; font-weight:600; color:var(--ais-text,#e3e3e3);', textContent: 'Import from ais_zero_db_v1' }),
+        legacyStatusEl,
+        h('button', {
+          type: 'button',
+          className: 'zs-pill-btn',
+          style: 'margin-top:4px; width:100%; justify-content:center;',
+          textContent: 'Import legacy prompts (read-only)',
+          onClick: async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              const res = await Z.db?.importLegacyPrompts?.({ force: true });
+              if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+                showToast(`Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1`);
+                closeModal();
+              } else if (res?.reason === 'no-legacy-db') {
+                legacyStatusEl.textContent = 'Legacy database ais_zero_db_v1 not found in this browser.';
+              } else if (res?.reason === 'databases-api-unavailable') {
+                legacyStatusEl.textContent = 'indexedDB.databases() unavailable in this browser.';
+              } else {
+                legacyStatusEl.textContent = 'No new legacy prompts found to import.';
+              }
             } finally {
               busy = false;
             }

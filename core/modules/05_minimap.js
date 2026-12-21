@@ -33,19 +33,91 @@
     builtScrollH: 0,
     lastVisStart: -1,
     lastVisEnd: -1,
+    hostStage: null,
+    hostRoot: null,
+    scrollerEl: null,
+    abortCtrl: null,
+    resizeObs: null,
+    eventsBound: false,
   };
+
+  function isMinimapEnabled() {
+    if (typeof Z.isFeatureEnabled === 'function') return Z.isFeatureEnabled('enableMinimap');
+    return Z.isEnabled('05_minimap');
+  }
+
+  function unmountMinimap() {
+    if (minimap.rafId) {
+      cancelAnimationFrame(minimap.rafId);
+      minimap.rafId = 0;
+    }
+    if (minimap.dragRafId) {
+      cancelAnimationFrame(minimap.dragRafId);
+      minimap.dragRafId = 0;
+    }
+    minimap.dragging = false;
+    minimap.dragRectTop = null;
+    minimap.hoverIdx = -1;
+    minimap.lastTipIdx = -1;
+    minimap.segs = [];
+    minimap.builtScrollH = 0;
+    minimap.lastVisStart = -1;
+    minimap.lastVisEnd = -1;
+    try { minimap.abortCtrl?.abort?.(); } catch (_) {}
+    minimap.abortCtrl = null;
+    try { minimap.resizeObs?.disconnect?.(); } catch (_) {}
+    minimap.resizeObs = null;
+    minimap.eventsBound = false;
+    minimap.tip?.classList?.remove('visible');
+    try { minimap.tip?.remove?.(); } catch (_) {}
+    minimap.root?.classList?.remove('dragging');
+    try { minimap.root?.remove?.(); } catch (_) {}
+  }
+
+  function mountMinimap() {
+    if (!isMinimapEnabled()) return;
+    if (minimap.hostStage && minimap.root && !minimap.root.isConnected) {
+      if (minimap.scrollerEl && minimap.scrollerEl.parentNode === minimap.hostStage) {
+        minimap.scrollerEl.after(minimap.root);
+      } else {
+        minimap.hostStage.appendChild(minimap.root);
+      }
+    }
+    if (minimap.hostRoot && minimap.tip && !minimap.tip.isConnected) {
+      minimap.hostRoot.appendChild(minimap.tip);
+    }
+    if (minimap.root) minimap.root.style.display = '';
+    if (minimap.root && minimap.canvas && minimap.visor && minimap.tip && !minimap.eventsBound) {
+      initMinimapEvents(minimap.root, minimap.canvas, minimap.visor, minimap.tip);
+    }
+    scheduleMinimapUpdate();
+  }
+
+  function attachHost({ stage = null, scroller = null, root = null, canvas = null, visor = null, tip = null, zeroRoot = null } = {}) {
+    minimap.hostStage = stage;
+    minimap.scrollerEl = scroller;
+    minimap.root = root;
+    minimap.canvas = canvas;
+    minimap.visor = visor;
+    minimap.tip = tip;
+    minimap.hostRoot = zeroRoot;
+    if (isMinimapEnabled()) mountMinimap();
+    else unmountMinimap();
+  }
 
   if (!Z.registerModule('05_minimap', {
     name: 'Canvas Minimap Scrollbar',
+    alwaysInit: true,
     setEnabled(on) {
-      if (minimap.root) minimap.root.style.display = on ? '' : 'none';
-      if (on) scheduleMinimapUpdate();
+      if (on) mountMinimap();
+      else unmountMinimap();
     },
   })) {
     return;
   }
 
   function scheduleMinimapUpdate() {
+    if (!isMinimapEnabled()) return;
     if (minimap.rafId) return;
     minimap.rafId = requestAnimationFrame(() => {
       minimap.rafId = 0;
@@ -357,8 +429,9 @@
   }
 
   function updateMinimapLayout(rebuild = false) {
+    if (!isMinimapEnabled()) return;
     const uiRefs = Z.uiRefs;
-    if (!minimap.root || !uiRefs?.scroller) return;
+    if (!minimap.root || !minimap.root.isConnected || !uiRefs?.scroller) return;
     const sc = uiRefs.scroller;
     const trackH = (minimap.dragging && minimap.trackH > 0) ? minimap.trackH : (minimap.root.clientHeight || 0);
     minimap.trackH = trackH;
@@ -484,6 +557,29 @@
     minimap.canvas = canvas;
     minimap.visor = visor;
     minimap.tip = tip;
+    if (!isMinimapEnabled()) {
+      unmountMinimap();
+      return;
+    }
+    try { minimap.abortCtrl?.abort?.(); } catch (_) {}
+    try { minimap.resizeObs?.disconnect?.(); } catch (_) {}
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    minimap.abortCtrl = ac;
+    minimap.eventsBound = true;
+    const evOpts = ac ? { signal: ac.signal } : undefined;
+    const scHost = minimap.scrollerEl || Z.uiRefs?.scroller;
+    if (scHost) {
+      scHost.addEventListener('scroll', () => {
+        if (!isMinimapEnabled()) return;
+        updateMinimapLayout(false);
+      }, ac ? { passive: true, signal: ac.signal } : { passive: true });
+      if (typeof ResizeObserver === 'function') {
+        minimap.resizeObs = new ResizeObserver(() => {
+          if (isMinimapEnabled()) scheduleMinimapUpdate();
+        });
+        minimap.resizeObs.observe(scHost);
+      }
+    }
 
     const findIdxAtClientY = (clientY) => {
       const rect = root.getBoundingClientRect();
@@ -636,7 +732,7 @@
     };
 
     root.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || !isMinimapEnabled()) return;
       e.preventDefault();
       try { root.setPointerCapture(e.pointerId); } catch (_) {}
       updateMinimapLayout(false);
@@ -653,9 +749,10 @@
       root.classList.add('dragging');
       // При захвате за сам визор не сдвигаем экран до реального движения мыши!
       if (!inVisor) applyDragY(e.clientY, true);
-    });
+    }, evOpts);
 
     root.addEventListener('pointermove', (e) => {
+      if (!isMinimapEnabled()) return;
       const idx = findIdxAtClientY(e.clientY);
       if (idx !== minimap.hoverIdx) {
         minimap.hoverIdx = idx;
@@ -665,7 +762,7 @@
       if (!minimap.dragging) return;
       if (Math.abs(e.clientY - minimap.downY) >= 2) minimap.moved = true;
       if (minimap.moved) scheduleDragY(e.clientY);
-    });
+    }, evOpts);
 
     const finishDrag = (e) => {
       if (!minimap.dragging) return;
@@ -714,29 +811,40 @@
         updateMinimapLayout(false);
       }
     };
-    root.addEventListener('pointerup', finishDrag);
-    root.addEventListener('pointercancel', finishDrag);
+    root.addEventListener('pointerup', finishDrag, evOpts);
+    root.addEventListener('pointercancel', finishDrag, evOpts);
 
     root.addEventListener('wheel', (e) => {
       const sc = Z.uiRefs?.scroller;
-      if (!sc) return;
+      if (!sc || !isMinimapEnabled()) return;
       e.preventDefault();
       sc.scrollTop += e.deltaY;
-    }, { passive: false });
+    }, ac ? { passive: false, signal: ac.signal } : { passive: false });
 
     root.addEventListener('pointerleave', () => {
       minimap.hoverIdx = -1;
       tip.classList.remove('visible');
       drawMinimapCanvas(minimap.lastVisStart, minimap.lastVisEnd);
-    });
+    }, evOpts);
   }
 
-  Z.on('theme:changed', scheduleMinimapUpdate);
-  Z.on('chat:rendered', () => requestAnimationFrame(() => updateMinimapLayout(true)));
-  Z.on('minimap:schedule', scheduleMinimapUpdate);
+  Z.on('theme:changed', () => { if (isMinimapEnabled()) scheduleMinimapUpdate(); });
+  Z.on('chat:rendered', () => { if (isMinimapEnabled()) requestAnimationFrame(() => updateMinimapLayout(true)); });
+  Z.on('minimap:schedule', () => { if (isMinimapEnabled()) scheduleMinimapUpdate(); });
+  Z.on('db:ready', () => { if (isMinimapEnabled()) mountMinimap(); else unmountMinimap(); });
+  Z.on('features:changed', ({ key } = {}) => {
+    if (!key || key === 'enableMinimap') {
+      if (isMinimapEnabled()) mountMinimap();
+      else unmountMinimap();
+    }
+  });
 
   Z.minimap = {
     state: minimap,
+    isEnabled: isMinimapEnabled,
+    attachHost,
+    mount: mountMinimap,
+    unmount: unmountMinimap,
     scheduleUpdate: scheduleMinimapUpdate,
     updateLayout: updateMinimapLayout,
     initEvents: initMinimapEvents,
