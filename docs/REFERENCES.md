@@ -64,3 +64,19 @@ Key bloat takeaway: ~612 KB comes from `12_builtin_bg.js` + `13_image_gen.js` + 
 * **TrustedHTML / CSP**: Google AI Studio enforces Trusted Types / strict CSP. Never use `innerHTML`, `insertAdjacentHTML`, `outerHTML`, `eval`, or `new Function`; build all nodes with `document.createElement` / `h()`, `textContent`, and `replaceChildren()`.
 * **Iframe Isolation**: Keep `if (window.top !== window.self) return;` at the IIFE entry so embedded iframes never mount duplicate UIs or double-hook RPC transports.
 * **Collapsed Content & Regex Portability**: Prefer `textContent` over `innerText` when extracting collapsed code blocks or hidden thought panels (`innerText` returns empty strings under `display: none`). Avoid JS regex lookbehind (`(?<=...)`) if targeting older WebKit/Safari engines.
+
+### 2.4 Upstream `v2.0.0` Hardcoded RPC Parameters, Prompt Reset & Storage Quirks
+* **Hardcoded Generation Config & Safety Settings (`03_rpc_engine.js`)**:
+  * `buildGenerationConfig()` (`L6821-L6852`) ignores `prefs.temperature` and `prefs.topP`, using model defaults (`meta?.defaultTemp ?? 1`, `meta?.defaultTopP ?? 0.95`), prioritizes `meta?.maxOutTokens` over `prefs.maxOutputTokens`, and hardcodes `mediaResolution = 3` (High) in `cfg[17]` whenever capability `43` is present.
+  * `L7192` hardcodes all four safety categories (`7, 8, 9, 10`) to threshold `5` (`BLOCK_NONE` / Off) with no UI exposure.
+  * `runSettingsCollapsed` defaults to `true` (`02_idb_store.js`, `07_workspace_ui.js` `L21365-L21407`), hiding Thinking Level and Tools behind a collapsed header.
+* **System Prompt Reset on New Chat (`07_workspace_ui.js`)**:
+  * `createNewChatHelper()` (`L13847`) hardcodes `systemPromptId: null`, resetting the user's selected system prompt whenever a new chat is created.
+* **Local IndexedDB Storage & Google Drive API Scope (`02_idb_store.js`, `03_rpc_engine.js`)**:
+  * All chats, prompts, folders, and local media blobs live in browser IndexedDB (`ais_zero_db_v1`, version `2`).
+  * `03_rpc_engine.js` already implements Google Drive OAuth and REST helpers (`getDriveBearerToken`, `uploadBlobToDrive`, `listDrivePromptFiles`, `getDriveFileMeta`, `downloadDriveBlob`, `deleteDriveFile`) for SHA-256 deduplicated media uploads and reading native AI Studio Drive chats, while omitting Drive write-sync for chats.
+* **PDF Size & Page Limits (`11_pdf_tools.js`)**:
+  * Enforces a `900`-page split margin below Gemini's `1,000`-page hard limit and caps payload sizes at `24 MB` (local inline) / `48 MB` (Google Drive).
+* **Userscript Auto-Update & Localization Pitfalls**:
+  * Upstream headers set `@downloadURL` and `@updateURL` pointing to upstream `main`; derivative builds must remove or replace them to prevent Tampermonkey from overwriting local modifications.
+  * Upstream `07_workspace_ui.js` contains untranslated Russian UI strings (e.g., `L20433`, `L20522`) that should be localized to English in public builds.

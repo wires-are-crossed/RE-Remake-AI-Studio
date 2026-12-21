@@ -4,6 +4,17 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Added
+- Added root `LICENSE.txt` preserving `PolyForm-Noncommercial-1.0.0` terms and upstream `Required Notice:`.
+- Documented verified upstream `v2.0.0` RPC generation-config/safety hardcoding, new-chat prompt-reset defect, Google Drive API scope, PDF limits, and userscript metadata/localization quirks in `docs/REFERENCES.md` (Section 2.4).
+
+### Changed
+- Updated `AGENTS.md` Context Map to reference the finalized local refactor blueprint (`.local/context/REFACTOR_PLAN.md`) and clarify `DEBLOAT_AUDIT.md` as line-range and RPC hardening reference.
+
+---
+
 ## [v0.1.0] - 2026-12-18 (Project Foundation)
 
 ### Added

@@ -2,7 +2,8 @@
 
 ## Context Map (Read On Demand)
 - `.local/context/INDEX.md` — live status, immediate next step, verification matrix, do-not-touch list, local pitfalls & ruled-out decisions *(read first for non-trivial or multi-session work)*.
-- `.local/context/DEBLOAT_AUDIT.md` — 15-module triage (`Keep / Trim / Drop`), `03_rpc_engine.js` hardening backlog, and open scope questions.
+- `.local/context/REFACTOR_PLAN.md` — locked Phase 1–3 refactor blueprint, 12-module scope, DB isolation (`ais_reremake_db_v1`), and Lore-friendly UI/UX spec.
+- `.local/context/DEBLOAT_AUDIT.md` — upstream `v2.0.0` line-range inventory and `03_rpc_engine.js` 6-point hardening backlog *(reference only; decisions superseded by `REFACTOR_PLAN.md`)*.
 - `docs/REFERENCES.md` — upstream baseline, historical reference scripts, module inventory, and verified technical/platform quirks *(check before modifying RPC or DOM behavior)*.
 
 ## Product Core & Non-Negotiables
