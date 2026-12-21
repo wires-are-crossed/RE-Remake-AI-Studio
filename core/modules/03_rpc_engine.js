@@ -56,6 +56,23 @@
     siteWiped: false,
     warmupTimer: null,
     warmupBaseLen: 0,
+    warmupDelta: 0,
+    lastWaaTokenLen: 0,
+    waaConfirmedWarm: false,
+    seenTrustedInput: false,
+    dyKey: '',
+    dyFn: null,
+    gmDesc: null,
+    capturedRpcMeta: Object.create(null),
+    sniffedApiKeys: [],
+    modelsInFlight: false,
+    modelsRetryCount: 0,
+    modelsNextRetryTs: 0,
+    lastRawModelsPayload: null,
+    probeNextRetryTs: 0,
+    probeFailCount: 0,
+    thinkingOffUnsupportedModels: new Set(),
+    streamStallTimeoutMs: 240000,
     activeStreams: new Map(), // chatId -> { stream, modelMsg, cancelled }
     unreadReadyChats: new Set(),
     isGenerating: false,
@@ -66,7 +83,9 @@
     uxAaProp: '',
   };
 
+  const STREAM_STALL_TIMEOUT_MS = 240000;
   let hookScanTimer = null;
+  let modelsRetryTimer = null;
   let lastNsLen = 0;
 
   function unwrapVal(x) {
@@ -362,21 +381,36 @@
       if (fn.prototype && typeof fn.prototype.getModel === 'function' && typeof fn.prototype.generateContent === 'function') {
         let gm = '';
         try { gm = String(fn.prototype.getModel.__zeroOrig || fn.prototype.getModel); } catch (_) {}
-        const m = gm.match(/return\s+(?:_\.)?([\w$]+)\(this\.([\w$]+),\s*this\.([\w$]+)\+/);
+        const m = gm.match(/return\s+_\.([\w$]+)\(this\.([\w$]+),\s*this\.([\w$]+)\s*\+/);
         if (m && typeof ns[m[1]] === 'function' && !ns[m[1]].__zeroDy) {
-          const dyFn = ns[m[1]].__zeroOrig || ns[m[1]];
-          ns[m[1]] = function (ey, url) {
+          const dyKey = m[1];
+          const dyFn = ns[dyKey].__zeroOrig || ns[dyKey];
+          state.dyKey = dyKey;
+          state.dyFn = dyFn;
+          ns[dyKey] = function (ey, url, req, md, desc) {
             if (ey && typeof url === 'string' && url.includes('alkalimakersuite-pa') && !state.ey) {
               state.ey = ey;
               state.eyProp = m[2];
               state.urlProp = m[3];
-              state.baseUrl = url.split('/$rpc/')[0];
+              state.baseUrl = url.split('/$rpc/')[0].replace(/\/+$/, '');
               onTransportCaptured();
+            }
+            if (typeof url === 'string' && (url.includes('/GetModel') || url.includes('/ListModels'))) {
+              const endpoint = url.includes('/ListModels') ? 'ListModels' : 'GetModel';
+              const codec = desc ? resolveGmDescCodec(desc) : { deserializerFn: null };
+              state.capturedRpcMeta[endpoint] = {
+                url,
+                reqCtor: desc?.requestType || req?.constructor || null,
+                respParser: codec.deserializerFn || null,
+              };
+              if (endpoint === 'GetModel' && desc && !state.gmDesc) {
+                state.gmDesc = desc;
+              }
             }
             return dyFn.apply(this, arguments);
           };
-          ns[m[1]].__zeroDy = true;
-          ns[m[1]].__zeroOrig = dyFn;
+          ns[dyKey].__zeroDy = true;
+          ns[dyKey].__zeroOrig = dyFn;
         }
         if (typeof fn.prototype.generateContent === 'function' && !fn.prototype.generateContent.__zeroGcWrap) {
           const origGc = fn.prototype.generateContent.__zeroOrig || fn.prototype.generateContent;
@@ -427,12 +461,12 @@
           }
         }
       }
-      if (!state.lmReqCls && fn.prototype) {
+      if (!state.lmReqCls && state.listModelsKey && fn.prototype) {
         for (const pm of Object.getOwnPropertyNames(fn.prototype)) {
           if (pm === 'constructor') continue;
           let ms = '';
           try { ms = typeof fn.prototype[pm] === 'function' ? Function.prototype.toString.call(fn.prototype[pm]) : ''; } catch (_) {}
-          if ((state.listModelsKey && ms.includes(state.listModelsKey + '(')) || /\.resolve\(\)[\s\S]{0,80}\.entries\(\)/.test(ms)) {
+          if (ms.includes(state.listModelsKey + '(') || (ms.includes('ListModels') && /\.resolve\(\)[\s\S]{0,80}\.entries\(\)/.test(ms))) {
             const matchLm = ms.match(/new\s+(?:_\.)?([\w$]+)/);
             if (matchLm && ns[matchLm[1]]) {
               state.lmReqCls = ns[matchLm[1]];
@@ -671,17 +705,51 @@
       if (ns) scanNs(ns);
       tryRestoreCache();
       recoverLiveInstancesFromAngular();
-      if (state.liveFy && state.listModelsFn && state.lmReqCls && !state.modelsFetched) fetchModels();
+      const nowMs = Date.now();
+      const needFallback = !state.listModelsFn || !state.lmReqCls || !state.qmFn || !state.modelProtoCls;
+      if (state.liveFy && needFallback && nowMs >= state.probeNextRetryTs) {
+        if (!ensureListModelsFallback()) {
+          state.probeFailCount++;
+          const probeDelay = Math.min(10000, 500 * Math.pow(2, Math.min(4, state.probeFailCount - 1)));
+          state.probeNextRetryTs = nowMs + probeDelay;
+        } else {
+          state.probeFailCount = 0;
+        }
+      }
+      if (state.lastRawModelsPayload && state.modelProtos.size === 0 && state.qmFn && state.modelProtoCls) {
+        hydrateModelProtos();
+      }
+      if (state.liveFy && !state.modelsFetched && !state.modelsInFlight && nowMs >= state.modelsNextRetryTs) {
+        if (state.listModelsFn && state.lmReqCls) {
+          fetchModels();
+        }
+      }
       if (state.ey && state.aa && state.fyCls && state.reqCls && state.waaTokenFn && state.zaFn &&
           state.listModelsFn && state.lmReqCls && state.modelsFetched &&
           state.countTokensFn && state.ctClientProp && state.ctTypeKey &&
           state.ctDriveKeySet && state.ctYtMetaKeysSet &&
           state.qmFn && state.modelProtoCls && state.sttFn &&
-          state.uxFyProp && state.uxAaProp) {
+          state.uxFyProp && state.uxAaProp &&
+          (!state.lastRawModelsPayload || state.modelProtos.size > 0)) {
         clearInterval(hookScanTimer);
         hookScanTimer = null;
       }
     }, 50);
+  }
+
+  function clearModelsRetryTimer() {
+    if (modelsRetryTimer) {
+      clearTimeout(modelsRetryTimer);
+      modelsRetryTimer = null;
+    }
+  }
+
+  function stopHookScanTimer() {
+    if (hookScanTimer) {
+      clearInterval(hookScanTimer);
+      hookScanTimer = null;
+    }
+    clearModelsRetryTimer();
   }
 
   let lastNgRecoverTs = 0;
@@ -816,13 +884,22 @@
     const allowed = Array.isArray(meta?.thinkingLevels) ? meta.thinkingLevels : [];
     const byModel = prefs?.thinkingLevelsByModel;
     const saved = byModel && typeof byModel === 'object' ? byModel[modelId] : null;
+    const offBlocked = meta?.supportsThinkingOff === false || state.thinkingOffUnsupportedModels.has(modelId);
+    const resolveFallback = (lvl) => {
+      if (lvl === 6 && offBlocked) {
+        if (allowed.includes(4)) return 4;
+        const alt = allowed.find(x => x !== 6);
+        return alt !== undefined ? alt : 4;
+      }
+      return lvl;
+    };
     if (allowed.length) {
-      if (saved && allowed.includes(saved)) return saved;
-      if (prefs?.thinkingLevel && allowed.includes(prefs.thinkingLevel)) return prefs.thinkingLevel;
-      if (meta.defaultThinkingLevel && allowed.includes(meta.defaultThinkingLevel)) return meta.defaultThinkingLevel;
-      return allowed[0];
+      if (saved && allowed.includes(saved)) return resolveFallback(saved);
+      if (prefs?.thinkingLevel && allowed.includes(prefs.thinkingLevel)) return resolveFallback(prefs.thinkingLevel);
+      if (meta.defaultThinkingLevel && allowed.includes(meta.defaultThinkingLevel)) return resolveFallback(meta.defaultThinkingLevel);
+      return resolveFallback(allowed[0]);
     }
-    return saved ?? prefs?.thinkingLevel ?? null;
+    return resolveFallback(saved ?? prefs?.thinkingLevel ?? null);
   }
 
   function setThinkingLevelForModel(modelId, level) {
@@ -838,110 +915,638 @@
     Z.db.markPrefsDirty(true);
   }
 
-  async function fetchModels() {
-    if (state.modelsFetched || !state.liveFy || !state.listModelsFn || !state.lmReqCls) return;
-    state.modelsFetched = true;
+  function normalizeBaseUrl(base) {
+    return String(base || state.baseUrl || 'https://alkalimakersuite-pa.clients6.google.com').replace(/\/+$/, '');
+  }
+
+  function normalizeListModelsName(rawName) {
+    let name = String(rawName || '/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetModel').trim();
+    if (!name.startsWith('/')) name = '/' + name;
+    if (/\/GetModel$/i.test(name)) {
+      name = name.replace(/\/GetModel$/i, '/ListModels');
+    } else if (!/\/ListModels$/i.test(name)) {
+      name = name.replace(/\/[^/]+$/, '') + '/ListModels';
+    }
+    return name;
+  }
+
+  function parseJsonWireRaw(raw) {
+    if (typeof raw === 'string') {
+      return JSON.parse(raw.replace(/^\)\]\}'\s*\n?/, ''));
+    }
+    if (raw instanceof ArrayBuffer) {
+      return JSON.parse(new TextDecoder().decode(new Uint8Array(raw)).replace(/^\)\]\}'\s*\n?/, ''));
+    }
+    if (typeof Uint8Array !== 'undefined' && (raw instanceof Uint8Array || ArrayBuffer.isView(raw))) {
+      return JSON.parse(new TextDecoder().decode(raw).replace(/^\)\]\}'\s*\n?/, ''));
+    }
+    return raw;
+  }
+
+  function resolveGmDescCodec(gmDesc) {
+    let serializerFn = null;
+    let deserializerFn = null;
+    if (!gmDesc || typeof gmDesc !== 'object') {
+      return { serializerFn, deserializerFn };
+    }
+
+    // 1. Inspect gmDesc.constructor source to map 4th (serializer) & 5th (deserializer) constructor args
     try {
-      const resp = await state.listModelsFn(state.liveFy, new state.lmReqCls());
-      if (state.qmFn && state.modelProtoCls) {
-        try {
-          const protos = state.qmFn(resp, state.modelProtoCls, 1);
-          if (Array.isArray(protos)) {
-            state.modelProtos.clear();
-            for (const p of protos) {
-              const nm = typeof p?.getName === 'function' ? p.getName() : (unwrapVal(p)?.[0] || '');
-              if (typeof nm === 'string' && nm) state.modelProtos.set(nm, p);
+      if (typeof gmDesc.constructor === 'function') {
+        const ctorSrc = Function.prototype.toString.call(gmDesc.constructor);
+        const paramMatch = ctorSrc.match(/\bconstructor\s*\(([^)]*)\)/) || ctorSrc.match(/^[^(]*\(([^)]*)\)/);
+        if (paramMatch) {
+          const params = paramMatch[1].split(',').map(p => p.trim()).filter(Boolean);
+          if (params.length >= 5) {
+            const serParam = escRe(params[3]);
+            const desParam = escRe(params[4]);
+            const serProp = ctorSrc.match(new RegExp('this\\.([\\w$]+)\\s*=\\s*' + serParam + '\\b'));
+            const desProp = ctorSrc.match(new RegExp('this\\.([\\w$]+)\\s*=\\s*' + desParam + '\\b'));
+            if (serProp && typeof gmDesc[serProp[1]] === 'function') serializerFn = gmDesc[serProp[1]];
+            if (desProp && typeof gmDesc[desProp[1]] === 'function') deserializerFn = gmDesc[desProp[1]];
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (serializerFn && deserializerFn) {
+      return { serializerFn, deserializerFn };
+    }
+
+    // 2. Fallback: inspect Object.values(gmDesc) excluding requestType / responseType
+    const candidates = [];
+    for (const v of Object.values(gmDesc)) {
+      if (typeof v !== 'function') continue;
+      if (v === gmDesc.requestType || v === gmDesc.responseType) continue;
+      candidates.push(v);
+    }
+
+    for (const fn of candidates) {
+      if (fn === serializerFn || fn === deserializerFn) continue;
+      let src = '';
+      try { src = Function.prototype.toString.call(fn); } catch (_) {}
+
+      if (!serializerFn && (/\.serialize\s*\(/.test(src) || /serializeBinary|JSON\.stringify/.test(src))) {
+        serializerFn = fn;
+        continue;
+      }
+      if (!deserializerFn && (/deserialize|JSON\.parse|fromArray|fromObject/.test(src) || /\bnew\s+/.test(src))) {
+        deserializerFn = fn;
+      }
+    }
+
+    // 3. Behavioral probe fallback for minified wrappers without clear source keywords
+    if (!serializerFn || !deserializerFn) {
+      let dummyReq = { serialize: () => [] };
+      try {
+        if (typeof gmDesc.requestType === 'function') dummyReq = new gmDesc.requestType();
+      } catch (_) {}
+      for (const fn of candidates) {
+        if (!serializerFn && fn !== deserializerFn) {
+          try {
+            const out = fn(dummyReq);
+            if (Array.isArray(out) || typeof out === 'string' || (typeof Uint8Array !== 'undefined' && out instanceof Uint8Array)) {
+              serializerFn = fn;
+              continue;
+            }
+          } catch (_) {}
+        }
+        if (!deserializerFn && fn !== serializerFn) {
+          try {
+            const out = fn('[]');
+            if (out && typeof out === 'object') {
+              deserializerFn = fn;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    return { serializerFn, deserializerFn };
+  }
+
+  function ensureListModelsFallback() {
+    if (state.listModelsFn && state.lmReqCls && state.modelProtoCls && state.qmFn) return true;
+    const ns = state.ns || window.default_MakerSuite;
+    const fy = state.liveFy;
+
+    // 1. Check fyCls.prototype for a direct ListModels RPC method BEFORE synthesizing from GetModel
+    const directLm = findFyRpcMethod('ListModels');
+    if (directLm && typeof directLm.fn === 'function' && fy) {
+      let directSrc = '';
+      try {
+        directSrc = Function.prototype.toString.call(directLm.fn.__zeroOrig || directLm.fn);
+      } catch (_) {}
+      if (!state.lmReqCls && ns) {
+        const mReq = directSrc.match(/new\s+(?:_\.)?([\w$]+)/);
+        if (mReq && typeof ns[mReq[1]] === 'function') {
+          state.lmReqCls = ns[mReq[1]];
+        }
+      }
+      if ((!state.qmFn || !state.modelProtoCls) && ns) {
+        const mQm = directSrc.match(/(?:_\.)?([\w$]+)\([^,]+,\s*(?:_\.)?([\w$]+),\s*1\)/);
+        if (mQm && typeof ns[mQm[1]] === 'function' && typeof ns[mQm[2]] === 'function') {
+          state.qmFn = ns[mQm[1]];
+          state.modelProtoCls = ns[mQm[2]];
+        }
+      }
+      if (!state.listModelsFn) {
+        state.listModelsFn = function (liveFy, req, md) {
+          const target = liveFy || state.liveFy;
+          const reqObj = req || (state.lmReqCls ? new state.lmReqCls() : { serialize: () => [] });
+          return target[directLm.name](reqObj, md || {});
+        };
+      }
+      if (!state.lmReqCls && state.gmDesc?.requestType) {
+        state.lmReqCls = state.gmDesc.requestType;
+      }
+      if (state.listModelsFn && state.lmReqCls && state.modelProtoCls && state.qmFn) {
+        return true;
+      }
+    }
+
+    if (!ns || !fy || typeof fy.getModel !== 'function') {
+      return Boolean(state.listModelsFn && state.lmReqCls);
+    }
+    let dyKey = state.dyKey;
+    if (!dyKey) {
+      try {
+        const gm = String(fy.getModel.__zeroOrig || fy.getModel);
+        const m = gm.match(/return\s+_\.([\w$]+)\(/);
+        if (m) dyKey = m[1];
+      } catch (_) {}
+    }
+    if (!dyKey || typeof ns[dyKey] !== 'function') {
+      return Boolean(state.listModelsFn && state.lmReqCls);
+    }
+    const dyOrig = state.dyFn || ns[dyKey].__zeroOrig || ns[dyKey];
+    state.dyKey = dyKey;
+    state.dyFn = dyOrig;
+
+    let gmDesc = state.gmDesc || null;
+    if (!gmDesc) {
+      const prev = ns[dyKey];
+      ns[dyKey] = function (_ey, _url, _req, _md, d) {
+        gmDesc = d;
+        return Promise.resolve(null);
+      };
+      try {
+        // Safe probe on transport-less dummy instance so no live RPC leaks
+        const dummyFy = Object.create(Object.getPrototypeOf(fy));
+        const probeRes = dummyFy.getModel(null, {});
+        probeRes?.catch?.(() => {});
+      } catch (_) {}
+      finally {
+        ns[dyKey] = prev;
+      }
+      if (gmDesc) state.gmDesc = gmDesc;
+    }
+    if (!gmDesc || typeof gmDesc.constructor !== 'function' || !gmDesc.requestType || !gmDesc.responseType) {
+      return Boolean(state.listModelsFn && state.lmReqCls);
+    }
+
+    // Keep lmReqCls/modelProtoCls aligned with gmDesc without clobbering a direct ListModels method
+    if (!state.modelProtoCls) state.modelProtoCls = gmDesc.responseType;
+
+    const { serializerFn, deserializerFn } = resolveGmDescCodec(gmDesc);
+    const lmName = normalizeListModelsName(gmDesc.name);
+    const serFn = serializerFn || ((a) => a.serialize());
+
+    if (!state.listModelsFn) {
+      state.lmReqCls = gmDesc.requestType;
+      const lmDesc = new gmDesc.constructor(
+        lmName,
+        gmDesc.requestType,
+        Object,
+        serFn,
+        parseJsonWireRaw
+      );
+      state.listModelsFn = function (liveFy, req, md) {
+        const target = liveFy || state.liveFy;
+        const ey = target?.[state.eyProp] || state.ey;
+        const base = normalizeBaseUrl(target?.[state.urlProp] || state.baseUrl);
+        const safeReq = (req && req instanceof gmDesc.requestType) ? req : new gmDesc.requestType();
+        return dyOrig(ey, base + '/$rpc' + lmName, safeReq, md || {}, lmDesc);
+      };
+    } else if (!state.lmReqCls) {
+      state.lmReqCls = gmDesc.requestType;
+    }
+
+    if (!state.qmFn) {
+      state.qmFn = function (resp, ProtoCls) {
+        const root = unwrapVal(resp) || [];
+        const list = unwrapVal(root[0]) || [];
+        const targetCls = ProtoCls || gmDesc.responseType;
+        const protos = [];
+        for (const item of list) {
+          if (item && targetCls && item instanceof targetCls) {
+            protos.push(item);
+            continue;
+          }
+          const a = unwrapVal(item);
+          if (!Array.isArray(a)) continue;
+          let p = null;
+          if (typeof deserializerFn === 'function') {
+            try {
+              const cand = deserializerFn(JSON.stringify(a));
+              if (cand && (typeof cand.getName === 'function' || (targetCls && cand instanceof targetCls))) p = cand;
+            } catch (_) {}
+            if (!p) {
+              try {
+                const cand = deserializerFn(a);
+                if (cand && (typeof cand.getName === 'function' || (targetCls && cand instanceof targetCls))) p = cand;
+              } catch (_) {}
             }
           }
-        } catch (_) {}
+          if (!p && targetCls) {
+            try { p = new targetCls(a); } catch (_) {}
+          }
+          if (p) protos.push(p);
+        }
+        return protos;
+      };
+    }
+    return true;
+  }
+
+  function decodeGrpcWebBase64Frames(rawText) {
+    if (typeof rawText !== 'string' || !rawText.trim()) return [];
+    const cleaned = rawText.replace(/\s+/g, '');
+    if (!cleaned || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) return [];
+
+    // Support concatenated base64 chunks (where '=' padding appears mid-stream)
+    const chunks = [];
+    let start = 0;
+    for (let i = 0; i < cleaned.length; i++) {
+      if (cleaned[i] === '=' && i + 1 < cleaned.length && cleaned[i + 1] !== '=') {
+        chunks.push(cleaned.slice(start, i + 1));
+        start = i + 1;
       }
-      const parsed = JSON.parse(JSON.stringify(resp));
-      const rootArr = unwrapVal(parsed) || [];
-      const rawList = unwrapVal(rootArr[0]) || [];
-      const out = [];
-      const imgOut = [];
-      const ttsOut = [];
-      for (const item of rawList) {
-        const a = unwrapVal(item);
-        if (!Array.isArray(a) || typeof a[0] !== 'string') continue;
-        const methods = Array.isArray(a[7]) ? a[7] : [];
-        if (!methods.includes('generateContent')) continue;
+    }
+    chunks.push(cleaned.slice(start));
 
-        const cats = Array.isArray(a[74]) ? a[74] : [];
-        const thSpec = Array.isArray(a[71]) ? a[71] : null;
-        const rawLevels = Array.isArray(thSpec?.[6]) ? thSpec[6].filter(x => typeof x === 'number') : [];
-        const defLevel = typeof thSpec?.[5] === 'number' ? thSpec[5] : (rawLevels[0] ?? null);
-        if (defLevel && rawLevels.length && !rawLevels.includes(defLevel)) rawLevels.push(defLevel);
+    const byteChunks = [];
+    let totalBytes = 0;
+    for (const c of chunks) {
+      if (!c) continue;
+      let bin = '';
+      try {
+        bin = atob(c);
+      } catch (_) {
+        return [];
+      }
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      byteChunks.push(arr);
+      totalBytes += arr.length;
+    }
 
-        if (/-tts\b/i.test(a[0]) && !/transcribe/i.test(a[0])) {
-          ttsOut.push({
-            id: a[0],
-            name: a[3] || a[0].replace(/^models\//, ''),
-          });
+    const bytes = new Uint8Array(totalBytes);
+    let writeOff = 0;
+    for (const bc of byteChunks) {
+      bytes.set(bc, writeOff);
+      writeOff += bc.length;
+    }
+
+    const frames = [];
+    let offset = 0;
+    const decoder = new TextDecoder();
+    while (offset + 5 <= bytes.length) {
+      const flag = bytes[offset];
+      const len = (
+        (bytes[offset + 1] << 24) |
+        (bytes[offset + 2] << 16) |
+        (bytes[offset + 3] << 8) |
+        bytes[offset + 4]
+      ) >>> 0;
+      offset += 5;
+      if (offset + len > bytes.length) break;
+      const payload = bytes.slice(offset, offset + len);
+      offset += len;
+      if ((flag & 0x80) === 0) {
+        const text = decoder.decode(payload).replace(/^\)\]\}'\s*\n?/, '').trim();
+        if (text) {
+          try {
+            frames.push(JSON.parse(text));
+          } catch (_) {}
         }
+      }
+    }
+    return frames;
+  }
 
-        if (
-          cats.includes(15)
-          && !/robotics|tts|transcribe|live|decision|embedding/i.test(a[0])
-        ) {
-          imgOut.push({
-            id: a[0],
-            name: a[3] || a[0].replace(/^models\//, ''),
-            defaultTemp: typeof a[8] === 'number' ? a[8] : 1,
-            defaultTopP: typeof a[9] === 'number' ? a[9] : 0.95,
-            thinkingLevels: rawLevels,
-            defaultThinkingLevel: defLevel,
-            thinkingSpec: thSpec,
-            cats,
-          });
-        }
+  function decodeModelsNetworkPayload(raw) {
+    let text = '';
+    if (typeof raw === 'string') {
+      text = raw;
+    } else if (raw instanceof ArrayBuffer) {
+      text = new TextDecoder().decode(new Uint8Array(raw));
+    } else if (typeof Uint8Array !== 'undefined' && (raw instanceof Uint8Array || ArrayBuffer.isView(raw))) {
+      text = new TextDecoder().decode(raw);
+    } else if (raw && typeof raw === 'object') {
+      return raw;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith(")]}'") || trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        return JSON.parse(trimmed.replace(/^\)\]\}'\s*\n?/, ''));
+      } catch (_) {}
+    }
+    const frames = decodeGrpcWebBase64Frames(trimmed);
+    if (frames.length === 1) return frames[0];
+    if (frames.length > 1) return frames.find(f => Array.isArray(f) || Array.isArray(f?.models)) || frames[0];
+    return null;
+  }
 
-        // Текстовые Gemini- и Gemma-модели (категория 17 для Gemini и категория 3 для Gemma, без audio/image/music/live/agents/robotics)
-        const isGeminiId = /^models\/gemini-/i.test(a[0]);
-        const isGemmaId = /^models\/gemma-/i.test(a[0]);
-        if (!isGeminiId && !isGemmaId) continue;
-        if (!isGemmaId && !cats.includes(17)) continue;
-        if (cats.some(c => c === 13 || c === 14 || c === 15 || c === 16 || c === 18 || c === 19)) continue;
-        if (a[27] === 1) continue;
-        if (/robotics|tts|transcribe|image|live|decision|embedding/i.test(a[0])) continue;
+  function filterParsedModels(rawList) {
+    const outCandidates = [];
+    const imgOut = [];
+    const ttsOut = [];
+    for (const item of rawList || []) {
+      const a = unwrapVal(item);
+      if (!Array.isArray(a) || typeof a[0] !== 'string') continue;
+      const methods = Array.isArray(a[7]) ? a[7] : [];
+      if (!methods.includes('generateContent')) continue;
 
-        out.push({
+      const cats = Array.isArray(a[74]) ? a[74] : [];
+      const thSpec = Array.isArray(a[71]) ? a[71] : null;
+      const rawLevels = Array.isArray(thSpec?.[6]) ? thSpec[6].filter(x => typeof x === 'number') : [];
+      const defLevel = typeof thSpec?.[5] === 'number' ? thSpec[5] : (rawLevels[0] ?? null);
+      if (defLevel && rawLevels.length && !rawLevels.includes(defLevel)) rawLevels.push(defLevel);
+
+      if (/-tts\b/i.test(a[0]) && !/transcribe/i.test(a[0])) {
+        ttsOut.push({
+          id: a[0],
+          name: a[3] || a[0].replace(/^models\//, ''),
+        });
+      }
+
+      if (
+        cats.includes(15)
+        && !/robotics|tts|transcribe|live|decision|embedding/i.test(a[0])
+      ) {
+        imgOut.push({
           id: a[0],
           name: a[3] || a[0].replace(/^models\//, ''),
           defaultTemp: typeof a[8] === 'number' ? a[8] : 1,
           defaultTopP: typeof a[9] === 'number' ? a[9] : 0.95,
-          inputTokenLimit: (typeof a[5] === 'number' && a[5] > 0) ? a[5] : 1048576,
-          maxOutTokens: typeof a[6] === 'number' ? a[6] : 65536,
           thinkingLevels: rawLevels,
           defaultThinkingLevel: defLevel,
-          supportsMediaRes: modelProtoHasCap(state.modelProtos.get(a[0]), 43) || modelProtoHasCap(a, 43),
+          thinkingSpec: thSpec,
+          cats,
         });
       }
-      if (imgOut.length) {
-        state.imageModels = imgOut;
-        Z.emit('imageModels:loaded', imgOut);
-      }
-      if (ttsOut.length) {
-        state.ttsModels = ttsOut;
-        Z.emit('ttsModels:loaded', ttsOut);
-      }
-      if (out.length) {
-        state.models = out;
-        const prefs = Z.db?.store?.prefs;
-        if (prefs && !out.some(m => m.id === prefs.modelId)) {
-          const fallback = out.find(m => m.id === 'models/gemini-3.5-flash-lite')
-            || out.find(m => /flash-lite|flash/i.test(m.id))
-            || out[0];
-          prefs.modelId = fallback.id;
-          Z.db.markPrefsDirty(true);
+
+      const isGeminiId = /^models\/gemini-/i.test(a[0]);
+      const isGemmaId = /^models\/gemma-/i.test(a[0]);
+      if (!isGeminiId && !isGemmaId) continue;
+      if (/robotics|tts|transcribe|image|live|decision|embedding/i.test(a[0])) continue;
+
+      const hasDisallowedCat = cats.some(c => c === 13 || c === 14 || c === 15 || c === 16 || c === 18 || c === 19);
+      const strictPass = (isGemmaId || cats.includes(17)) && !hasDisallowedCat && a[27] !== 1;
+
+      outCandidates.push({
+        id: a[0],
+        name: a[3] || a[0].replace(/^models\//, ''),
+        defaultTemp: typeof a[8] === 'number' ? a[8] : 1,
+        defaultTopP: typeof a[9] === 'number' ? a[9] : 0.95,
+        inputTokenLimit: (typeof a[5] === 'number' && a[5] > 0) ? a[5] : 1048576,
+        maxOutTokens: typeof a[6] === 'number' ? a[6] : 65536,
+        thinkingLevels: rawLevels,
+        defaultThinkingLevel: defLevel,
+        supportsMediaRes: modelProtoHasCap(state.modelProtos.get(a[0]), 43) || modelProtoHasCap(a, 43),
+        supportsThinkingOff: !state.thinkingOffUnsupportedModels.has(a[0]),
+        _strictPass: strictPass,
+      });
+    }
+
+    const strictGeminiCount = outCandidates.filter(m => m._strictPass && /^models\/gemini-/i.test(m.id)).length;
+    const chosen = strictGeminiCount >= 2 ? outCandidates.filter(m => m._strictPass) : outCandidates;
+    const out = chosen.map(({ _strictPass, ...rest }) => rest);
+    return { out, imgOut, ttsOut, strictGeminiCount, usedFallback: strictGeminiCount < 2 && outCandidates.length > 0 };
+  }
+
+  function hydrateModelProtos(resp = state.lastRawModelsPayload) {
+    if (!resp || !state.qmFn || !state.modelProtoCls) return false;
+    try {
+      const protos = state.qmFn(resp, state.modelProtoCls, 1);
+      if (Array.isArray(protos) && protos.length) {
+        state.modelProtos.clear();
+        for (const p of protos) {
+          const nm = typeof p?.getName === 'function' ? p.getName() : (unwrapVal(p)?.[0] || '');
+          if (typeof nm === 'string' && nm) state.modelProtos.set(nm, p);
         }
-        Z.emit('models:loaded', out);
-        Z.emit('rpc:status');
+        if (state.modelProtos.size > 0 && Array.isArray(state.models) && state.models.length) {
+          for (const m of state.models) {
+            if (!m.supportsMediaRes) {
+              const mp = state.modelProtos.get(m.id);
+              if (mp && modelProtoHasCap(mp, 43)) m.supportsMediaRes = true;
+            }
+          }
+        }
+        return state.modelProtos.size > 0;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function ingestModelsPayload(resp) {
+    if (!resp) return null;
+    state.lastRawModelsPayload = resp;
+    hydrateModelProtos(resp);
+
+    let rawList = [];
+    if (resp && typeof resp === 'object' && !Array.isArray(resp) && Array.isArray(resp.models)) {
+      rawList = resp.models.map(m => {
+        if (Array.isArray(m)) return m;
+        const arr = [];
+        arr[0] = m.name || m.id || '';
+        arr[3] = m.displayName || '';
+        arr[5] = m.inputTokenLimit;
+        arr[6] = m.outputTokenLimit;
+        arr[7] = m.supportedGenerationMethods || ['generateContent'];
+        arr[8] = m.temperature;
+        arr[9] = m.topP;
+        return arr;
+      });
+    } else {
+      const parsed = JSON.parse(JSON.stringify(resp));
+      const rootArr = unwrapVal(parsed) || [];
+      rawList = unwrapVal(rootArr[0]) || (Array.isArray(parsed) && Array.isArray(parsed[0]) && typeof parsed[0][0] === 'string' ? parsed : []);
+    }
+
+    const { out, imgOut, ttsOut } = filterParsedModels(rawList);
+    if (imgOut.length) {
+      state.imageModels = imgOut;
+      Z.emit('imageModels:loaded', imgOut);
+    }
+    if (ttsOut.length) {
+      state.ttsModels = ttsOut;
+      Z.emit('ttsModels:loaded', ttsOut);
+    }
+    if (out.length) {
+      state.models = out;
+      state.modelsFetched = true;
+      state.modelsRetryCount = 0;
+      state.modelsNextRetryTs = 0;
+      clearModelsRetryTimer();
+      const prefs = Z.db?.store?.prefs;
+      if (prefs && !out.some(m => m.id === prefs.modelId)) {
+        const fallback = out.find(m => m.id === 'models/gemini-3.5-flash-lite')
+          || out.find(m => /flash-lite|flash/i.test(m.id))
+          || out[0];
+        prefs.modelId = fallback.id;
+        Z.db.markPrefsDirty(true);
+      }
+      Z.emit('models:loaded', out);
+      Z.emit('rpc:status');
+    }
+    return out;
+  }
+
+  function recordApiKeyCandidate(key) {
+    const val = typeof key === 'string' ? key.trim() : '';
+    if (!val || state.sniffedApiKeys.includes(val)) return;
+    state.sniffedApiKeys.push(val);
+  }
+
+  function extractApiKeyFromHeaders(headers) {
+    if (!headers) return '';
+    try {
+      if (typeof headers.get === 'function') {
+        return headers.get('x-goog-api-key') || headers.get('X-Goog-Api-Key') || '';
+      }
+      if (Array.isArray(headers)) {
+        for (const pair of headers) {
+          if (Array.isArray(pair) && String(pair[0]).toLowerCase() === 'x-goog-api-key') return String(pair[1] || '');
+        }
+      } else if (typeof headers === 'object') {
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() === 'x-goog-api-key') return String(v || '');
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function installPassiveNetworkSniffer() {
+    if (typeof window === 'undefined' || window.__aisZeroPassiveSniff) return;
+    window.__aisZeroPassiveSniff = true;
+
+    if (typeof window.fetch === 'function') {
+      const origFetch = window.fetch;
+      window.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : (input?.url || '');
+          const hdrKey = extractApiKeyFromHeaders(init?.headers) || extractApiKeyFromHeaders(input?.headers);
+          if (hdrKey) recordApiKeyCandidate(hdrKey);
+          const p = origFetch.apply(this, arguments);
+          if (/List(?:Available)?Models\b/i.test(url) && p && typeof p.then === 'function') {
+            p.then((res) => {
+              try {
+                if (res && typeof res.clone === 'function') {
+                  res.clone().text().then((txt) => {
+                    const decoded = decodeModelsNetworkPayload(txt);
+                    if (decoded) ingestModelsPayload(decoded);
+                  }).catch(() => {});
+                }
+              } catch (_) {}
+              return res;
+            }).catch(() => {});
+          }
+          return p;
+        } catch (_) {
+          return origFetch.apply(this, arguments);
+        }
+      };
+    }
+
+    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      const proto = XMLHttpRequest.prototype;
+      const origOpen = proto.open;
+      const origSetHeader = proto.setRequestHeader;
+      const origSend = proto.send;
+
+      if (typeof origOpen === 'function' && !origOpen.__aisZeroSniff) {
+        proto.open = function (_method, url) {
+          this.__aisZeroUrl = String(url || '');
+          return origOpen.apply(this, arguments);
+        };
+        proto.open.__aisZeroSniff = true;
+      }
+      if (typeof origSetHeader === 'function' && !origSetHeader.__aisZeroSniff) {
+        proto.setRequestHeader = function (name, value) {
+          if (String(name).toLowerCase() === 'x-goog-api-key') {
+            recordApiKeyCandidate(value);
+          }
+          return origSetHeader.apply(this, arguments);
+        };
+        proto.setRequestHeader.__aisZeroSniff = true;
+      }
+      if (typeof origSend === 'function' && !origSend.__aisZeroSniff) {
+        proto.send = function () {
+          const url = this.__aisZeroUrl || '';
+          if (/List(?:Available)?Models\b/i.test(url) && typeof this.addEventListener === 'function') {
+            this.addEventListener('load', () => {
+              try {
+                const raw = (this.responseType === '' || this.responseType === 'text') ? this.responseText : this.response;
+                const decoded = decodeModelsNetworkPayload(raw);
+                if (decoded) ingestModelsPayload(decoded);
+              } catch (_) {}
+            }, { once: true });
+          }
+          return origSend.apply(this, arguments);
+        };
+        proto.send.__aisZeroSniff = true;
+      }
+    }
+  }
+
+  function installTrustedInputTracker() {
+    if (typeof document === 'undefined' || document.__aisZeroTrustedTrack) return;
+    document.__aisZeroTrustedTrack = true;
+    const onInput = (ev) => {
+      if (ev && ev.isTrusted === true) state.seenTrustedInput = true;
+    };
+    for (const evt of ['keydown', 'pointerdown', 'mousedown', 'touchstart', 'input']) {
+      try { document.addEventListener(evt, onInput, { capture: true, passive: true }); } catch (_) {}
+    }
+  }
+
+  async function fetchModels() {
+    if (state.modelsFetched || state.modelsInFlight) return;
+    clearModelsRetryTimer();
+    ensureListModelsFallback();
+    if (!state.liveFy || !state.listModelsFn || !state.lmReqCls) return;
+    state.modelsInFlight = true;
+    state.modelsFetched = true;
+    try {
+      const resp = await state.listModelsFn(state.liveFy, new state.lmReqCls());
+      const out = ingestModelsPayload(resp);
+      if (!out || !out.length) {
+        throw new Error('Empty model list');
       }
     } catch (e) {
       state.modelsFetched = false;
       state.errorText = 'ListModels: ' + String(e?.message || e);
       Z.emit('rpc:status');
+      clearModelsRetryTimer();
+      if (state.modelsRetryCount < 3) {
+        const delay = state.modelsRetryCount === 0 ? 350 : 650;
+        state.modelsRetryCount++;
+        state.modelsNextRetryTs = Date.now() + delay;
+        modelsRetryTimer = setTimeout(() => {
+          modelsRetryTimer = null;
+          if (!state.modelsFetched && !state.modelsInFlight && Date.now() >= state.modelsNextRetryTs) {
+            fetchModels();
+          }
+        }, delay);
+      } else {
+        state.modelsNextRetryTs = Date.now() + 15000;
+      }
+    } finally {
+      state.modelsInFlight = false;
     }
   }
 
@@ -1039,9 +1644,15 @@
       try {
         const tok = await state.waaTokenFn(state.aa, dummyHash);
         const len = String(tok || '').length;
+        state.lastWaaTokenLen = len;
         if (!state.warmupBaseLen && len > 0) state.warmupBaseLen = len;
+        if (state.warmupBaseLen > 0 && len > 0) {
+          state.warmupDelta = Math.max(state.warmupDelta, len - state.warmupBaseLen);
+        }
+        const waaWarmed = state.warmupDelta >= 45 || len > 1530;
+        if (waaWarmed) state.waaConfirmedWarm = true;
         const elapsed = performance.now() - t0;
-        if ((state.warmupBaseLen > 0 && len >= state.warmupBaseLen + 45) || (elapsed > 6000 && len > 1530) || elapsed > 8500) {
+        if (waaWarmed || elapsed > 8500) {
           state.waaReady = true;
           state.errorText = '';
           wipeOriginalSite();
@@ -1774,14 +2385,35 @@
     return null;
   }
 
-  function buildGenerationConfig() {
+  function isThinkingOffError(err) {
+    if (!err) return false;
+    if (err.status === 400 || err.code === 3) return true;
+    const msg = String(err.details || err.message || err || '');
+    return /\b400\b|INVALID_ARGUMENT|invalid.*thinking|thinking.*(invalid|not.?support|unsupported|disabled)|budget.*0/i.test(msg);
+  }
+
+  function classifyWaa403(err, snapshot = state) {
+    if (!err) return { is403: false, isColdWaa: false, isRetryable: false };
+    const msg = String(err.details || err.message || err || '');
+    const is403 = err.status === 403 || err.code === 7 || /\b403\b|permission/i.test(msg);
+    if (!is403) return { is403: false, isColdWaa: false, isRetryable: false };
+    const warmupDelta = Number(snapshot?.warmupDelta || 0);
+    const tokenLen = Number(snapshot?.lastWaaTokenLen || 0);
+    const seenTrustedInput = Boolean(snapshot?.seenTrustedInput);
+    const waaWarmed = Boolean(snapshot?.waaConfirmedWarm) || warmupDelta >= 45 || tokenLen > 1530;
+    const isColdWaa = !seenTrustedInput && !waaWarmed;
+    return { is403: true, isColdWaa, isRetryable: !isColdWaa };
+  }
+
+  function buildGenerationConfig(modelId = null) {
     const prefs = Z.db.store.prefs;
-    const meta = getModelMeta(prefs.modelId);
+    const targetModelId = modelId || prefs.modelId;
+    const meta = getModelMeta(targetModelId);
     const maxTok = meta?.maxOutTokens || Math.max(1, Math.min(65536, Number(prefs.maxOutputTokens) || 65536));
     const temp = meta?.defaultTemp ?? 1;
     const topP = meta?.defaultTopP ?? 0.95;
-    const lvl = getEffectiveThinkingLevel(prefs.modelId);
-    const mr = getDefaultMediaResolutionForModel(prefs.modelId);
+    const lvl = getEffectiveThinkingLevel(targetModelId);
+    const mr = getDefaultMediaResolutionForModel(targetModelId);
     const cfg = [null, [], null, maxTok, temp, topP, 64];
     if (lvl && lvl !== 6) {
       while (cfg.length < 16) cfg.push(null);
@@ -2247,27 +2879,58 @@
           }
         };
 
+        let activeGenCfg = Array.isArray(genCfg) ? genCfg.slice() : buildGenerationConfig(usedModelId);
+        let activeThinkingLevel = getEffectiveThinkingLevel(usedModelId);
+        let thinkingFallbackUsed = false;
+
         const attemptRpc = async () => {
           const aaReady = getAaReadyPromise(state.aa);
           if (aaReady) await aaReady;
           const buildReq = (tok) => new state.reqCls(
             tools.length > 0
-              ? [usedModelId, jobContents, safety, genCfg, tok, sysPart, tools, null, null, null, true, null, null, reqCtx]
-              : [usedModelId, jobContents, safety, genCfg, tok, sysPart, [], null, null, null, true]
+              ? [usedModelId, jobContents, safety, activeGenCfg, tok, sysPart, tools, null, null, null, true, null, null, reqCtx]
+              : [usedModelId, jobContents, safety, activeGenCfg, tok, sysPart, [], null, null, null, true]
           );
           const req1 = buildReq(null);
           const hash = await state.zaFn(req1);
           const tok = await state.waaTokenFn(state.aa, hash);
+          state.lastWaaTokenLen = String(tok || '').length;
+          if (state.warmupBaseLen > 0 && state.lastWaaTokenLen > 0) {
+            state.warmupDelta = Math.max(state.warmupDelta, state.lastWaaTokenLen - state.warmupBaseLen);
+          }
+          if (state.warmupDelta >= 45 || state.lastWaaTokenLen > 1530) state.waaConfirmedWarm = true;
           const req2 = buildReq(tok);
 
           let lastSaveTs = performance.now();
+          const stallMs = Number(state.streamStallTimeoutMs) > 0 ? Number(state.streamStallTimeoutMs) : STREAM_STALL_TIMEOUT_MS;
           return new Promise((resolve, reject) => {
             if (masterJob.cancelled || sj.cancelled) { resolve(); return; }
             const st = state.liveFy.generateContent(req2, {});
             sj.stream = st;
             if (!dual) masterJob.stream = st;
+
+            let settled = false;
+            let stallTimer = null;
+            const clearStall = () => {
+              if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+            };
+            const armStall = () => {
+              clearStall();
+              stallTimer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                try { st?.cancel?.(); } catch (_) {}
+                const stallErr = new Error(`Stream stalled (no data for ${Math.round(stallMs / 1000)}s)`);
+                stallErr.noRetry = true;
+                stallErr.isStreamStall = true;
+                reject(stallErr);
+              }, stallMs);
+            };
+            armStall();
+
             st.on('data', (resp) => {
-              if (masterJob.cancelled || sj.cancelled) return;
+              if (settled || masterJob.cancelled || sj.cancelled) return;
+              armStall();
               const piece = parseChunkParts(resp);
               if (piece.toolCalls?.length) {
                 const gnd = ensureGroundingData();
@@ -2357,21 +3020,57 @@
                 lastSaveTs = now;
               }
             });
-            st.on('error', reject);
-            st.on('end', resolve);
+            st.on('error', (err) => {
+              clearStall();
+              if (settled) return;
+              settled = true;
+              reject(err);
+            });
+            st.on('end', () => {
+              clearStall();
+              if (settled) return;
+              settled = true;
+              resolve();
+            });
           });
         };
 
         try {
-          for (let attempt = 0; attempt < 3; attempt++) {
+          for (let attempt = 0; attempt < 4; attempt++) {
             try {
               await attemptRpc();
               break;
             } catch (err1) {
               if (masterJob.cancelled || sj.cancelled) break;
-              const s1 = String(err1?.message || err1);
-              const isPerm = s1.includes('403') || s1.includes('permission');
-              if (isPerm && attempt < 2) {
+              if (err1?.noRetry) throw err1;
+
+              const hasPartial = Boolean(modelMsg.text || modelMsg.thought || modelMsg.attachments?.length);
+              if (!thinkingFallbackUsed && activeThinkingLevel === 6 && !hasPartial && isThinkingOffError(err1)) {
+                thinkingFallbackUsed = true;
+                const meta = getModelMeta(usedModelId);
+                if (meta) meta.supportsThinkingOff = false;
+                state.thinkingOffUnsupportedModels.add(usedModelId);
+                activeThinkingLevel = 4;
+                if (!Array.isArray(activeGenCfg)) activeGenCfg = buildGenerationConfig(usedModelId);
+                while (activeGenCfg.length < 16) activeGenCfg.push(null);
+                activeGenCfg[16] = [true, null, null, 4];
+                state.statusTone = 'wait';
+                state.statusText = 'Thinking OFF unsupported — retrying as Minimal...';
+                Z.emit('rpc:status');
+                continue;
+              }
+
+              const waaCls = classifyWaa403(err1);
+              if (waaCls.is403 && waaCls.isColdWaa) {
+                err1.isColdWaa = true;
+                err1.noRetry = true;
+                state.statusTone = 'err';
+                state.statusText = 'Cold WAA (403) — interact with page and retry';
+                Z.emit('rpc:status');
+                throw err1;
+              }
+
+              if (waaCls.is403 && waaCls.isRetryable && attempt < 2) {
                 state.statusTone = 'wait';
                 state.statusText = `Warming up WAA — retrying (${attempt + 1}/2)...`;
                 Z.emit('rpc:status');
@@ -2641,7 +3340,7 @@
       [null, null, 9, 5],
       [null, null, 10, 5],
     ];
-    const genCfg = Array.isArray(generationConfig) ? generationConfig : [null, null, null, null, 1, 0.95, 64];
+    const genCfg = Array.isArray(generationConfig) ? generationConfig.slice() : [null, null, null, null, 1, 0.95, 64];
     const toolList = Array.isArray(tools) ? tools : [];
 
     const out = {
@@ -2656,6 +3355,7 @@
       blockLabel: '',
     };
     const seenImgSigs = new Set();
+    let thinkingFallbackUsed = false;
 
     const attemptOnce = async () => {
       const aaReady = getAaReadyPromise(state.aa);
@@ -2670,25 +3370,55 @@
       const req1 = buildReq(null);
       const hash = await state.zaFn(req1);
       const tok = await state.waaTokenFn(state.aa, hash);
+      state.lastWaaTokenLen = String(tok || '').length;
+      if (state.warmupBaseLen > 0 && state.lastWaaTokenLen > 0) {
+        state.warmupDelta = Math.max(state.warmupDelta, state.lastWaaTokenLen - state.warmupBaseLen);
+      }
+      if (state.warmupDelta >= 45 || state.lastWaaTokenLen > 1530) state.waaConfirmedWarm = true;
       const req2 = buildReq(tok);
 
+      const stallMs = Number(state.streamStallTimeoutMs) > 0 ? Number(state.streamStallTimeoutMs) : STREAM_STALL_TIMEOUT_MS;
       return new Promise((resolve, reject) => {
         if (signal?.aborted) {
           reject(new DOMException('Aborted', 'AbortError'));
           return;
         }
         const st = state.liveFy.generateContent(req2, {});
+        let settled = false;
+        let stallTimer = null;
+        const clearStall = () => {
+          if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+        };
         const onAbort = () => {
+          clearStall();
+          if (settled) return;
+          settled = true;
           try { st?.cancel?.(); } catch (_) {}
           reject(new DOMException('Aborted', 'AbortError'));
         };
         if (signal) signal.addEventListener('abort', onAbort, { once: true });
         const cleanup = () => {
+          clearStall();
           if (signal) signal.removeEventListener('abort', onAbort);
         };
+        const armStall = () => {
+          clearStall();
+          stallTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try { st?.cancel?.(); } catch (_) {}
+            const stallErr = new Error(`Stream stalled (no data for ${Math.round(stallMs / 1000)}s)`);
+            stallErr.noRetry = true;
+            stallErr.isStreamStall = true;
+            reject(stallErr);
+          }, stallMs);
+        };
+        armStall();
 
         st.on('data', (resp) => {
-          if (signal?.aborted) return;
+          if (settled || signal?.aborted) return;
+          armStall();
           const piece = parseChunkParts(resp);
           if (piece.thought) out.thought += piece.thought;
           if (piece.text) out.text += piece.text;
@@ -2716,21 +3446,34 @@
             try { onChunk(piece, out); } catch (_) {}
           }
         });
-        st.on('error', (err) => { cleanup(); reject(err); });
-        st.on('end', () => { cleanup(); resolve(); });
+        st.on('error', (err) => { cleanup(); if (!settled) { settled = true; reject(err); } });
+        st.on('end', () => { cleanup(); if (!settled) { settled = true; resolve(); } });
       });
     };
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
         await attemptOnce();
         break;
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) throw err;
-        const msg = String(err?.details || err?.message || err);
-        const isPerm = msg.includes('403') || msg.includes('permission');
+        if (err?.noRetry) throw err;
         const hasPartial = out.images.length > 0 || out.audios.length > 0 || out.text.length > 0;
-        if (isPerm && !hasPartial && attempt < 2) {
+        if (!thinkingFallbackUsed && genCfg[16]?.[3] === 6 && !hasPartial && isThinkingOffError(err)) {
+          thinkingFallbackUsed = true;
+          const meta = getModelMeta(modelId);
+          if (meta) meta.supportsThinkingOff = false;
+          state.thinkingOffUnsupportedModels.add(modelId);
+          genCfg[16] = [true, null, null, 4];
+          continue;
+        }
+        const waaCls = classifyWaa403(err);
+        if (waaCls.is403 && waaCls.isColdWaa) {
+          err.isColdWaa = true;
+          err.noRetry = true;
+          throw err;
+        }
+        if (waaCls.is403 && waaCls.isRetryable && !hasPartial && attempt < 2) {
           await new Promise(r => setTimeout(r, attempt === 0 ? 1200 : 2200));
           out.text = '';
           out.thought = '';
@@ -2764,18 +3507,133 @@
     return /\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit|too many/i.test(msg);
   }
 
+  function parseSapisidCookies(cookieStr) {
+    const raw = typeof cookieStr === 'string'
+      ? cookieStr
+      : (typeof document !== 'undefined' ? String(document.cookie || '') : '');
+    const map = Object.create(null);
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) map[k] = v;
+    }
+    return map;
+  }
+
+  async function sha1Hex(text) {
+    if (!globalThis.crypto?.subtle?.digest) return '';
+    const buf = new TextEncoder().encode(String(text));
+    const digest = await globalThis.crypto.subtle.digest('SHA-1', buf);
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return hex;
+  }
+
+  async function computeSapisidHash(cookieStr = null, origin = null, tsSec = Math.floor(Date.now() / 1000)) {
+    const cookies = parseSapisidCookies(cookieStr);
+    const targetOrigin = origin || (typeof window !== 'undefined' && window.location?.origin) || 'https://aistudio.google.com';
+    const primary = cookies.SAPISID || cookies['__Secure-3PAPISID'] || cookies['__Secure-1PAPISID'] || '';
+    if (!primary) return null;
+    const primaryHex = await sha1Hex(`${tsSec} ${primary} ${targetOrigin}`);
+    if (!primaryHex) return null;
+    const parts = [`SAPISIDHASH ${tsSec}_${primaryHex}`];
+    if (cookies['__Secure-1PAPISID']) {
+      const h1 = await sha1Hex(`${tsSec} ${cookies['__Secure-1PAPISID']} ${targetOrigin}`);
+      if (h1) parts.push(`SAPISID1PHASH ${tsSec}_${h1}`);
+    }
+    if (cookies['__Secure-3PAPISID']) {
+      const h3 = await sha1Hex(`${tsSec} ${cookies['__Secure-3PAPISID']} ${targetOrigin}`);
+      if (h3) parts.push(`SAPISID3PHASH ${tsSec}_${h3}`);
+    }
+    return parts.join(' ');
+  }
+
+  function getApiKeyCandidates() {
+    const out = [];
+    const pushKey = (k) => {
+      const s = typeof k === 'string' ? k.trim() : '';
+      if (s && !out.includes(s)) out.push(s);
+    };
+    try { pushKey(globalThis.WIZ_global_data?.WIu0Nc); } catch (_) {}
+    try { pushKey(typeof window !== 'undefined' ? window.WIZ_global_data?.WIu0Nc : ''); } catch (_) {}
+    for (const k of state.sniffedApiKeys || []) pushKey(k);
+    try {
+      const md = state.aa?.getMetadata?.();
+      if (md && typeof md === 'object') {
+        pushKey(md['X-Goog-Api-Key'] || md['x-goog-api-key']);
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  async function countTokensDirectRest(chunkStr, role, modelId) {
+    const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
+      ? window.fetch
+      : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+    if (!fetchFn) return null;
+    const authHeader = await computeSapisidHash();
+    const apiKeys = getApiKeyCandidates();
+    if (!authHeader || !apiKeys.length) return null;
+
+    const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
+    const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
+
+    for (const apiKey of apiKeys) {
+      let res;
+      try {
+        res = await fetchFn(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json+protobuf',
+            'X-Goog-Api-Key': apiKey,
+            'Authorization': authHeader,
+          },
+          body,
+        });
+      } catch (_) {
+        continue;
+      }
+      if (!res) continue;
+      if (res.status === 401 || res.status === 403) continue;
+      if (res.status === 429) {
+        const e = new Error('RATE_LIMIT_429');
+        e.isRateLimit = true;
+        throw e;
+      }
+      if (!res.ok) continue;
+      try {
+        const rawText = await res.text();
+        const parsed = parseJsonWireRaw(rawText);
+        const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
+        const num = Number(val);
+        if (Number.isFinite(num) && num >= 0) return Math.round(num);
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async function countTokensExact(text, role = 'user', modelId = null) {
     const ns = state.ns || window.default_MakerSuite;
     if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey)) scanNs(ns);
-    if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey) return null;
+    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
+      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
+      hydrateModelProtos();
+    }
     const str = String(text ?? '');
     if (!str.trim()) return 0;
-    const mid = modelId || Z.db?.store?.prefs?.modelId;
+    const mid = modelId || Z.db?.store?.prefs?.modelId || 'models/gemini-2.5-flash';
     let mProto = state.modelProtos.get(mid);
     if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
-    if (!mProto) return null;
 
     const countChunk = async (chunkStr) => {
+      const restCount = await countTokensDirectRest(chunkStr, role, mid);
+      if (restCount !== null) return restCount;
+
+      if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey || !mProto) return null;
       const chunk = {
         id: 'ct_' + Math.random().toString(36).slice(2, 8),
         role: role === 'model' ? 'model' : 'user',
@@ -2841,6 +3699,10 @@
   async function countMediaTokensExact(att, modelId = null) {
     const ns = state.ns || window.default_MakerSuite;
     if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey || !state.ctDriveKeySet || !state.ctYtMetaKeysSet)) scanNs(ns);
+    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
+      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
+      hydrateModelProtos();
+    }
     if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey) return null;
     const k = String(att?.kind || '');
     if (!att || (k !== 'image' && k !== 'pdf' && k !== 'video' && k !== 'audio' && k !== 'youtube')) return null;
@@ -3082,9 +3944,25 @@
     getAccountInfo,
     buildSwitchAccountUrl,
     fetchModels,
+    ensureListModelsFallback,
+    resolveGmDescCodec,
+    decodeGrpcWebBase64Frames,
+    decodeModelsNetworkPayload,
+    filterParsedModels,
+    hydrateModelProtos,
+    ingestModelsPayload,
+    computeSapisidHash,
+    getApiKeyCandidates,
+    countTokensDirectRest,
+    classifyWaa403,
+    isThinkingOffError,
+    scanNs,
+    stopHookScanTimer,
     findFyRpcMethod,
     diagnoseGoogleDeps,
   };
+  installPassiveNetworkSniffer();
+  installTrustedInputTracker();
   installNsTrap();
 })();
 

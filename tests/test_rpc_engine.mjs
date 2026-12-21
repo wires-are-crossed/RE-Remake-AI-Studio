@@ -1,0 +1,863 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const CORE_00_PATH = path.join(ROOT_DIR, 'core', 'modules', '00_core.js');
+const RPC_03_PATH = path.join(ROOT_DIR, 'core', 'modules', '03_rpc_engine.js');
+
+const CORE_00_SRC = fs.readFileSync(CORE_00_PATH, 'utf8');
+const RPC_03_SRC = fs.readFileSync(RPC_03_PATH, 'utf8');
+
+function createRpcHarness({
+  cookie = '',
+  wizGlobalData = {},
+  fetchImpl = null,
+  enableIntervals = false,
+} = {}) {
+  const docListeners = new Map();
+  const storage = new Map();
+  const intervals = [];
+
+  const mockDocument = {
+    cookie,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchMockEvent(type, ev) {
+      for (const fn of docListeners.get(type) || []) fn(ev);
+    },
+    querySelectorAll() {
+      return [];
+    },
+    getElementById() {
+      return null;
+    },
+  };
+
+  class MockXMLHttpRequest {
+    open(method, url) {
+      this._method = method;
+      this._url = url;
+    }
+    setRequestHeader(name, value) {
+      this._headers = this._headers || {};
+      this._headers[name] = value;
+    }
+    addEventListener(ev, fn) {
+      this._listeners = this._listeners || {};
+      this._listeners[ev] = this._listeners[ev] || [];
+      this._listeners[ev].push(fn);
+    }
+    send() {}
+    emitLoad(responseText, responseType = '') {
+      this.responseType = responseType;
+      this.responseText = responseText;
+      this.response = responseText;
+      for (const fn of this._listeners?.load || []) fn();
+    }
+  }
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Set,
+    Map,
+    WeakSet,
+    RegExp,
+    Error,
+    DOMException: globalThis.DOMException || Error,
+    Promise,
+    Uint8Array,
+    ArrayBuffer,
+    TextEncoder,
+    TextDecoder,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    crypto: globalThis.crypto || crypto.webcrypto,
+    performance: { now: () => Date.now() },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      if (!enableIntervals) return 1;
+      const id = setInterval(fn, ms);
+      intervals.push(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      clearInterval(id);
+    },
+    Node: function Node() {},
+    document: mockDocument,
+    XMLHttpRequest: MockXMLHttpRequest,
+    WIZ_global_data: wizGlobalData,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    fetch: fetchImpl || (async () => ({ ok: false, status: 404, text: async () => '' })),
+    getAllAngularTestabilities: () => [],
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(CORE_00_SRC, ctx, { filename: '00_core.js' });
+
+  const Z = sandbox.__aisZero;
+  const prefs = {
+    modelId: 'models/gemini-2.5-flash',
+    maxOutputTokens: 8192,
+    thinkingLevel: null,
+    thinkingLevelsByModel: {},
+  };
+  const activeChat = { id: 'chat_1', title: 'Test', systemPromptId: null };
+  const activeMessages = [
+    { id: 'u1', role: 'user', text: 'Hello', attachments: [] },
+  ];
+  Z.db = {
+    store: { ready: true, prefs },
+    async initDb() { return true; },
+    getActiveChat: () => activeChat,
+    async loadChatBody() { return activeMessages; },
+    getActiveSystemPrompt: () => null,
+    markPrefsDirty() {},
+    markChatDirty() {},
+    getDraftAttachments: () => [],
+    setChatDraft() {},
+    setDraftAttachments() {},
+  };
+  Z.uiRefs = {};
+  Z.uiState = {};
+
+  vm.runInContext(RPC_03_SRC, ctx, { filename: '03_rpc_engine.js' });
+
+  const cleanup = () => {
+    Z.rpc.stopHookScanTimer();
+    for (const id of intervals) clearInterval(id);
+  };
+
+  return { sandbox, ctx, Z, rpc: Z.rpc, mockDocument, MockXMLHttpRequest, prefs, activeMessages, cleanup };
+}
+
+function makeSampleModelRow(id, {
+  name = id.replace(/^models\//, ''),
+  cats = [17],
+  retiredFlag = 0,
+  thinkingLevels = [4, 1, 2, 3],
+  defaultThinking = 2,
+  caps = [43],
+} = {}) {
+  const row = [];
+  row[0] = id;
+  row[3] = name;
+  row[5] = 1048576;
+  row[6] = 65536;
+  row[7] = ['generateContent'];
+  row[8] = 1;
+  row[9] = 0.95;
+  row[27] = retiredFlag;
+  row[71] = [null, null, null, null, null, defaultThinking, thinkingLevels];
+  row[74] = cats;
+  if (caps.length) {
+    row[50] = caps.map((c) => [c, 1]);
+  }
+  return row;
+}
+
+function encodeGrpcWebBase64Frame(jsonStr, flag = 0x00) {
+  const payload = Buffer.from(jsonStr, 'utf8');
+  const header = Buffer.alloc(5);
+  header[0] = flag;
+  header.writeUInt32BE(payload.length, 1);
+  return Buffer.concat([header, payload]).toString('base64');
+}
+
+test('Hardening #1: resolveGmDescCodec finds obfuscated serializer/deserializer without .J/.aa and preserves Model protos', async () => {
+  const { rpc, cleanup } = createRpcHarness();
+  try {
+    class GetModelReq {
+      serialize() { return ['req-ok']; }
+    }
+    class ModelProto {
+      constructor(arr) { this._arr = arr; }
+      getName() { return this._arr[0]; }
+      static deserializeCustom(str) {
+        const parsed = typeof str === 'string' ? JSON.parse(str) : str;
+        return new ModelProto(parsed);
+      }
+    }
+    // Note obfuscated property names zSer / wDes (NOT .J / .aa)
+    function ClosureMethodDesc(a, b, c, d, e) {
+      this.name = a;
+      this.requestType = b;
+      this.responseType = c;
+      this.zSer = d;
+      this.wDes = e;
+    }
+    const gmDesc = new ClosureMethodDesc(
+      'google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetModel',
+      GetModelReq,
+      ModelProto,
+      (r) => r.serialize(),
+      (raw) => ModelProto.deserializeCustom(raw)
+    );
+
+    const codec = rpc.resolveGmDescCodec(gmDesc);
+    assert.equal(typeof codec.serializerFn, 'function');
+    assert.equal(typeof codec.deserializerFn, 'function');
+    assert.deepEqual(codec.serializerFn(new GetModelReq()), ['req-ok']);
+    const sampleProto = codec.deserializerFn('["models/gemini-2.5-flash"]');
+    assert.ok(sampleProto instanceof ModelProto);
+    assert.equal(sampleProto.getName(), 'models/gemini-2.5-flash');
+
+    // Also test ensureListModelsFallback using this obfuscated gmDesc
+    const captured = [];
+    const ns = {
+      dy(ey, url, req, md, desc) {
+        captured.push({ ey, url, req, desc });
+        return Promise.resolve([
+          [
+            makeSampleModelRow('models/gemini-2.5-flash'),
+            makeSampleModelRow('models/gemini-2.5-pro'),
+          ],
+        ]);
+      },
+    };
+    function FyClient() {
+      this.F = { token: 'ey1' };
+      this.H = 'https://alkalimakersuite-pa.clients6.google.com/';
+    }
+    FyClient.prototype.getModel = function (a, b) {
+      return _.dy(this.F, this.H + '/$rpc/GetModel', a, b, gmDesc);
+    };
+    // Make `_.dy` reachable inside vm sandbox by binding on ns/prototype via helper
+    rpc.state.ns = ns;
+    rpc.state.dyKey = 'dy';
+    rpc.state.dyFn = ns.dy;
+    rpc.state.gmDesc = gmDesc;
+    rpc.state.ey = { token: 'ey1' };
+    rpc.state.eyProp = 'F';
+    rpc.state.urlProp = 'H';
+    rpc.state.baseUrl = 'https://alkalimakersuite-pa.clients6.google.com/';
+    rpc.state.liveFy = new FyClient();
+
+    assert.equal(rpc.ensureListModelsFallback(), true);
+    await rpc.fetchModels();
+
+    assert.equal(captured.length, 1);
+    assert.equal(
+      captured[0].url,
+      'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels'
+    );
+    assert.equal(rpc.state.models.length, 2);
+    const savedProto = rpc.state.modelProtos.get('models/gemini-2.5-flash');
+    assert.ok(savedProto instanceof ModelProto);
+
+    // Confirm countTokensExact fallback uses preserved Model proto instance
+    rpc.state.countTokensFn = async (_caller, _chunk, mProto) => {
+      assert.ok(mProto instanceof ModelProto);
+      return 42;
+    };
+    rpc.state.ctClientProp = 'Ra';
+    rpc.state.ctTypeKey = 'Bb';
+    const tokCount = await rpc.countTokensExact('Hello world', 'user', 'models/gemini-2.5-flash');
+    assert.equal(tokCount, 42);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening #2 & #3 & #4 & #5: findFyRpcMethod priority, safe transport-less getModel probe, lmReqCls guard, URL norm & ArrayBuffer parseRaw', async () => {
+  const { sandbox, rpc, cleanup } = createRpcHarness();
+  try {
+    // Hardening #4: scanNs must NOT match .resolve()...entries() when listModelsKey is empty
+    class UnrelatedReq {}
+    class UnrelatedHolder {
+      unrelated() {
+        return Promise.resolve().then(() => new UnrelatedReq()).then(() => [].entries());
+      }
+    }
+    rpc.scanNs({ UnrelatedReq, UnrelatedHolder });
+    assert.equal(rpc.state.lmReqCls, null);
+
+    // Hardening #2: findFyRpcMethod('ListModels') takes precedence over GetModel synthesis
+    let directCalled = 0;
+    class DirectLmReq {}
+    class DirectModelProto {
+      constructor(a) { this._a = a; }
+      getName() { return this._a[0]; }
+    }
+    function DirectFy() {
+      this.F = { ey: 1 };
+      this.H = 'https://alkalimakersuite-pa.clients6.google.com';
+    }
+    DirectFy.prototype.listModelsDirect = function (req) {
+      directCalled++;
+      assert.ok(req instanceof DirectLmReq);
+      return Promise.resolve([[makeSampleModelRow('models/gemini-2.5-flash'), makeSampleModelRow('models/gemini-2.5-pro')]]);
+    };
+    DirectFy.prototype.listModelsDirect = function (req, md) {
+      const marker = 'MakerSuiteService/ListModels';
+      void marker;
+      directCalled++;
+      return Promise.resolve([[makeSampleModelRow('models/gemini-2.5-flash'), makeSampleModelRow('models/gemini-2.5-pro')]]);
+    };
+    rpc.state.fyCls = DirectFy;
+    rpc.state.liveFy = new DirectFy();
+    rpc.state.lmReqCls = DirectLmReq;
+    rpc.state.modelProtoCls = DirectModelProto;
+    rpc.state.qmFn = (resp, Cls) => resp[0].map((r) => new Cls(r));
+    assert.equal(rpc.ensureListModelsFallback(), true);
+    await rpc.fetchModels();
+    assert.equal(directCalled, 1);
+
+    // Also test direct ListModels without getModel + without clobbering direct lmReqCls when gmDesc exists
+    const { rpc: rpcDir, cleanup: cleanupDir } = createRpcHarness();
+    try {
+      class DirectOnlyReq {}
+      class GmFallbackReq {}
+      class GmModelProto { constructor(a) { this._a = a; } getName() { return this._a[0]; } }
+      function DirectOnlyFy() {}
+      DirectOnlyFy.prototype.listModels = function () {
+        const marker = 'MakerSuiteService/ListModels';
+        void marker;
+        return Promise.resolve([[]]);
+      };
+      rpcDir.state.fyCls = DirectOnlyFy;
+      rpcDir.state.liveFy = new DirectOnlyFy();
+      rpcDir.state.lmReqCls = DirectOnlyReq;
+      assert.equal(rpcDir.ensureListModelsFallback(), true);
+      assert.equal(rpcDir.state.lmReqCls, DirectOnlyReq);
+
+      // Even if gmDesc is probed while directLm already set lmReqCls, gmDesc must NOT overwrite DirectOnlyReq
+      rpcDir.state.gmDesc = {
+        name: 'MakerSuiteService/GetModel',
+        requestType: GmFallbackReq,
+        responseType: GmModelProto,
+        ser: (r) => r.serialize(),
+        des: (x) => new GmModelProto(x),
+        constructor: function C(a, b, c, d, e) { this.name = a; this.requestType = b; this.responseType = c; this.ser = d; this.des = e; },
+      };
+      DirectOnlyFy.prototype.getModel = function () {};
+      assert.equal(rpcDir.ensureListModelsFallback(), true);
+      assert.equal(rpcDir.state.lmReqCls, DirectOnlyReq);
+    } finally {
+      cleanupDir();
+    }
+
+    // Hardening #3 & #5: Safe getModel probe rejects non-_. calls and uses transport-less dummy with catch
+    const { rpc: rpc2, sandbox: sb2, ctx: ctx2, cleanup: cleanup2 } = createRpcHarness();
+    try {
+      let unhandledCount = 0;
+      const onUnhandled = () => { unhandledCount++; };
+      process.on('unhandledRejection', onUnhandled);
+
+      vm.runInContext(`
+        var __probedReceiver = null;
+        var __sentArgs = null;
+        var _ = {
+          dyFnProbe(_ey, _url, _req, _md, _d) {
+            __sentArgs = { ey: _ey, url: _url, req: _req, desc: _d };
+            return Promise.reject(new Error('probe rejection'));
+          }
+        };
+        function ReqCtor() { this.serialize = () => []; }
+        function RespCtor(a) { this._a = a; }
+        function DescCtor(name, reqT, respT, ser, des) {
+          this.name = name; this.requestType = reqT; this.responseType = respT; this.s = ser; this.d = des;
+        }
+        var __gmDesc2 = new DescCtor('MakerSuiteService/GetModel', ReqCtor, RespCtor, (r) => r.serialize(), (x) => new RespCtor(x));
+        function FyNoUnderscore() {
+          this.F = { liveEy: true };
+          this.H = 'https://alkalimakersuite-pa.clients6.google.com/';
+        }
+        FyNoUnderscore.prototype.getModel = function () {
+          return localDy(this.F);
+        };
+        var __fyNoUnderscore = new FyNoUnderscore();
+        function FyWithUnderscore() {
+          this.F = { liveEy: true };
+          this.H = 'https://alkalimakersuite-pa.clients6.google.com///';
+        }
+        FyWithUnderscore.prototype.getModel = function (a, b) {
+          __probedReceiver = this;
+          return _.dyFnProbe(this.F, this.H + '/$rpc/GetModel', a, b, __gmDesc2);
+        };
+        var __fyWithUnderscore = new FyWithUnderscore();
+      `, ctx2);
+
+      rpc2.state.ns = sb2._;
+      rpc2.state.eyProp = 'F';
+      rpc2.state.urlProp = 'H';
+      rpc2.state.liveFy = sb2.__fyNoUnderscore;
+      assert.equal(rpc2.ensureListModelsFallback(), false);
+
+      rpc2.state.liveFy = sb2.__fyWithUnderscore;
+      rpc2.state.ey = { liveEy: true };
+      rpc2.state.baseUrl = 'https://alkalimakersuite-pa.clients6.google.com///';
+      assert.equal(rpc2.ensureListModelsFallback(), true);
+      assert.equal(Object.prototype.hasOwnProperty.call(sb2.__probedReceiver, 'F'), false);
+      assert.equal(sb2.__probedReceiver.F, undefined);
+      assert.equal(sb2.__probedReceiver.H, undefined);
+
+      await new Promise((r) => setTimeout(r, 20));
+      process.off('unhandledRejection', onUnhandled);
+      assert.equal(unhandledCount, 0);
+
+      // Hardening #5: URL normalization & ArrayBuffer parseRaw
+      assert.equal(rpc2.state.lmReqCls, sb2.ReqCtor);
+      await rpc2.state.listModelsFn(sb2.__fyWithUnderscore).catch(() => {});
+      assert.equal(
+        sb2.__sentArgs.url,
+        'https://alkalimakersuite-pa.clients6.google.com/$rpc/MakerSuiteService/ListModels'
+      );
+
+      const abPayload = new TextEncoder().encode(")]}'\n" + JSON.stringify([[makeSampleModelRow('models/gemini-2.5-flash')]])).buffer;
+      const decodedAb = rpc2.decodeModelsNetworkPayload(abPayload);
+      assert.ok(Array.isArray(decodedAb));
+      assert.equal(decodedAb[0][0][0], 'models/gemini-2.5-flash');
+    } finally {
+      cleanup2();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening #6 & RP #1: hookScanTimer backoff, modelsRetryCount (350/650ms max 3), passive fetch/XHR gRPC-web base64 sniffer & dyFn capture', async () => {
+  // 1. Test gRPC-web 5-byte base64 frame decoding (including concatenated frames)
+  const { rpc, MockXMLHttpRequest, sandbox, cleanup } = createRpcHarness();
+  try {
+    const f1 = encodeGrpcWebBase64Frame(JSON.stringify([[
+      makeSampleModelRow('models/gemini-2.5-flash'),
+      makeSampleModelRow('models/gemini-2.5-pro'),
+    ]]));
+    const f2 = encodeGrpcWebBase64Frame(JSON.stringify({ trailer: 'grpc-status: 0' }), 0x80);
+    const combinedB64 = f1 + f2;
+
+    const frames = rpc.decodeGrpcWebBase64Frames(combinedB64);
+    assert.equal(frames.length, 1); // trailer (0x80) ignored, data frame (0x00) parsed
+    assert.equal(frames[0][0][0][0], 'models/gemini-2.5-flash');
+
+    // 2. Test passive XHR sniffer on ListAvailableModels with gRPC-web base64 payload + X-Goog-Api-Key capture
+    const xhr = new MockXMLHttpRequest();
+    xhr.open('POST', 'https://alkalimakersuite-pa.clients6.google.com/$rpc/MakerSuiteService/ListAvailableModels');
+    xhr.setRequestHeader('X-Goog-Api-Key', 'AIzaSySniffedXhrKey');
+    xhr.send();
+    xhr.emitLoad(combinedB64);
+
+    assert.ok(rpc.getApiKeyCandidates().includes('AIzaSySniffedXhrKey'));
+    assert.equal(rpc.state.models.length, 2);
+    assert.equal(rpc.state.modelsFetched, true);
+
+    // 3. Test passive fetch sniffer with JSON + XSSI prefix
+    const { rpc: rpcFetch, sandbox: sbFetch, cleanup: cleanupFetch } = createRpcHarness({
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        clone() { return this; },
+        async text() {
+          return ")]}'\n" + JSON.stringify([[
+            makeSampleModelRow('models/gemini-2.5-flash'),
+            makeSampleModelRow('models/gemini-2.5-pro'),
+          ]]);
+        },
+      }),
+    });
+    try {
+      await sbFetch.fetch('https://alkalimakersuite-pa.clients6.google.com/$rpc/MakerSuiteService/ListModels', {
+        headers: { 'x-goog-api-key': 'AIzaSySniffedFetchKey' },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(rpcFetch.getApiKeyCandidates().includes('AIzaSySniffedFetchKey'));
+      assert.equal(rpcFetch.state.models.length, 2);
+    } finally {
+      cleanupFetch();
+    }
+
+    // 4. Test dyFn capture inside getModel via scanNs()
+    const { rpc: rpcDy, sandbox: sbDy, ctx: ctxDy, cleanup: cleanupDy } = createRpcHarness();
+    try {
+      vm.runInContext(`
+        var _ = {
+          dy(ey, url, req, md, desc) { return Promise.resolve(null); }
+        };
+        function ReqM() { this.serialize = () => []; }
+        function RespM(a) { this._a = a; }
+        function DescM(name, reqT, respT, ser, des) {
+          this.name = name; this.requestType = reqT; this.responseType = respT; this.ser = ser; this.des = des;
+        }
+        var __gmDescDy = new DescM('MakerSuiteService/GetModel', ReqM, RespM, (r) => r.serialize(), (x) => new RespM(x));
+        function FyDy() {
+          this.F = { ey: 1 };
+          this.H = 'https://alkalimakersuite-pa.clients6.google.com';
+        }
+        FyDy.prototype.getModel = function (a, b) {
+          return _.dy(this.F, this.H + '/$rpc/MakerSuiteService/GetModel', a, b, __gmDescDy);
+        };
+        FyDy.prototype.generateContent = function () {
+          return this.F.serverStreaming(this.H + '/$rpc/MakerSuiteService/GenerateContent');
+        };
+        var __nsDy = { dy: _.dy, FyDy };
+        _.dy = function () { return __nsDy.dy.apply(this, arguments); };
+        var __fyDyInst = new FyDy();
+      `, ctxDy);
+
+      rpcDy.scanNs(sbDy.__nsDy);
+      await sbDy.__fyDyInst.getModel(null, {});
+      assert.equal(rpcDy.state.dyKey, 'dy');
+      assert.ok(rpcDy.state.capturedRpcMeta.GetModel);
+      assert.match(rpcDy.state.capturedRpcMeta.GetModel.url, /MakerSuiteService\/GetModel$/);
+      assert.equal(rpcDy.state.capturedRpcMeta.GetModel.reqCtor, sbDy.ReqM);
+      assert.equal(typeof rpcDy.state.capturedRpcMeta.GetModel.respParser, 'function');
+    } finally {
+      cleanupDy();
+    }
+
+    // 5. Test passive XHR sniff before qmFn/modelProtoCls -> deferred state.modelProtos hydration for countTokensExact & countMediaTokensExact
+    const { rpc: rpcDef, MockXMLHttpRequest: MockXhrEarly, cleanup: cleanupDef } = createRpcHarness({ enableIntervals: true });
+    try {
+      class DeferredModelProto {
+        constructor(arr) { this._arr = arr; }
+        getName() { return this._arr[0]; }
+      }
+      const earlyB64 = encodeGrpcWebBase64Frame(JSON.stringify([[
+        makeSampleModelRow('models/gemini-2.5-flash'),
+        makeSampleModelRow('models/gemini-2.5-pro'),
+      ]]));
+      const xhrEarly = new MockXhrEarly();
+      xhrEarly.open('POST', 'https://alkalimakersuite-pa.clients6.google.com/$rpc/MakerSuiteService/ListModels');
+      xhrEarly.send();
+      xhrEarly.emitLoad(earlyB64);
+
+      assert.equal(rpcDef.state.modelsFetched, true);
+      assert.equal(rpcDef.state.models.length, 2);
+      assert.equal(rpcDef.state.modelProtos.size, 0);
+      assert.ok(rpcDef.state.lastRawModelsPayload);
+
+      // Now qmFn, modelProtoCls, and countTokensFn become available -> lazy hydration on countTokensExact & countMediaTokensExact!
+      rpcDef.state.liveFy = { ok: true };
+      rpcDef.state.qmFn = (resp, Cls) => resp[0].map((r) => new Cls(r));
+      rpcDef.state.modelProtoCls = DeferredModelProto;
+      rpcDef.state.ctClientProp = 'Ra';
+      rpcDef.state.ctTypeKey = 'Bb';
+      rpcDef.state.countTokensFn = async (_caller, chunk, mProto) => {
+        assert.ok(mProto instanceof DeferredModelProto);
+        return chunk.text ? 33 : 222;
+      };
+
+      const lazyTextTok = await rpcDef.countTokensExact('Hello deferred', 'user', 'models/gemini-2.5-flash');
+      assert.equal(lazyTextTok, 33);
+      assert.equal(rpcDef.state.modelProtos.size, 2);
+      assert.ok(rpcDef.state.modelProtos.get('models/gemini-2.5-flash') instanceof DeferredModelProto);
+
+      const lazyMediaTok = await rpcDef.countMediaTokensExact({
+        kind: 'image',
+        mimeType: 'image/png',
+        size: 512,
+        base64: 'AAAA',
+      }, 'models/gemini-2.5-flash');
+      assert.equal(lazyMediaTok, 222);
+
+      // Also confirm hookScanTimer hydrates cleared modelProtos once qmFn & modelProtoCls exist
+      rpcDef.state.modelProtos.clear();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(rpcDef.state.modelProtos.size, 2);
+    } finally {
+      cleanupDef();
+    }
+
+    // 6. Test modelsRetryCount backoff (350ms / 650ms, max 3 attempts) & single timer guard
+    const { rpc: rpcRetry, cleanup: cleanupRetry } = createRpcHarness();
+    try {
+      let attempts = 0;
+      rpcRetry.state.liveFy = {};
+      rpcRetry.state.lmReqCls = function () {};
+      rpcRetry.state.listModelsFn = async () => {
+        attempts++;
+        throw new Error('Transient RPC failure');
+      };
+      await rpcRetry.fetchModels();
+      assert.equal(attempts, 1);
+      assert.equal(rpcRetry.state.modelsRetryCount, 1);
+      assert.ok(rpcRetry.state.modelsNextRetryTs > Date.now() + 200);
+
+      // Simulate retry exhaustion -> cooldown set to ~15000ms
+      rpcRetry.state.modelsRetryCount = 3;
+      await rpcRetry.fetchModels();
+      assert.ok(rpcRetry.state.modelsNextRetryTs > Date.now() + 10000);
+    } finally {
+      cleanupRetry();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('RP #2: Direct REST CountTokens with SAPISIDHASH, 401/403 key rotation, countTokensFn fallback & countMediaTokensExact', async () => {
+  const fetchCalls = [];
+  const { rpc, cleanup } = createRpcHarness({
+    cookie: 'SID=abc; __Secure-3PAPISID=secret3p; SAPISID=secretSapi',
+    wizGlobalData: { WIu0Nc: 'key_bad_401' },
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, init });
+      const key = init.headers['X-Goog-Api-Key'];
+      if (key === 'key_bad_401') return { ok: false, status: 401, text: async () => '' };
+      if (key === 'key_bad_403') return { ok: false, status: 403, text: async () => '' };
+      if (key === 'key_good_200') return { ok: true, status: 200, text: async () => ")]}'\n[123]" };
+      return { ok: false, status: 500, text: async () => '' };
+    },
+  });
+
+  try {
+    // Verify SAPISIDHASH SHA-1 format explicitly
+    const ts = 1700000000;
+    const expectedSha1 = crypto.createHash('sha1').update(`${ts} secretSapi https://aistudio.google.com`).digest('hex');
+    const auth = await rpc.computeSapisidHash('SAPISID=secretSapi', 'https://aistudio.google.com', ts);
+    assert.equal(auth, `SAPISIDHASH ${ts}_${expectedSha1}`);
+
+    // Seed sniffed keys to test 401 -> 403 -> 200 key rotation
+    rpc.state.sniffedApiKeys.push('key_bad_403', 'key_good_200');
+    const count = await rpc.countTokensExact('Hello direct REST', 'user', 'models/gemini-2.5-flash');
+    assert.equal(count, 123);
+    assert.equal(fetchCalls.length, 3);
+    assert.match(fetchCalls[0].url, /MakerSuiteService\/CountTokens$/);
+    assert.match(fetchCalls[0].init.headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
+
+    // When all REST candidates fail with 401/403, fall back to countTokensFn
+    rpc.state.sniffedApiKeys = [];
+    rpc.state.liveFy = { ok: true };
+    rpc.state.ctClientProp = 'Ra';
+    rpc.state.ctTypeKey = 'Bb';
+    rpc.state.modelProtos.set('models/gemini-2.5-flash', { getName: () => 'models/gemini-2.5-flash' });
+    rpc.state.countTokensFn = async (_caller, chunk) => (chunk.text ? 77 : 512);
+
+    const fallbackCount = await rpc.countTokensExact('Fallback text', 'user', 'models/gemini-2.5-flash');
+    assert.equal(fallbackCount, 77);
+
+    // Media attachments remain handled by countMediaTokensExact
+    const mediaCount = await rpc.countMediaTokensExact({
+      kind: 'image',
+      mimeType: 'image/png',
+      size: 1024,
+      base64: 'AAAA',
+    }, 'models/gemini-2.5-flash');
+    assert.equal(mediaCount, 512);
+  } finally {
+    cleanup();
+  }
+});
+
+test('RP #3: 240s stream stall watchdog cancels stalled stream with err.noRetry = true and skips retries', async () => {
+  const { rpc, cleanup } = createRpcHarness();
+  try {
+    let calls = 0;
+    let cancelCalls = 0;
+    assert.equal(rpc.state.streamStallTimeoutMs, 240000);
+    rpc.state.streamStallTimeoutMs = 40; // Fast override for unit test; default 240,000ms verified above
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.reqCls = function (args) { this.args = args; };
+    rpc.state.zaFn = async () => 'hash1';
+    rpc.state.waaTokenFn = async () => 'W'.repeat(1600);
+    rpc.state.liveFy = {
+      generateContent() {
+        calls++;
+        const handlers = {};
+        return {
+          on(ev, fn) { handlers[ev] = fn; },
+          cancel() { cancelCalls++; },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () => rpc.streamRawGenerateContent({
+        modelId: 'models/gemini-2.5-flash',
+        contents: [[[[null, 'hi']], 'user']],
+      }),
+      (err) => err?.noRetry === true && err?.isStreamStall === true
+    );
+    assert.equal(calls, 1); // Must NOT retry on noRetry stall
+    assert.equal(cancelCalls, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('RP #4: Thinking OFF (6) 400 fallback to Minimal (4) and field 74/27 _strictPass <2 Gemini fallback', async () => {
+  const { rpc, prefs, cleanup } = createRpcHarness();
+  try {
+    // 1. _strictPass >= 2 Gemini keeps only strict-passing models
+    const rowsMixed = [
+      makeSampleModelRow('models/gemini-2.5-flash', { cats: [17], retiredFlag: 0 }),
+      makeSampleModelRow('models/gemini-2.5-pro', { cats: [17], retiredFlag: 0 }),
+      makeSampleModelRow('models/gemini-legacy-bad', { cats: [17], retiredFlag: 1 }),
+    ];
+    const resStrict = rpc.filterParsedModels(rowsMixed);
+    assert.equal(resStrict.usedFallback, false);
+    assert.deepEqual(Array.from(resStrict.out, (m) => m.id), ['models/gemini-2.5-flash', 'models/gemini-2.5-pro']);
+
+    // 2. _strictPass < 2 Gemini triggers fallback so models aren't lost when Google shifts field 74/27
+    const rowsShifted = [
+      makeSampleModelRow('models/gemini-3.0-preview', { cats: [99], retiredFlag: 0 }),
+      makeSampleModelRow('models/gemini-3.0-flash', { cats: [99], retiredFlag: 1 }),
+    ];
+    const resFallback = rpc.filterParsedModels(rowsShifted);
+    assert.equal(resFallback.usedFallback, true);
+    assert.equal(resFallback.out.length, 2);
+
+    // 3. Thinking OFF (6) HTTP 400 triggers immediate retry as Minimal (4) & marks supportsThinkingOff = false
+    rpc.ingestModelsPayload([[
+      makeSampleModelRow('models/gemini-2.5-flash', { thinkingLevels: [6, 4, 1, 2, 3], defaultThinking: 6 }),
+      makeSampleModelRow('models/gemini-2.5-pro', { thinkingLevels: [4, 1, 2, 3], defaultThinking: 2 }),
+    ]]);
+    prefs.modelId = 'models/gemini-2.5-flash';
+    prefs.thinkingLevel = 6;
+
+    const sentThinkingLevels = [];
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.reqCls = function (args) { this.args = args; };
+    rpc.state.zaFn = async () => 'hash1';
+    rpc.state.waaTokenFn = async () => 'W'.repeat(1600);
+    rpc.state.liveFy = {
+      generateContent(req) {
+        const genCfg = req.args[3];
+        const thLvl = genCfg?.[16]?.[3];
+        sentThinkingLevels.push(thLvl);
+        const handlers = {};
+        setImmediate(() => {
+          if (thLvl === 6) {
+            handlers.error?.(Object.assign(new Error('HTTP 400 INVALID_ARGUMENT: thinking level 6 not supported'), { status: 400 }));
+          } else {
+            handlers.data?.([[[[[[null, 'Recovered as Minimal']]]]]]);
+            handlers.end?.();
+          }
+        });
+        return { on(ev, fn) { handlers[ev] = fn; }, cancel() {} };
+      },
+    };
+
+    const out = await rpc.streamRawGenerateContent({
+      modelId: 'models/gemini-2.5-flash',
+      contents: [[[[null, 'hi']], 'user']],
+      generationConfig: rpc.buildGenerationConfig('models/gemini-2.5-flash'),
+    });
+    assert.deepEqual(Array.from(sentThinkingLevels), [6, 4]);
+    assert.equal(out.text, 'Recovered as Minimal');
+    assert.equal(rpc.getModelMeta('models/gemini-2.5-flash').supportsThinkingOff, false);
+    assert.equal(rpc.getEffectiveThinkingLevel('models/gemini-2.5-flash'), 4);
+  } finally {
+    cleanup();
+  }
+});
+
+test('RP #5: Cold WAA detection distinguishes cold-WAA 403s from retryable warm-WAA 403s', async () => {
+  const { rpc, mockDocument, cleanup } = createRpcHarness();
+  try {
+    // 1. Cold state: no trusted input, warmupDelta < 45, tokenLen <= 1530 -> cold WAA (noRetry)
+    const coldCls = rpc.classifyWaa403(
+      { status: 403, message: '403 permission denied' },
+      { seenTrustedInput: false, warmupDelta: 10, lastWaaTokenLen: 1200, waaConfirmedWarm: false }
+    );
+    assert.equal(coldCls.is403, true);
+    assert.equal(coldCls.isColdWaa, true);
+    assert.equal(coldCls.isRetryable, false);
+
+    // 2. Warm by token growth (warmupDelta >= 45) -> retryable
+    const warmDeltaCls = rpc.classifyWaa403(
+      { status: 403, message: '403 permission denied' },
+      { seenTrustedInput: false, warmupDelta: 50, lastWaaTokenLen: 1300, waaConfirmedWarm: false }
+    );
+    assert.equal(warmDeltaCls.isColdWaa, false);
+    assert.equal(warmDeltaCls.isRetryable, true);
+
+    // 3. Warm by token length > 1530 -> retryable
+    const warmLenCls = rpc.classifyWaa403(
+      { status: 403, message: '403 permission denied' },
+      { seenTrustedInput: false, warmupDelta: 0, lastWaaTokenLen: 1600, waaConfirmedWarm: false }
+    );
+    assert.equal(warmLenCls.isColdWaa, false);
+    assert.equal(warmLenCls.isRetryable, true);
+
+    // 4. End-to-end: cold WAA 403 fails immediately without retrying; after trusted input, 403 retries
+    let attempts = 0;
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.reqCls = function (args) { this.args = args; };
+    rpc.state.zaFn = async () => 'hash1';
+    rpc.state.waaTokenFn = async () => 'W'.repeat(1200);
+    rpc.state.warmupBaseLen = 1200;
+    rpc.state.liveFy = {
+      generateContent() {
+        attempts++;
+        const handlers = {};
+        setImmediate(() => {
+          handlers.error?.(Object.assign(new Error('403 permission denied'), { status: 403 }));
+        });
+        return { on(ev, fn) { handlers[ev] = fn; }, cancel() {} };
+      },
+    };
+
+    await assert.rejects(
+      () => rpc.streamRawGenerateContent({
+        modelId: 'models/gemini-2.5-flash',
+        contents: [[[[null, 'hi']], 'user']],
+      }),
+      (err) => err?.isColdWaa === true && err?.noRetry === true
+    );
+    assert.equal(attempts, 1);
+
+    // Dispatch a trusted user input event -> now seenTrustedInput === true -> 403 becomes retryable!
+    mockDocument.dispatchMockEvent('pointerdown', { isTrusted: true });
+    assert.equal(rpc.state.seenTrustedInput, true);
+
+    // Speed up retry test by returning success on 2nd attempt
+    attempts = 0;
+    rpc.state.liveFy = {
+      generateContent() {
+        attempts++;
+        const handlers = {};
+        setImmediate(() => {
+          if (attempts === 1) {
+            handlers.error?.(Object.assign(new Error('403 permission denied'), { status: 403 }));
+          } else {
+            handlers.data?.([[[[[[null, 'OK after warm retry']]]]]]);
+            handlers.end?.();
+          }
+        });
+        return { on(ev, fn) { handlers[ev] = fn; }, cancel() {} };
+      },
+    };
+
+    const res = await rpc.streamRawGenerateContent({
+      modelId: 'models/gemini-2.5-flash',
+      contents: [[[[null, 'hi']], 'user']],
+    });
+    assert.equal(attempts, 2);
+    assert.equal(res.text, 'OK after warm retry');
+  } finally {
+    cleanup();
+  }
+});
