@@ -1144,6 +1144,7 @@
       .zs-sys-bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
       .zs-sys-bar-toggle { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; border: none; background: transparent; color: var(--ais-text, #e3e3e3); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 3px 4px; border-radius: 8px; text-align: left; }
       .zs-sys-bar-toggle:hover { background: var(--ais-hover, rgba(255,255,255,0.06)); }
+      .zs-sys-bar-toggle > span:not(.zs-sys-bar-preview), .zs-sys-bar-head .zs-small-btn { white-space: nowrap; flex-shrink: 0; }
       .zs-sys-bar-preview { font-weight: 400; font-size: 12px; color: var(--ais-muted, #9aa0a6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
       .zs-sys-bar.is-collapsed .zs-sys-bar-body { display: none; }
       .zs-sys-bar-body { display: flex; flex-direction: column; gap: 7px; padding-top: 2px; }
@@ -1162,7 +1163,7 @@
       .zs-rs-val-pill { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ais-text, #e3e3e3); font-weight: 600; }
       .zs-rs-range-row { display: flex; align-items: center; gap: 8px; }
       .zs-rs-range-row input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--ais-accent, #8ab4f8); cursor: pointer; }
-      .zs-rs-num-in { width: 64px; flex-shrink: 0; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.14)); background: var(--ais-bg, #131314); color: var(--ais-text, #e3e3e3); font: inherit; font-size: 11.5px; text-align: right; font-variant-numeric: tabular-nums; outline: none; }
+      .zs-rs-num-in { width: 68px; flex-shrink: 0; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.14)); background: var(--ais-bg, #131314); color: var(--ais-text, #e3e3e3); font: inherit; font-size: 11.5px; text-align: right; font-variant-numeric: tabular-nums; outline: none; }
       .zs-rs-num-in:focus { border-color: var(--ais-accent, #8ab4f8); }
       .zs-rs-reset-btn { border: none; background: transparent; color: var(--ais-accent, #8ab4f8); font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; padding: 0 3px; }
       .zs-rs-reset-btn:hover { text-decoration: underline; }

@@ -8030,7 +8030,7 @@
       const effTemp = hasTemp ? Math.max(0, Math.min(2, Number(curTemp))) : defTemp;
       tempRange.value = String(effTemp);
       tempNumIn.value = hasTemp ? String(effTemp) : '';
-      tempNumIn.placeholder = `Auto (${defTemp})`;
+      tempNumIn.placeholder = 'Auto';
       tempValEl.textContent = hasTemp ? String(effTemp) : `Default (${defTemp})`;
       tempResetBtn.style.display = hasTemp ? '' : 'none';
 
@@ -8040,7 +8040,7 @@
       const effTopP = hasTopP ? Math.max(0, Math.min(1, Number(curTopP))) : defTopP;
       topPRange.value = String(effTopP);
       topPNumIn.value = hasTopP ? String(effTopP) : '';
-      topPNumIn.placeholder = `Auto (${defTopP})`;
+      topPNumIn.placeholder = 'Auto';
       topPValEl.textContent = hasTopP ? String(effTopP) : `Default (${defTopP})`;
       topPResetBtn.style.display = hasTopP ? '' : 'none';
 
