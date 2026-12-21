@@ -340,6 +340,12 @@ class MockElement {
   removeEventListener(type, fn) {
     this.listeners.get(type)?.delete(fn);
   }
+  dispatchEvent(ev) {
+    if (!ev || !ev.type) return true;
+    const eventObj = { target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...ev };
+    for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(eventObj);
+    return true;
+  }
   getBoundingClientRect() {
     return { top: 0, left: 0, right: 100, bottom: 40, width: 100, height: 40 };
   }
@@ -377,7 +383,7 @@ class MockElement {
     return out;
   }
   click() {
-    for (const fn of this.listeners.get('click') || []) fn({ target: this, stopPropagation() {}, preventDefault() {} });
+    this.dispatchEvent({ type: 'click' });
   }
   focus() {}
 }
@@ -412,6 +418,7 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
   const localMap = new Map();
   const docListeners = new Map();
+  const winListeners = new Map();
   const body = new MockElement('body');
   const head = new MockElement('head');
   const documentElement = new MockElement('html');
@@ -423,6 +430,7 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     body,
     head,
     documentElement,
+    activeElement: null,
     visibilityState: 'visible',
     createElement(tag) { return new MockElement(tag); },
     createElementNS(_ns, tag) { return new MockElement(tag); },
@@ -487,8 +495,15 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.top = sandbox;
-  sandbox.addEventListener = () => {};
-  sandbox.removeEventListener = () => {};
+  sandbox.innerWidth = 1440;
+  sandbox.innerHeight = 900;
+  sandbox.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  sandbox.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
 
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC_00, ctx, { filename: '00_core.js' });
@@ -506,6 +521,7 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     mockIdb,
     localMap,
     docListeners,
+    winListeners,
     body,
     documentElement,
   };
@@ -780,4 +796,104 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal(h.Z.isEnabled('05_minimap'), false);
   assert.equal(h.Z.isFeatureEnabled('enableBookmarkSelectionPopup'), false);
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
+});
+
+test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic UI', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
+  await h.Z.db.initDb();
+  await new Promise(r => setTimeout(r, 10));
+
+  const dispatchWinKey = (opts) => {
+    const ev = { preventDefault() {}, stopPropagation() {}, ...opts };
+    for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
+  };
+  const dispatchDocKey = (opts) => {
+    const ev = { preventDefault() {}, stopPropagation() {}, ...opts };
+    for (const fn of [...(h.docListeners.get('keydown') || [])]) fn(ev);
+  };
+
+  // Topbar has no VIBE button and hides Bookmarks button while enableBookmarks=false
+  const topbar = h.documentElement.querySelector('.zs-topbar');
+  assert.ok(topbar);
+  assert.equal(/vibe/i.test(topbar.textContent), false);
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
+
+  h.Z.setFeatureEnabled('enableBookmarks', true);
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, true);
+  h.Z.setFeatureEnabled('enableBookmarks', false);
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
+
+  // Left sidebar header has [+ New] + overflow menu button opening clean 4-action menu
+  const leftSide = h.documentElement.querySelector('.zs-side.zs-side-left');
+  const leftHead = leftSide?.querySelector('.zs-side-head');
+  assert.ok(leftHead);
+  const overflowBtn = leftHead.querySelector('[aria-label="More chat actions"]');
+  assert.ok(overflowBtn);
+  overflowBtn.click();
+  const leftMenu = h.documentElement.querySelector('.zs-move-menu');
+  assert.ok(leftMenu);
+  assert.equal(leftMenu.children.length, 4);
+  for (const label of ['New Folder', 'Import Chats', 'Export All ZIP', 'Optical Chat-to-PDF']) {
+    assert.ok(leftMenu.textContent.includes(label), `missing menu item: ${label}`);
+  }
+  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(leftMenu.textContent), false);
+  dispatchWinKey({ key: 'Escape' });
+  assert.equal(h.documentElement.querySelector('.zs-move-menu'), null);
+
+  // Alt+Shift+S opens and closes single tabbed Settings modal with 3 tabs
+  assert.equal(h.Z.uiState.settingsOpen, false);
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
+  assert.equal(h.Z.uiState.settingsOpen, true);
+  const modal = h.documentElement.querySelector('.zs-settings-modal');
+  assert.ok(modal);
+  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(modal.textContent), false);
+  const tabs = modal.querySelectorAll('.zs-studio-tab');
+  assert.equal(tabs.length, 3);
+  assert.deepEqual(tabs.map(t => t.textContent), ['Display & General', 'Features', 'Data & Storage']);
+
+  // Switch to Features tab and verify nested Bookmark Selection Popup disabled state
+  tabs[1].click();
+  assert.equal(h.Z.uiState.settingsTab, 'features');
+  const modalAfterFeat = h.documentElement.querySelector('.zs-settings-modal');
+  assert.ok(modalAfterFeat.textContent.includes('Bookmark Selection Popup'));
+  const checkboxes = modalAfterFeat.querySelectorAll('input');
+  assert.equal(checkboxes.length, 5);
+  assert.equal(checkboxes[3].disabled, true);
+
+  // Switch to Data & Storage tab
+  const tabs2 = modalAfterFeat.querySelectorAll('.zs-studio-tab');
+  tabs2[2].click();
+  assert.equal(h.Z.uiState.settingsTab, 'data');
+  const modalAfterData = h.documentElement.querySelector('.zs-settings-modal');
+  assert.ok(modalAfterData.textContent.includes('Import Legacy Prompts'));
+
+  // Escape closes Settings modal cleanly; Alt+Shift+S reopens and backdrop click closes
+  dispatchDocKey({ key: 'Escape' });
+  assert.equal(h.Z.uiState.settingsOpen, false);
+  assert.equal(h.documentElement.querySelector('.zs-settings-modal'), null);
+
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
+  assert.equal(h.Z.uiState.settingsOpen, true);
+  const backdrop = h.documentElement.querySelector('.zs-settings-backdrop');
+  assert.ok(backdrop);
+  backdrop.dispatchEvent({ type: 'click', target: backdrop });
+  assert.equal(h.Z.uiState.settingsOpen, false);
+
+  // Alt+Shift+F toggles both left and right sidebars together
+  const rightSide = h.documentElement.querySelector('.zs-side.zs-side-right');
+  assert.ok(leftSide && rightSide);
+  assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
+  assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
+
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
+  assert.equal(h.Z.db.store.prefs.leftCollapsed, true);
+  assert.equal(h.Z.db.store.prefs.rightCollapsed, true);
+  assert.equal(leftSide.classList.contains('collapsed'), true);
+  assert.equal(rightSide.classList.contains('collapsed'), true);
+
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
+  assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
+  assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
+  assert.equal(leftSide.classList.contains('collapsed'), false);
+  assert.equal(rightSide.classList.contains('collapsed'), false);
 });

@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 06_turn_cards.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 06: КАРТОЧКИ СООБЩЕНИЙ, РЕДАКТОР ХОДОВ И LIVE-СТРИМИНГ === */
+/* === MODULE 06: MESSAGE TURN CARDS, INLINE EDITOR & LIVE STREAMING === */
 (() => {
   'use strict';
 
@@ -600,8 +600,8 @@
   async function requestRerunTurn(idx, messages) {
     const activeChat = Z.db?.getActiveChat?.();
     if (Z.rpc?.isChatGenerating?.(activeChat?.id)) return;
-    // Предупреждаем только при регене ответа MODEL выше последнего ответа модели;
-    // реген с User-сообщения просто перегенерирует следующий ответ модели.
+    // Confirm only when rerunning a MODEL turn above the last model reply;
+    // rerunning from a User turn simply regenerates the following model reply.
     if (messages[idx]?.role !== 'user' && isAboveLastModel(messages, idx)) {
       const ok = await Z.confirm({
         title: 'Regenerate response?',

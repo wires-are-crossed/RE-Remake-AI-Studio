@@ -1,11 +1,11 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 07_workspace_ui.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 07: РАБОЧЕЕ ПРОСТРАНСТВО (панели, настройки, промпты, студия тем) === */
+/* === MODULE 07: WORKSPACE UI, SETTINGS MODAL & PROMPT LIBRARY === */
 (() => {
   'use strict';
 
   const Z = window.__aisZero;
-  if (!Z || !Z.registerModule('07_workspace_ui', { name: 'Workspace UI & Theme Studio' })) return;
+  if (!Z || !Z.registerModule('07_workspace_ui', { name: 'Workspace UI & Settings' })) return;
 
   const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
   let uiRefs = null;
@@ -93,7 +93,7 @@
       container.textContent = raw.length > 2800 ? raw.slice(0, 2800) + '...' : raw;
       return;
     }
-    // Если совпадение глубоко в тексте (> 220 символов), смещаем начало, чтобы строка с совпадением точно попала в 3 видимые строки
+    // If match sits deep inside the text (> 220 chars), shift start so the hit line fits in 3 visible lines
     let startOffset = 0;
     if (first > 180) {
       const prevNl = raw.lastIndexOf('\n', first - 1);
@@ -167,7 +167,7 @@
     if (!segs.length) return [];
     const createdByRange = new Array(ranges.length);
 
-    // Режем узлы строго с конца в начало: правый splitText не сдвигает координаты левых диапазонов
+    // Split text nodes strictly from back to front so right-hand splitText never shifts left offsets
     for (let r = ranges.length - 1; r >= 0; r--) {
       const rg = ranges[r];
       if (!rg || rg.len <= 0) continue;
@@ -175,7 +175,7 @@
       const rEnd = rg.start + rg.len;
       const marksForRange = [];
 
-      // Бинарный поиск последнего сегмента с seg.start < rEnd
+      // Binary search for the last segment with seg.start < rEnd
       let lo = 0, hi = segs.length - 1, si = -1;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
@@ -273,7 +273,7 @@
     }
     if (found >= 0) return { start: found, len: quote.length };
 
-    // Fallback: если выделение пересекало разрывы строк/лишние пробелы
+    // Fallback if selection crossed line breaks or extra whitespace
     const trimmedShort = quote.slice(0, Math.min(80, quote.length)).trim();
     if (trimmedShort.length >= 4) {
       const p2 = fullText.indexOf(trimmedShort);
@@ -328,7 +328,7 @@
       const colCode = target.closest('.zs-code-card.collapsed');
       if (colCode) {
         ensureCodeCardExpanded(colCode, cardEl.dataset?.msgId);
-        // Если блок был отложенно подсвечен или windowed — обновляем слайс/метки
+        // Refresh slice/marks if block was lazily highlighted or windowed
         reapplyActiveFindOnNode(cardEl);
         marks = Array.from(cardEl.querySelectorAll(markSelector));
         target = marks[0] || target;
@@ -336,7 +336,7 @@
       return target;
     }
 
-    // Если код-блок был большой (_zsPendingHl) или windowed: проверяем свёрнутые код-блоки по raw-коду
+    // Check collapsed code blocks by raw code if large (_zsPendingHl) or windowed
     const collapsedCards = Array.from(cardEl.querySelectorAll('.zs-code-card.collapsed'));
     let expandedAny = false;
     for (const cc of collapsedCards) {
@@ -637,7 +637,7 @@
   }
 
   function showSidePreview(anchorEl, side, builderFn, opts = {}) {
-    if (Z.uiState.studioOpen) return;
+    if (Z.uiState.settingsOpen) return;
     const box = uiRefs?.sidePreview;
     if (!box || !anchorEl) return;
     if (previewHideTimer) {
@@ -653,7 +653,7 @@
     box.replaceChildren(...nodes);
     box.classList.add('visible');
 
-    // Динамически подгоняем -webkit-line-clamp строго под реальную высоту заголовка, line-height и окна, чтобы обрыв всегда был с "..."
+    // Clamp dynamically to header height, line-height, and viewport so overflow ends cleanly with "..."
     const singleBody = box.querySelector('.zs-side-preview-body');
     if (singleBody) {
       singleBody.style.webkitLineClamp = 'unset';
@@ -882,7 +882,7 @@
       return parts;
     }
 
-    // Показываем сообщения подряд до низа экрана по 3 строки на каждое
+    // Show messages sequentially down the viewport, up to 3 lines each
     const listWrap = h('div', { className: 'zs-side-preview-list' });
     let startIdx = 0;
     if (q && match?.matchMsgIdx >= 20) {
@@ -1582,7 +1582,7 @@
             type: 'button',
             className: 'zs-chat-hits-btn',
             title: isExpandedHits ? 'Hide all matches' : `Show all ${flatOccs.length} matches in this chat`,
-            textContent: isExpandedHits ? `${flatOccs.length} ▴` : `все ${flatOccs.length} ▾`,
+            textContent: isExpandedHits ? `${flatOccs.length} ▴` : `all ${flatOccs.length} ▾`,
             onClick: (e) => {
               e.stopPropagation();
               if (expandedSet.has(c.id)) expandedSet.delete(c.id);
@@ -5693,177 +5693,343 @@
     [1800, '100%'],
   ];
 
+  let settingsModalState = null;
+
+  function closeSettingsModal() {
+    Z.uiState.settingsOpen = false;
+    if (!settingsModalState) return false;
+    const st = settingsModalState;
+    settingsModalState = null;
+    document.removeEventListener('keydown', st.onKey, true);
+    st.backdrop.remove();
+    if (uiRefs) {
+      uiRefs.studioWidthRange = null;
+      uiRefs.studioWidthLabel = null;
+      uiRefs.studioWrapCb = null;
+    }
+    return true;
+  }
+
   function renderStudioPopover() {
-    if (!uiRefs?.studioPop) return;
-    const p = Z.db.store.prefs;
+    if (settingsModalState && Z.uiState.settingsOpen) {
+      settingsModalState.renderBody();
+    }
+  }
 
-    const studioHead = h('div', { style: 'display:flex; align-items:center; justify-content:space-between;' },
-      h('strong', { textContent: 'Appearance, Layout & Code' }),
-      h('button', {
+  function openSettingsModal(initialTab = null) {
+    const host = document.getElementById('__zero_root') || document.body;
+    if (!host) return;
+    if (initialTab && ['display', 'features', 'data'].includes(initialTab)) {
+      Z.uiState.settingsTab = initialTab;
+    } else if (!['display', 'features', 'data'].includes(Z.uiState.settingsTab)) {
+      Z.uiState.settingsTab = 'display';
+    }
+    if (settingsModalState) {
+      settingsModalState.renderBody();
+      return;
+    }
+
+    hidePreviewNow();
+    Z.emit('popovers:closeOthers', 'settings');
+
+    const tabsRow = h('div', { className: 'zs-studio-tabs is-3col' });
+    const bodyEl = h('div', { className: 'zs-settings-body' });
+    let legacyDataStatusText = 'Copies prompts and prompt folders read-only without touching chats.';
+
+    const renderBody = () => {
+      if (!settingsModalState) return;
+      const p = Z.db.store.prefs;
+      const activeTab = ['display', 'features', 'data'].includes(Z.uiState.settingsTab) ? Z.uiState.settingsTab : 'display';
+
+      const makeTabBtn = (id, label) => h('button', {
         type: 'button',
-        className: 'zs-icon-btn',
-        onClick: () => { Z.uiState.studioOpen = false; uiRefs.studioPop.classList.remove('open'); },
-      }, makeSvg(ICONS.close, 16))
-    );
-
-    const allThemes = Z.themes?.getAllThemes?.() || Z.themes?.presets || {};
-
-    const syncActiveStates = () => {
-      uiRefs.studioPop.querySelectorAll('.zs-theme-card').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.themeId === p.themeId);
-      });
-      uiRefs.studioPop.querySelectorAll('.zs-width-chip').forEach((btn) => {
-        const val = Number(btn.dataset.widthVal);
-        const cur = Number(p.chatMaxWidthPx) || 1000;
-        btn.classList.toggle('active', val === cur || (val >= 1800 && cur >= 1800));
-      });
-      if (uiRefs.studioWidthRange && uiRefs.studioWidthLabel) {
-        const cur = Number(p.chatMaxWidthPx) || 1000;
-        uiRefs.studioWidthRange.value = String(cur);
-        uiRefs.studioWidthLabel.textContent = cur >= 1800 ? '100%' : `${cur}px`;
-      }
-      if (uiRefs.studioWrapCb) {
-        uiRefs.studioWrapCb.checked = p.codeWrapLines !== false;
-      }
-    };
-
-    const themeCards = Object.entries(allThemes).map(([id, t]) => h('button', {
-      type: 'button',
-      'data-theme-id': id,
-      className: 'zs-theme-card' + (p.themeId === id ? ' active' : ''),
-      onClick: (e) => {
-        e.stopPropagation();
-        p.themeId = id;
-        Z.db.markPrefsDirty(true);
-        Z.themes?.applyThemeAndLayout?.();
-        syncActiveStates();
-      },
-    },
-      h('span', { className: 'zs-theme-card-name', textContent: t.name }),
-      h('span', { className: 'zs-swatch', style: `background:${t.bg}; box-shadow: inset 0 0 0 4px ${t.accent};` })
-    ));
-
-    const curW = Number(p.chatMaxWidthPx) || 1000;
-    const widthValLabel = h('span', {
-      style: 'text-align:right; font-variant-numeric:tabular-nums;',
-      textContent: curW >= 1800 ? '100%' : `${curW}px`,
-    });
-    const widthRange = h('input', {
-      type: 'range',
-      min: '420',
-      max: '1800',
-      step: '20',
-      value: String(curW),
-      onInput: (e) => {
-        p.chatMaxWidthPx = Number(e.target.value);
-        Z.themes?.applyThemeAndLayout?.();
-        Z.db.markPrefsDirty(false);
-        syncActiveStates();
-      },
-    });
-    uiRefs.studioWidthRange = widthRange;
-    uiRefs.studioWidthLabel = widthValLabel;
-
-    const widthChips = h('div', { className: 'zs-width-presets' },
-      ...WIDTH_PRESETS.map(([val, label]) => h('button', {
-        type: 'button',
-        'data-width-val': String(val),
-        className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
+        className: 'zs-studio-tab' + (activeTab === id ? ' active' : ''),
         textContent: label,
-        onClick: (e) => {
-          e.stopPropagation();
-          p.chatMaxWidthPx = val;
+        onClick: () => {
+          Z.uiState.settingsTab = id;
+          renderBody();
+        },
+      });
+      tabsRow.replaceChildren(
+        makeTabBtn('display', 'Display & General'),
+        makeTabBtn('features', 'Features'),
+        makeTabBtn('data', 'Data & Storage')
+      );
+
+      if (activeTab === 'features') {
+        const isFeatOn = (key) => (typeof Z.isFeatureEnabled === 'function' ? Z.isFeatureEnabled(key) : Boolean(p[key]));
+        const setFeatOn = (key, val) => {
+          if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
+          else {
+            p[key] = Boolean(val);
+            Z.db.markPrefsDirty(true);
+            Z.emit('features:changed', { key, enabled: isFeatOn(key) });
+          }
+        };
+        const makeFeatToggle = ({ label, desc, key, indent = false, disabled = false, reRender = false }) => {
+          const checked = disabled ? false : isFeatOn(key);
+          const input = h('input', {
+            type: 'checkbox',
+            checked,
+            disabled,
+            onChange: (e) => {
+              setFeatOn(key, e.target.checked);
+              if (reRender) renderBody();
+            },
+          });
+          return h('label', {
+            className: 'zs-feat-item' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : ''),
+          },
+            h('span', { className: 'zs-feat-meta' },
+              h('span', { className: 'zs-feat-name', textContent: label }),
+              h('span', { className: 'zs-feat-desc', textContent: desc })
+            ),
+            h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() },
+              input,
+              h('span', { className: 'zs-switch-track' })
+            )
+          );
+        };
+        const bmOn = isFeatOn('enableBookmarks');
+        bodyEl.replaceChildren(
+          h('div', { style: 'font-size:12px; color:var(--ais-muted, #9aa0a6);' },
+            'Optional workspace utilities default to OFF for a clean AI Studio interface.'
+          ),
+          makeFeatToggle({
+            label: 'A|B Dual Generation',
+            desc: 'Show x2 parallel response split buttons in composer and turn action bars.',
+            key: 'enableDualGen',
+          }),
+          makeFeatToggle({
+            label: 'Canvas Minimap Scrollbar',
+            desc: 'Show interactive canvas turn navigator on the right edge of the chat.',
+            key: 'enableMinimap',
+          }),
+          makeFeatToggle({
+            label: 'Bookmarks',
+            desc: 'Show Bookmarks popover button in topbar and per-message bookmark toggles.',
+            key: 'enableBookmarks',
+            reRender: true,
+          }),
+          makeFeatToggle({
+            label: 'Bookmark Selection Popup',
+            desc: 'Show floating Bookmark chip when highlighting text inside a message (requires Bookmarks).',
+            key: 'enableBookmarkSelectionPopup',
+            indent: true,
+            disabled: !bmOn,
+          }),
+          makeFeatToggle({
+            label: 'Quick Snippets',
+            desc: 'Show reusable text snippets picker button in the composer bar.',
+            key: 'enableSnippets',
+          })
+        );
+        return;
+      }
+
+      if (activeTab === 'data') {
+        const legacyStatusEl = h('div', {
+          style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6); line-height:1.35;',
+          textContent: legacyDataStatusText,
+        });
+        bodyEl.replaceChildren(
+          h('div', { className: 'zs-data-card' },
+            h('strong', { style: 'font-size:12.5px;', textContent: 'Local Storage & Backups' }),
+            h('div', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Isolated IndexedDB: ais_reremake_db_v1 (chats, prompts, media blobs).' }),
+            h('div', { className: 'zs-data-actions' },
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Storage Manager',
+                onClick: () => { closeSettingsModal(); openStorageManagerModal(); },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Export Chats (ZIP)',
+                onClick: () => Z.io?.exportAllChatsZip?.(),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Import Chats / Backup',
+                onClick: () => {
+                  closeSettingsModal();
+                  if (Z.io?.openChatImportModal) Z.io.openChatImportModal();
+                  else Z.io?.pickChatImportFiles?.();
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Export Prompts (ZIP)',
+                onClick: () => Z.io?.exportAllPromptsZip?.(),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Import Prompts',
+                onClick: () => {
+                  closeSettingsModal();
+                  if (Z.io?.openPromptImportModal) Z.io.openPromptImportModal();
+                  else Z.io?.pickPromptImportFiles?.();
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'zs-pill-btn',
+                textContent: 'Optical Chat-to-PDF',
+                onClick: () => { closeSettingsModal(); openOpticalPdfModal(null); },
+              })
+            )
+          ),
+          h('div', { className: 'zs-data-card' },
+            h('strong', { style: 'font-size:12.5px;', textContent: 'Legacy Prompts (ais_zero_db_v1)' }),
+            legacyStatusEl,
+            h('button', {
+              type: 'button',
+              className: 'zs-pill-btn primary',
+              style: 'justify-content:center;',
+              textContent: 'Import Legacy Prompts (read-only)',
+              onClick: async () => {
+                const res = await Z.db?.importLegacyPrompts?.({ force: true });
+                if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+                  legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
+                } else if (res?.reason === 'no-legacy-db') {
+                  legacyDataStatusText = 'Legacy database ais_zero_db_v1 was not found in this browser.';
+                } else if (res?.reason === 'databases-api-unavailable') {
+                  legacyDataStatusText = 'indexedDB.databases() is unavailable in this browser.';
+                } else {
+                  legacyDataStatusText = 'No new legacy prompts found to import (duplicates skipped).';
+                }
+                legacyStatusEl.textContent = legacyDataStatusText;
+                renderPromptsList();
+              },
+            })
+          )
+        );
+        return;
+      }
+
+      const allThemes = Z.themes?.getAllThemes?.() || Z.themes?.presets || {};
+      const curW = Number(p.chatMaxWidthPx) || 1000;
+      const syncDisplayActiveStates = () => {
+        bodyEl.querySelectorAll('.zs-theme-card').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.themeId === p.themeId);
+        });
+        bodyEl.querySelectorAll('.zs-width-chip').forEach((btn) => {
+          const val = Number(btn.dataset.widthVal);
+          const cur = Number(p.chatMaxWidthPx) || 1000;
+          btn.classList.toggle('active', val === cur || (val >= 1800 && cur >= 1800));
+        });
+        if (uiRefs?.studioWidthRange && uiRefs?.studioWidthLabel) {
+          const cur = Number(p.chatMaxWidthPx) || 1000;
+          uiRefs.studioWidthRange.value = String(cur);
+          uiRefs.studioWidthLabel.textContent = cur >= 1800 ? '100%' : `${cur}px`;
+        }
+      };
+
+      const themeCards = Object.entries(allThemes).map(([id, t]) => h('button', {
+        type: 'button',
+        'data-theme-id': id,
+        className: 'zs-theme-card' + (p.themeId === id ? ' active' : ''),
+        onClick: () => {
+          p.themeId = id;
+          Z.db.markPrefsDirty(true);
+          Z.themes?.applyThemeAndLayout?.();
+          syncDisplayActiveStates();
+        },
+      },
+        h('span', { className: 'zs-theme-card-name', textContent: t.name }),
+        h('span', { className: 'zs-swatch', style: `background:${t.bg}; box-shadow: inset 0 0 0 4px ${t.accent};` })
+      ));
+
+      const widthValLabel = h('span', {
+        style: 'text-align:right; font-variant-numeric:tabular-nums;',
+        textContent: curW >= 1800 ? '100%' : `${curW}px`,
+      });
+      const widthRange = h('input', {
+        type: 'range',
+        min: '420',
+        max: '1800',
+        step: '20',
+        value: String(curW),
+        onInput: (e) => {
+          p.chatMaxWidthPx = Number(e.target.value);
+          Z.themes?.applyThemeAndLayout?.();
+          Z.db.markPrefsDirty(false);
+          syncDisplayActiveStates();
+        },
+      });
+      if (uiRefs) {
+        uiRefs.studioWidthRange = widthRange;
+        uiRefs.studioWidthLabel = widthValLabel;
+      }
+
+      const widthChips = h('div', { className: 'zs-width-presets' },
+        ...WIDTH_PRESETS.map(([val, label]) => h('button', {
+          type: 'button',
+          'data-width-val': String(val),
+          className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
+          textContent: label,
+          onClick: () => {
+            p.chatMaxWidthPx = val;
+            Z.themes?.applyThemeAndLayout?.();
+            Z.db.markPrefsDirty(true);
+            syncDisplayActiveStates();
+          },
+        }))
+      );
+
+      const makeSlider = (label, key, min, max, step, unit, fallback) => {
+        const val = p[key] ?? fallback;
+        const valLabel = h('span', {
+          style: 'text-align:right; font-variant-numeric:tabular-nums;',
+          textContent: `${val}${unit}`,
+        });
+        return h('div', { className: 'zs-slider-row' },
+          h('span', { textContent: label }),
+          h('input', {
+            type: 'range',
+            min: String(min),
+            max: String(max),
+            step: String(step),
+            value: String(val),
+            onInput: (e) => {
+              p[key] = Number(e.target.value);
+              valLabel.textContent = `${p[key]}${unit}`;
+              Z.themes?.applyThemeAndLayout?.();
+              Z.db.markPrefsDirty(false);
+            },
+          }),
+          valLabel
+        );
+      };
+
+      const wrapCb = h('input', {
+        type: 'checkbox',
+        checked: p.codeWrapLines !== false,
+        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
+        onChange: (e) => {
+          p.codeWrapLines = e.target.checked;
           Z.themes?.applyThemeAndLayout?.();
           Z.db.markPrefsDirty(true);
-          syncActiveStates();
         },
-      }))
-    );
-
-    const makeSlider = (label, key, min, max, step, unit, fallback) => {
-      const val = p[key] ?? fallback;
-      const valLabel = h('span', {
-        style: 'text-align:right; font-variant-numeric:tabular-nums;',
-        textContent: `${val}${unit}`,
       });
-      return h('div', { className: 'zs-slider-row' },
-        h('span', { textContent: label }),
-        h('input', {
-          type: 'range',
-          min: String(min),
-          max: String(max),
-          step: String(step),
-          value: String(val),
-          onInput: (e) => {
-            p[key] = Number(e.target.value);
-            valLabel.textContent = `${p[key]}${unit}`;
-            Z.themes?.applyThemeAndLayout?.();
-            Z.db.markPrefsDirty(false);
-          },
-        }),
-        valLabel
-      );
-    };
+      if (uiRefs) uiRefs.studioWrapCb = wrapCb;
 
-    const wrapCb = h('input', {
-      type: 'checkbox',
-      checked: p.codeWrapLines !== false,
-      style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
-      onClick: (e) => e.stopPropagation(),
-      onChange: (e) => {
-        p.codeWrapLines = e.target.checked;
-        Z.themes?.applyThemeAndLayout?.();
-        Z.db.markPrefsDirty(true);
-        syncActiveStates();
-      },
-    });
-    uiRefs.studioWrapCb = wrapCb;
-
-    const persistPromptCb = h('input', {
-      type: 'checkbox',
-      checked: p.persistLastSystemPrompt !== false,
-      style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
-      onClick: (e) => e.stopPropagation(),
-      onChange: (e) => {
-        p.persistLastSystemPrompt = e.target.checked;
-        Z.db.markPrefsDirty(true);
-      },
-    });
-
-    const isFeatOn = (key) => (typeof Z.isFeatureEnabled === 'function' ? Z.isFeatureEnabled(key) : Boolean(p[key]));
-    const setFeatOn = (key, val) => {
-      if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
-      else {
-        p[key] = Boolean(val);
-        Z.db.markPrefsDirty(true);
-        Z.emit('features:changed', { key, enabled: isFeatOn(key) });
-      }
-    };
-    const makeFeatRow = (label, key, opts = {}) => {
-      const disabled = Boolean(opts.disabled);
-      const checked = disabled ? false : isFeatOn(key);
-      const cb = h('input', {
+      const persistPromptCb = h('input', {
         type: 'checkbox',
-        checked,
-        disabled,
-        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';',
-        onClick: (e) => e.stopPropagation(),
+        checked: p.persistLastSystemPrompt !== false,
+        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
         onChange: (e) => {
-          setFeatOn(key, e.target.checked);
-          if (opts.reRenderPopover) renderStudioPopover();
+          p.persistLastSystemPrompt = e.target.checked;
+          Z.db.markPrefsDirty(true);
         },
       });
-      return h('label', {
-        style: `display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:${disabled ? 'not-allowed' : 'pointer'}; user-select:none; opacity:${disabled ? '0.5' : '1'};${opts.indent ? ' padding-left:14px;' : ''}`,
-      },
-        h('span', { textContent: label }),
-        cb
-      );
-    };
 
-    uiRefs.studioPop.replaceChildren(
-      studioHead,
-      h('div', { className: 'zs-studio-body' }, ...[
+      bodyEl.replaceChildren(
+        h('div', { className: 'zs-sec-head' }, h('span', { textContent: 'Theme' })),
         h('div', { className: 'zs-theme-grid' }, ...themeCards),
         h('div', { style: 'display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
           h('div', { className: 'zs-slider-row' },
@@ -5874,14 +6040,13 @@
           widthChips
         ),
         h('div', { className: 'zs-sec-head', style: 'border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
-          h('span', { textContent: 'Spacing & fonts' }),
+          h('span', { textContent: 'Spacing & Fonts' }),
           h('button', {
             type: 'button',
             className: 'zs-small-btn',
             textContent: 'Reset defaults',
             title: 'Reset message gap and all font sizes to defaults',
-            onClick: (e) => {
-              e.stopPropagation();
+            onClick: () => {
               p.turnGapPx = 6;
               p.userFontSizePx = 14;
               p.modelFontSizePx = 14;
@@ -5892,7 +6057,7 @@
               p.scrollbarWidthPx = 6;
               Z.db.markPrefsDirty(true);
               Z.themes?.applyThemeAndLayout?.();
-              renderStudioPopover();
+              renderBody();
             },
           })
         ),
@@ -5904,28 +6069,52 @@
         makeSlider('Preview font', 'previewFontSizePx', 10, 20, 0.5, 'px', 12),
         makeSlider('Input font', 'composerFontSizePx', 11, 24, 0.5, 'px', 14),
         makeSlider('Scrollbar width', 'scrollbarWidthPx', 4, 20, 1, 'px', 6),
-        h('label', {
-          style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;',
-        },
-          h('span', { textContent: 'Wrap code lines' }),
-          wrapCb
+        h('div', { style: 'display:flex; flex-direction:column; gap:7px; border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
+          h('label', { style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;' },
+            h('span', { textContent: 'Wrap code lines' }),
+            wrapCb
+          ),
+          h('label', { style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;' },
+            h('span', { textContent: 'Remember last system prompt on new chat' }),
+            persistPromptCb
+          )
         ),
-        h('label', {
-          style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;',
-        },
-          h('span', { textContent: 'Remember last system prompt' }),
-          persistPromptCb
-        ),
-        h('div', { className: 'zs-sec-head', style: 'border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
-          h('span', { textContent: 'Features (optional)' })
-        ),
-        makeFeatRow('A|B Dual generation', 'enableDualGen'),
-        makeFeatRow('Canvas Minimap', 'enableMinimap'),
-        makeFeatRow('Bookmarks', 'enableBookmarks', { reRenderPopover: true }),
-        makeFeatRow('Bookmark selection popup', 'enableBookmarkSelectionPopup', { indent: true, disabled: !isFeatOn('enableBookmarks') }),
-        makeFeatRow('Quick Snippets', 'enableSnippets')
-      ].filter(Boolean))
+        h('div', { className: 'zs-shortcut-box' },
+          h('div', { className: 'zs-sec-head' }, h('span', { textContent: 'Shortcuts' })),
+          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
+          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle both sidebars' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+F' })),
+          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step between turns' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd + Up/Down' }))
+        )
+      );
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSettingsModal();
+      }
+    };
+
+    const modal = h('div', { className: 'zs-settings-modal', onClick: (e) => e.stopPropagation() },
+      h('div', { className: 'zs-settings-modal-head' },
+        h('strong', { style: 'font-size:15px;', textContent: 'Settings' }),
+        h('button', {
+          type: 'button',
+          className: 'zs-icon-btn',
+          title: 'Close settings (Esc)',
+          onClick: closeSettingsModal,
+        }, makeSvg(ICONS.close, 16))
+      ),
+      tabsRow,
+      bodyEl
     );
+    const backdrop = h('div', { className: 'zs-confirm-backdrop zs-settings-backdrop', onClick: closeSettingsModal }, modal);
+    settingsModalState = { backdrop, modal, renderBody, onKey };
+    Z.uiState.settingsOpen = true;
+    document.addEventListener('keydown', onKey, true);
+    renderBody();
+    host.appendChild(backdrop);
   }
 
   function syncBottomToggles() {
@@ -6231,10 +6420,7 @@
         acctBtn.classList.toggle('open', acctOpen);
         if (acctOpen && acctPop) {
           syncAccountUi();
-          if (Z.uiState.studioOpen && studioPop) {
-            Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open');
-          }
+          closeSettingsModal();
           const rect = acctBtn.getBoundingClientRect();
           const leftPx = Math.max(8, Math.min(window.innerWidth - 316, Math.round(rect.left)));
           acctPop.style.left = `${leftPx}px`;
@@ -6425,10 +6611,7 @@
         const nextOpen = !Z.uiState.bookmarksOpen;
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'bookmarks');
-          if (Z.uiState.studioOpen && studioPop) {
-            Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open');
-          }
+          closeSettingsModal();
           if (acctOpen && acctPop) {
             acctOpen = false;
             acctBtn.classList.remove('open');
@@ -6491,15 +6674,15 @@
     const studioBtn = h('button', {
       type: 'button',
       className: 'zs-icon-btn',
-      title: 'Themes, width, fonts & code wrap (Right-click — next theme)',
+      title: 'Settings (Alt+Shift+S · Right-click to switch Dark/Light)',
+      'aria-label': 'Settings',
       onClick: (e) => {
         e.stopPropagation();
         hidePreviewNow();
         closeBookmarksPop();
         document.querySelector('.zs-mm-tip')?.classList.remove('visible');
-        Z.uiState.studioOpen = !Z.uiState.studioOpen;
-        if (Z.uiState.studioOpen) renderStudioPopover();
-        uiRefs.studioPop.classList.toggle('open', Z.uiState.studioOpen);
+        if (Z.uiState.settingsOpen) closeSettingsModal();
+        else openSettingsModal();
       },
       onContextmenu: (e) => {
         e.preventDefault();
@@ -6515,7 +6698,7 @@
     const rightToggleBtn = h('button', {
       type: 'button',
       className: 'zs-icon-btn',
-      title: 'Toggle settings & prompts panel',
+      title: 'Toggle Run Settings panel',
       onClick: () => {
         store.prefs.rightCollapsed = !store.prefs.rightCollapsed;
         Z.db.markPrefsDirty(true);
@@ -6536,7 +6719,7 @@
       }
     };
 
-    const searchMinHint = h('span', { className: 'zs-search-min-hint', textContent: 'от 2 симв.' });
+    const searchMinHint = h('span', { className: 'zs-search-min-hint', textContent: '2+ chars' });
     const searchClearBtn = h('button', {
       type: 'button',
       className: 'zs-search-clear',
@@ -6577,7 +6760,7 @@
     });
     const chatsSearch = h('input', {
       className: 'zs-input',
-      placeholder: 'Search (2+ chars)...',
+      placeholder: 'Search chats (2+ chars)...',
       onFocus: () => {
         if ((Z.uiState.chatFilter || '').trim().length >= 2) Z.db.warmAllChatBodies?.();
       },
@@ -6625,7 +6808,7 @@
       h('div', { className: 'zs-search-opts' },
         h('label', { className: 'zs-search-exact-lbl', title: 'Match whole words / exact phrases instead of substrings' },
           exactMatchCb,
-          h('span', { textContent: 'Точное совпадение' })
+          h('span', { textContent: 'Exact match' })
         ),
         searchMinHint,
         caseSearchBtn
@@ -6634,45 +6817,68 @@
     const chatsListBox = h('div', { className: 'zs-side-scroll' });
     chatsListBox.addEventListener('scroll', () => { hidePreviewNow(); closeMoveMenu(); }, { passive: true });
     bindListRootDropHandlers(chatsListBox, 'chat');
+
+    let leftOverflowMenuEl = null;
+    const closeLeftOverflowMenu = () => {
+      if (leftOverflowMenuEl) {
+        leftOverflowMenuEl.remove();
+        leftOverflowMenuEl = null;
+      }
+    };
+    const leftMenuBtn = h('button', {
+      type: 'button',
+      className: 'zs-icon-sm-btn',
+      title: 'More chat actions',
+      'aria-label': 'More chat actions',
+      onClick: (e) => {
+        e.stopPropagation();
+        if (leftOverflowMenuEl) {
+          closeLeftOverflowMenu();
+          return;
+        }
+        Z.emit('popovers:closeOthers', 'leftMenu');
+        const makeMenuItem = (icon, label, fn) => h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          onClick: async (ev) => {
+            ev.stopPropagation();
+            closeLeftOverflowMenu();
+            await fn();
+          },
+        }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
+        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() },
+          makeMenuItem(ICONS.folderPlus, 'New Folder', async () => {
+            await Z.db.initDb();
+            const fld = Z.db.addFolder('chat');
+            renamingFolderKey = `chat:${fld.id}`;
+            confirmingDeleteFolderKey = null;
+            renderChatsList();
+          }),
+          makeMenuItem(ICONS.upload, 'Import Chats', () => {
+            if (Z.io?.openChatImportModal) Z.io.openChatImportModal();
+            else Z.io?.pickChatImportFiles?.();
+          }),
+          makeMenuItem(ICONS.download, 'Export All ZIP', () => Z.io?.exportAllChatsZip?.()),
+          makeMenuItem(ICONS.pdf, 'Optical Chat-to-PDF', () => openOpticalPdfModal(null))
+        );
+        const rect = leftMenuBtn.getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.round(rect.left - 140))}px`;
+        menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+        (document.getElementById('__zero_root') || document.body).appendChild(menu);
+        leftOverflowMenuEl = menu;
+      },
+    }, makeSvg(ICONS.moreVert, 16));
+
     const leftSide = h('aside', { className: 'zs-side zs-side-left' },
       h('div', { className: 'zs-side-head' },
         h('span', { className: 'zs-side-title', textContent: 'Chats' }),
         h('div', { className: 'zs-side-head-acts' },
           h('button', {
             type: 'button',
-            className: 'zs-opdf-nav-btn',
-            title: 'Optical PDF Compressor (Chat -> PDF)',
-            onClick: () => openOpticalPdfModal(null),
-          }, makeSvg(ICONS.pdf, 13), 'PDF'),
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Create new chat folder',
-            onClick: async () => {
-              await Z.db.initDb();
-              const fld = Z.db.addFolder('chat');
-              renamingFolderKey = `chat:${fld.id}`;
-              confirmingDeleteFolderKey = null;
-              renderChatsList();
-            },
-          }, makeSvg(ICONS.folderPlus, 14)),
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Import chat(s) (.md / .zip / .json / Google Drive)',
-            onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()),
-          }, makeSvg(ICONS.upload, 14)),
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Export all local chats (.zip)',
-            onClick: () => Z.io?.exportAllChatsZip?.(),
-          }, makeSvg(ICONS.download, 14)),
-          h('button', {
-            type: 'button',
             className: 'zs-pill-btn',
             onClick: () => createNewChatHelper(null),
-          }, makeSvg(ICONS.add, 15), 'New')
+          }, makeSvg(ICONS.add, 15), 'New'),
+          leftMenuBtn
         )
       ),
       searchWrapEl,
@@ -6927,10 +7133,7 @@
         const nextOpen = !Z.uiState.snippetsOpen;
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'snippets');
-          if (Z.uiState.studioOpen && studioPop) {
-            Z.uiState.studioOpen = false;
-            studioPop.classList.remove('open');
-          }
+          closeSettingsModal();
           if (acctOpen && acctPop) {
             acctOpen = false;
             acctBtn.classList.remove('open');
@@ -7969,8 +8172,6 @@
       )
     );
 
-    const studioPop = h('div', { className: 'zs-studio-pop' });
-    studioPop.addEventListener('click', (e) => e.stopPropagation());
     let bmSelPopEl = null;
     const closeBmSelPop = () => {
       if (bmSelPopEl) {
@@ -8026,16 +8227,15 @@
       if (activeMoveMenuEl && !activeMoveMenuEl.contains(e.target) && (!moveMenuTriggerEl || !moveMenuTriggerEl.contains(e.target))) {
         closeMoveMenu();
       }
+      if (leftOverflowMenuEl && !leftOverflowMenuEl.contains(e.target) && !leftMenuBtn.contains(e.target)) {
+        closeLeftOverflowMenu();
+      }
       if (bmSelPopEl && !bmSelPopEl.contains(e.target)) closeBmSelPop();
       if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) {
         closeBookmarksPop();
       }
       if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
         closeSnippetsPop();
-      }
-      if (Z.uiState.studioOpen && !studioPop.contains(e.target) && !studioBtn.contains(e.target)) {
-        Z.uiState.studioOpen = false;
-        studioPop.classList.remove('open');
       }
       if (acctOpen && acctPop && !acctPop.contains(e.target) && !acctBtn.contains(e.target)) {
         acctOpen = false;
@@ -8097,7 +8297,6 @@
       topbarEl,
       h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide),
       acctPop,
-      studioPop,
       sidePreview
     );
 
@@ -8171,19 +8370,46 @@
       bookmarksBtn, bookmarksPop, syncBookmarkBadgeUi, renderBookmarksPopover, closeBookmarksPop,
       exactMatchCb, caseSearchBtn, chatsSearch,
       findBarEl, findBarQueryEl, findBarCntEl, findBarPrevBtn, findBarNextBtn,
-      studioPop, sidePreview, syncFeatureVisibility,
+      studioPop: null, sidePreview, syncFeatureVisibility, closeLeftOverflowMenu,
       studioWidthRange: null, studioWidthLabel: null, studioWrapCb: null, studioMmBtn: null, studioClBtn: null,
     };
     Z.uiRefs = uiRefs;
     Z.minimap?.attachHost?.({ stage: centerStage, scroller, root: mmRoot, canvas: mmCanvas, visor: mmVisor, tip: mmTip, zeroRoot: root });
     syncFeatureVisibility();
 
+    const toggleBothSidebars = () => {
+      const nextCollapsed = !(Boolean(store.prefs.leftCollapsed) && Boolean(store.prefs.rightCollapsed));
+      store.prefs.leftCollapsed = nextCollapsed;
+      store.prefs.rightCollapsed = nextCollapsed;
+      leftSide.classList.toggle('collapsed', nextCollapsed);
+      rightSide.classList.toggle('collapsed', nextCollapsed);
+      Z.db.markPrefsDirty(true);
+    };
+
     if (!navKeyBound) {
       navKeyBound = true;
       window.addEventListener('keydown', (e) => {
         if (!uiRefs?.scroller?.isConnected || !document.getElementById('__zero_root')) return;
+        if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          const code = String(e.code || '');
+          const keyLow = String(e.key || '').toLowerCase();
+          if (code === 'KeyF' || keyLow === 'f') {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleBothSidebars();
+            return;
+          }
+          if (code === 'KeyS' || keyLow === 's') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (Z.uiState.settingsOpen) closeSettingsModal();
+            else openSettingsModal();
+            return;
+          }
+        }
         if (e.key === 'Escape') {
           closeMoveMenu();
+          closeLeftOverflowMenu();
           closeBookmarksPop();
           if (Z.uiState.snippetsOpen && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSnippetsPop(true);
@@ -8282,8 +8508,10 @@
 
   Z.on('popovers:closeOthers', (who) => {
     if (who !== 'moveMenu') closeMoveMenu();
+    if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
+    if (who !== 'settings') closeSettingsModal();
   });
   Z.on('folders:changed', ({ kind } = {}) => {
     if (!kind || kind === 'chat' || kind === 'all') renderChatsList();
@@ -8311,7 +8539,7 @@
     if (!key || key === 'enableDualGen' || key === 'enableBookmarks') {
       renderChatMessages();
     }
-    if (Z.uiState.studioOpen) renderStudioPopover();
+    if (Z.uiState.settingsOpen) renderStudioPopover();
   });
   Z.on('chats:indexed', () => {
     renderChatsList();
@@ -8346,6 +8574,8 @@
     renderChatMessages,
     renderModelSelect,
     renderThinkingLevelSelect,
+    openSettingsModal,
+    closeSettingsModal,
     renderStudioPopover,
     renderComposerAttachments,
     handleComposerFiles,

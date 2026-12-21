@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 09_export_import.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 09: MARKDOWN ЭКСПОРТ / ИМПОРТ ЧАТОВ И ПРОМПТОВ (+ ZIP АРХИВЫ) === */
+/* === MODULE 09: MARKDOWN EXPORT / IMPORT FOR CHATS & PROMPTS (+ ZIP ARCHIVES) === */
 (() => {
   'use strict';
 
@@ -206,7 +206,7 @@
     return entries;
   }
 
-  // ---------- Вспомогательные функции имён и Markdown ----------
+  // ---------- Filename and Markdown helpers ----------
   function sanitizeFileSlug(name, fallback = 'untitled') {
     const clean = String(name || '')
       .trim()
@@ -280,7 +280,7 @@
     return s.replace(/^/gm, '> ');
   }
 
-  // ---------- Сериализация и парсинг ЧАТОВ ----------
+  // ---------- Chat serialization and parsing ----------
   function buildChatMarkdown(chat, msgs, zipPathMap = null) {
     const title = String(chat?.title || '').trim() || 'Untitled';
     const list = Array.isArray(msgs) ? msgs : [];
@@ -320,7 +320,7 @@
       const m = list[i];
       if (!m) continue;
       const role = m.role === 'model' ? 'model' : 'user';
-      // Мысли без thoughtSignature не сохраняем в MD-бэкап, чтобы не раздувать архивы мёртвым контекстом
+      // Skip thoughts without thoughtSignature in MD backups to avoid bloating archives with dead context
       const turnMeta = { role };
       if (m.modelId) turnMeta.modelId = m.modelId;
       if (m.modelName) turnMeta.modelName = m.modelName;
@@ -614,7 +614,7 @@
       }
     }
 
-    // Чистый .md без маркеров ролей: убираем заголовок # Title вверху и кладём как 1 сообщение User
+    // Plain .md without role markers: strip leading # Title and store as a single User message
     let plain = src;
     if (/^#\s+.+/.test(plain)) {
       plain = plain.replace(/^#\s+[^\n]*\n+/, '');
@@ -624,7 +624,7 @@
     return { title, systemPrompt: null, systemPromptId: headerPromptId, messages };
   }
 
-  // ---------- Сериализация и парсинг ПРОМПТОВ и СНИППЕТОВ ----------
+  // ---------- Prompt and Snippet serialization and parsing ----------
   function buildPromptMarkdown(prompt, markerTag = 'zs-prompt') {
     const title = String(prompt?.title || '').trim() || 'Untitled';
     const meta = { title, exportedAt: new Date().toISOString() };
@@ -635,7 +635,7 @@
   function parsePromptsFromMarkdown(rawMd, fallbackTitle = 'Imported prompt') {
     const src = String(rawMd || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
-    // 1. Наш формат одного промпта/сниппета с маркером <!-- zs-prompt: {...} --> / <!-- zs-snippet: {...} -->
+    // 1. Single prompt/snippet format with <!-- zs-prompt: {...} --> / <!-- zs-snippet: {...} --> marker
     const zpMatch = src.match(/^<!--\s*zs-(?:prompt|snippet):\s*(\{.*?\})\s*-->\s*\n?/m);
     if (zpMatch) {
       let meta = {};
@@ -647,7 +647,7 @@
       return [{ title, text }];
     }
 
-    // 2. Сводный Markdown (формат ALL_PROMPTS.md / backup: "## 1. Name" + тело + "---")
+    // 2. Combined Markdown (ALL_PROMPTS.md / backup format: "## 1. Name" + body + "---")
     const multiRe = /^##\s+(?:\d+\.\s+)?(.+?)(?:\s+\[(?:ON|OFF)\])?\s*$/gm;
     const matches = [];
     let mm;
@@ -667,7 +667,7 @@
       if (items.length) return items;
     }
 
-    // 3. Обычный одиночный .md / .txt файл
+    // 3. Plain single .md / .txt file
     const h1 = src.match(/^#\s+(.+)\n?/);
     let title = String(fallbackTitle || '').trim() || 'Imported prompt';
     let body = src;
@@ -696,7 +696,7 @@
       }));
   }
 
-  // ---------- Операции с локальными чатами и промптами (только IndexedDB Zero-Site) ----------
+  // ---------- Local chat and prompt operations (Zero-Site IndexedDB only) ----------
   async function exportChatMarkdown(chatId) {
     await Z.db.initDb();
     await Z.db.flushPendingSaves();
@@ -823,7 +823,7 @@
         }
       }
 
-      // 1. Быстро забираем локальные блобы из IndexedDB параллельно
+      // 1. Fetch local blobs from IndexedDB in parallel
       await Promise.all(mediaTasks.map(async (task) => {
         if (!task.att.mediaId) return;
         try {
@@ -832,7 +832,7 @@
         } catch (_) {}
       }));
 
-      // 2. Все недостающие файлы с Google Drive скачиваем параллельным пулом (до 6 одновременно)
+      // 2. Download any remaining files from Google Drive in a parallel pool (up to 6 concurrent)
       const driveTasks = mediaTasks.filter(t => !t.blob && t.att.driveId && Z.rpc?.downloadDriveBlob);
       if (driveTasks.length) {
         let nextIdx = 0;
@@ -1297,7 +1297,7 @@
       return undefined;
     };
 
-    // Идём в обратном порядке sortOrder, чтобы первый файл оказался самым верхним и активным
+    // Walk in reverse sortOrder so the first file appears at the top and becomes active
     for (let i = 0; i < parsedBatch.length; i++) {
       const parsed = parsedBatch[i];
       const zipMedia = parsed._zipMedia || null;
@@ -1347,7 +1347,7 @@
       addedIds.push(chatMeta.id);
     }
 
-    // Сортируем порядок чатов по убыванию sortOrder и активируем первый импортированный чат
+    // Sort chats descending by sortOrder and activate the first imported chat
     store.chats.sort((a, b) => (b.sortOrder || b.updatedAt || 0) - (a.sortOrder || a.updatedAt || 0));
     if (addedPromptsCount > 0) {
       store.prompts.sort((a, b) => (b.sortOrder || b.updatedAt || 0) - (a.sortOrder || a.updatedAt || 0));

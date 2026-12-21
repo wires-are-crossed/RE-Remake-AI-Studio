@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 04_markdown.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 04: MARKDOWN, КОД-БЛОКИ С ПОДСВЕТКОЙ И МЫСЛИ (TrustedHTML-safe DOM) === */
+/* === MODULE 04: MARKDOWN, SYNTAX-HIGHLIGHTED CODE BLOCKS & THOUGHTS (TrustedHTML-safe DOM) === */
 (() => {
   'use strict';
 
@@ -148,7 +148,7 @@
     if (!src) return h('span', { textContent: '' });
 
     try {
-      // Чистый, самодостаточный рекурсивный компилятор без глобального состояния src/i:
+      // Self-contained recursive compiler without mutable global state:
       let curSrc = src;
       let curLen = src.length;
       let curPos = 0;
@@ -176,7 +176,7 @@
           let base = parseOneAtom(ctx);
           if (!base) continue;
 
-          // Приклеиваем штрихи, ^, _, \limits, \nolimits к base
+          // Attach primes, ^, _, \limits, \nolimits to base
           let forceLimits = ctx.isDisplay ? 'auto' : 'off';
           let subNode = null;
           let supNode = null;
@@ -692,7 +692,7 @@
           const inner = text.slice(startIdx + 1, j);
           if (!inner) return null;
           const stripped = inner.replace(/\\(?:text|textrm|textbf|textit|textsf|texttt|mbox|hbox|operatorname\*?)\s*\{[^}]*\}/g, ' ').trim();
-          if (/[а-яА-ЯёЁ]/.test(stripped)) return null;
+          if (/[\u0430-\u044f\u0410-\u042f\u0451\u0401]/.test(stripped)) return null;
           if (/\d+(?:[.,]\d+)?$/.test(stripped)) {
             const head = stripped.replace(/\s*\d+(?:[.,]\d+)?$/, '').trim();
             if (head && (/[\)\]$]$/.test(head) || /(?:^|[^\\A-Za-z])[A-Za-z]{2,}$/.test(head) || /[,;]$/.test(head))) {
@@ -791,7 +791,7 @@
   }
 
   function splitLineDisplayMath(line) {
-    // Разбирает однострочные $$...$$ и \[...\] внутри строки прозы (без ложного срабатывания на \`code\` и \$)
+    // Parses inline $$...$$ and \[...\] inside prose (avoids false positives on \`code\` and \$)
     const parts = [];
     let pos = 0;
     const n = line.length;
@@ -937,12 +937,12 @@
         continue;
       } else if (tableRows.length) flushTable();
 
-      // 1) Однострочные $$...$$ / \[...\] на строке вида "$$ x^2 $$" или с текстом
+      // 1) Single-line $$...$$ / \[...\] such as "$$ x^2 $$" or inline with text
       if ((trimmed.startsWith('$$') || trimmed.startsWith('\\[')) && emitLineOrDisplayMath(line)) {
         continue;
       }
 
-      // 2) Многострочные блоки $$ ... $$ или \[ ... \]
+      // 2) Multi-line $$ ... $$ or \[ ... \] blocks
       if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
         const openKind = trimmed.startsWith('$$') ? '$$' : '\\]';
         const openOffset = line.indexOf(trimmed.startsWith('$$') ? '$$' : '\\[');
@@ -970,7 +970,7 @@
         }
       }
 
-      // 3) Самостоятельные LaTeX-окружения без $$ / \[: \begin{align*}...\end{align*} и т.п.
+      // 3) Standalone LaTeX environments without $$ / \[: \begin{align*}...\end{align*} etc.
       const envMatch = trimmed.match(/^\\begin\{(equation\*?|align\*?|aligned|gather\*?|multline\*?|cases|[bpvV]?matrix)\}/);
       if (envMatch) {
         const envName = envMatch[1];
@@ -1174,7 +1174,7 @@
       const stripped = firstLine
         .replace(/^(?:\/\/+|\/\*+|#+|--|;|'|::|REM\s+|<!--)\s*/i, '')
         .replace(/\s*(?:\*\/|-->)$/, '')
-        .replace(/^(?:file|filename|файл)\s*:\s*/i, '')
+        .replace(/^(?:file|filename|\u0444\u0430\u0439\u043b)\s*:\s*/i, '')
         .trim();
       const baseToken = stripped.split(/[\\/]/).pop()?.trim() || '';
       if (/^[A-Za-z0-9._-]{2,64}$/.test(baseToken)) {

@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 05_minimap.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 05: МИНИМАП-СКРОЛЛБАР (Canvas навигатор + GPU-визор + тултип ходов) === */
+/* === MODULE 05: CANVAS MINIMAP SCROLLBAR (Navigator + GPU Visor + Turn Tooltip) === */
 (() => {
   'use strict';
 
@@ -210,7 +210,7 @@
 
     const n = items.length;
     const hasScrollOverflow = (scroller.scrollHeight || 0) > (scroller.clientHeight || 0) + 4;
-    // Заполняем весь экран чата всегда при наличии скролла или >= 3 ходов; при 1-2 коротких ходах без скролла оставляем сбалансированную высоту
+    // Fill the full height whenever scrollable or >= 3 turns; balance shorter non-scrolling chats
     const effectiveSpan = (hasScrollOverflow || n >= 3)
       ? usable
       : Math.min(usable, Math.max(n * 42, usable * 0.45));
@@ -255,7 +255,7 @@
     if (s.h >= trackUsable * 0.55) return 1;
     const avgSpeed = s.span / Math.max(1, s.h);
     if (avgSpeed <= 20) return 1;
-    // Защита от резкого скачка скорости на стыке мелких и огромных сообщений (~10px экрана на 1px минимапа на входе/выходе)
+    // Prevent abrupt scroll-speed jumps between tiny and huge messages (~10px screen per 1px minimap)
     return Math.max(0.03, Math.min(1, 10 / avgSpeed));
   }
 
@@ -328,7 +328,7 @@
         const active = i >= visStart && i <= visEnd;
         const hovered = i === minimap.hoverIdx;
         const isModel = s.role !== 'user';
-        // Модель соответствует акцентному цвету заголовков в чате, пользователь — нейтральному цвету текста
+        // Model uses accent color matching turn headers; user uses neutral muted text color
         ctx.globalAlpha = s.hidden ? 0.2 : (hovered ? 0.96 : (active ? 0.88 : (isModel ? 0.64 : 0.42)));
         ctx.fillStyle = isModel ? accent : textCol;
         const drawY = Math.round(s.y0);
@@ -348,7 +348,7 @@
         }
       }
     } else {
-      // На длинных чатах (300..1000+ ходов) рисуем деления 10% и читаемые агрегированные слоты по 3.5px без каши субпикселей
+      // On long chats (300..1000+ turns), draw 10% ticks and aggregated 3.5px slots without subpixel clutter
       ctx.fillStyle = mutedCol;
       ctx.globalAlpha = 0.34;
       for (let t = 1; t < 10; t++) {
@@ -537,8 +537,8 @@
     if (clamped <= minTop + 0.25) return 0;
     if (clamped >= maxVisTop - 0.25) return maxSc;
 
-    // Если минимальная высота визора (18px) сдвигает его верх при дне чата выше yTopMax,
-    // мягко сглаживаем лишь последний хвост трека, сохраняя 1:1 отображение по всем переходам между ходами
+    // Smooth the tail when the 18px minimum visor height shifts the bottom top edge above yTopMax,
+    // preserving 1:1 mapping across earlier turn transitions
     let miniY = clamped;
     if (yTopMax > maxVisTop + 0.5) {
       const tailW = Math.min(28, (maxVisTop - minTop) * 0.35);
@@ -747,7 +747,7 @@
       const inVisor = relY >= vTop - 4 && relY <= vTop + vH + 4;
       minimap.grabOffset = inVisor ? (relY - vTop) : (vH * 0.5);
       root.classList.add('dragging');
-      // При захвате за сам визор не сдвигаем экран до реального движения мыши!
+      // When grabbing inside the visor itself, do not jump scroll until pointer moves!
       if (!inVisor) applyDragY(e.clientY, true);
     }, evOpts);
 

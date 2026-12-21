@@ -10,7 +10,7 @@
   const { h, makeSvg, ICONS } = Z.dom;
   const utf8Enc = new TextEncoder();
 
-  // ---------- Вспомогательное форматирование ----------
+  // ---------- Formatting helpers ----------
   function formatBytesCompact(bytes) {
     const n = Math.max(0, Number(bytes) || 0);
     return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
@@ -55,7 +55,7 @@
     return `${n}_${(h1 >>> 0).toString(36)}`;
   }
 
-  // ---------- 1. Вырезание середины код-блоков и текстовых файлов (от 20 строк) ----------
+  // ---------- 1. Middle-trimming code blocks and text files (>= 20 lines) ----------
   const TRIM_MIN_LINES = 20;
 
   function getLineOffsets(str) {
@@ -245,9 +245,9 @@
     return nextOmitted;
   }
 
-  // ---------- 2. Точный подсчёт токенов (кэш + IDB-персистенция + batched Google CountTokens) ----------
+  // ---------- 2. Exact token counting (cache + IDB persistence + batched Google CountTokens) ----------
   const exactCache = new Map(); // cacheKey -> number
-  const exactAnyModelCache = new Map(); // `${role}|${hash}` -> number (быстрый fallback для неактивных чатов без RPC)
+  const exactAnyModelCache = new Map(); // `${role}|${hash}` -> number (fast fallback for inactive chats without RPC)
   const inflightMap = new Map(); // cacheKey -> Promise<number|null>
   const requestQueue = [];
   const bgRequestQueue = [];
@@ -1015,7 +1015,7 @@
   }
 
   function updateDomBadges() {
-    // 1. Шапка чата
+    // 1. Chat header
     const hdrBtn = Z.uiRefs?.hdrTokBtn;
     if (hdrBtn) {
       const s = computeHeaderSummary();
@@ -1043,7 +1043,7 @@
       renderHeaderButtonSummary(s);
     }
 
-    // 2. Видимые сообщения + мысли + код-блоки
+    // 2. Visible messages + thoughts + code blocks
     const chatCol = Z.uiRefs?.chatCol;
     if (!chatCol) return;
     const msgs = Z.db?.getActiveMessages?.() || [];
@@ -1115,7 +1115,7 @@
       }
     }
 
-    // 3. Обновление токенов чатов в левом сайдбаре (сообщения | токены)
+    // 3. Update chat token counts in left sidebar (messages | tokens)
     const activeCid = Z.db?.store?.prefs?.activeChatId;
     const listBox = Z.uiRefs?.chatsListBox;
     if (listBox && Z.db?.store?.chats) {
@@ -1146,7 +1146,7 @@
       }
     }
 
-    // 4. Бейджи токенов на вложениях в окне ввода и в чате
+    // 4. Attachment token badges in composer tray and chat turns
     const modelId = Z.db?.store?.prefs?.modelId || '';
     const attMap = new Map();
     for (const a of (activeCid ? Z.db?.getDraftAttachments?.(activeCid) : null) || []) {
@@ -1293,7 +1293,7 @@
       enqueueAttachmentTokenCount(att, modelId);
     }
     const msgs = Z.db.getActiveMessages?.() || [];
-    // Считаем от конца к началу и ограничиваем некэшированные сообщения активного чата (чтобы чат на 1к сообщений не вызывал 429)
+    // Count from end to start and cap uncached active-chat messages (avoids 429 rate limits on 1k-turn chats)
     let uncachedQueued = 0;
     const MAX_UNCACHED_PER_REFRESH = 60;
     for (let i = msgs.length - 1; i >= 0; i--) {
@@ -1367,14 +1367,14 @@
     }, 280);
   }
 
-  // ---------- 3. Массовое сворачивание код-блоков и скрытие мыслей ----------
+  // ---------- 3. Bulk code block collapse and thought hiding ----------
   function applyCollapseAllCode(nextCollapsed) {
     const prefs = Z.db?.store?.prefs;
     if (!prefs) return;
     const sc = Z.uiRefs?.scroller;
     const chatCol = Z.uiRefs?.chatCol;
 
-    // Якорим скролл на верхнем видимом сообщении, чтобы лента не прыгала при схлопывании кода
+    // Anchor scroll on top visible message so the viewport does not jump when collapsing code
     let anchorMsgId = null;
     let anchorTopOff = 0;
     if (sc && chatCol) {

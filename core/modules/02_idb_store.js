@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 02_idb_store.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 02: INDEXEDDB ХРАНИЛИЩЕ (chats + chat_bodies + prompts + kv) === */
+/* === MODULE 02: INDEXEDDB PERSISTENCE (chats + chat_bodies + prompts + kv) === */
 (() => {
   'use strict';
 
@@ -385,13 +385,13 @@
     })();
   }
 
-  // ---------- Межвкладочная синхронизация и блокировка одного чата в 2 вкладках ----------
+  // ---------- Cross-tab synchronization and single-chat lock across tabs ----------
   const TAB_ID = uid('tab');
   const TAB_CHAT_SESSION_KEY = 'ais_reremake_tab_chat';
   const LOCK_PREFIX = 'ais_reremake_chat_';
   const SYNC_CHANNEL_NAME = 'ais_reremake_sync';
   const remoteTabClaims = new Map(); // tabId -> chatId
-  const liveLockChatIds = new Set(); // актуальные chatId из navigator.locks.query()
+  const liveLockChatIds = new Set(); // active chatId set from navigator.locks.query()
   let lockPollTimer = 0;
   let heldChatId = null;
   let pendingLockChatId = null;
@@ -745,7 +745,7 @@
         store.prefs.activeChatId = store.chats[0]?.id || null;
       }
 
-      // Не открываем один и тот же чат одновременно в двух вкладках (при быстром F5 даём локу прошлых миллисекунд освободиться)
+      // Prevent opening the same chat concurrently across two tabs (brief wait on quick reload)
       let chosenId = store.prefs.activeChatId;
       let lockedOk = chosenId ? await acquireChatLock(chosenId) : true;
       if (chosenId && !lockedOk && preferredId && preferredId === chosenId) {
@@ -1232,8 +1232,8 @@
         leftWord = /^[\p{L}\p{N}_]/u.test(q);
         rightWord = /[\p{L}\p{N}_]$/u.test(q);
       } catch (_) {
-        leftWord = /^[A-Za-z0-9_А-Яа-яЁё]/.test(q);
-        rightWord = /[A-Za-z0-9_А-Яа-яЁё]$/.test(q);
+        leftWord = /^[A-Za-z0-9_\u0410-\u042f\u0430-\u044f\u0401\u0451]/.test(q);
+        rightWord = /[A-Za-z0-9_\u0410-\u042f\u0430-\u044f\u0401\u0451]$/.test(q);
       }
       try {
         const pre = leftWord ? '(?<![\\p{L}\\p{N}_])' : '';
@@ -1871,7 +1871,7 @@
       const thumbUrl = await enqueueThumbTask(() => generateImageThumbDataUrl(rec.blob, rec.mimeType, 768));
       if (thumbUrl) {
         store.mediaThumbUrls.set(mediaId, thumbUrl);
-        // Пишем компактный DataURL в kv (без перезаписи многомегабайтного blob в 'media' и блокировки чтения)
+        // Store compact DataURL in kv (avoids rewriting multi-MB blob in 'media' or blocking reads)
         try {
           if (store.db) {
             const tx = store.db.transaction(['kv'], 'readwrite');

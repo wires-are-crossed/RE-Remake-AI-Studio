@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 03_rpc_engine.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 03: ZERO-SITE RPC ДВИЖОК (Ey + AA + WAA прогрев + снос Google DOM) === */
+/* === MODULE 03: ZERO-SITE RPC ENGINE (Ey + AA + WAA warmup + Google DOM wipe) === */
 (() => {
   'use strict';
 
@@ -424,7 +424,7 @@
     installFastChecksumWrappers(ns);
   }
 
-  // ---------- Быстрый SHA-256 через WebCrypto (>256 KB, чанкование по 4M) ----------
+  // ---------- Fast SHA-256 via WebCrypto (>256 KB, 4M chunking) ----------
   const FAST_HASH_THRESHOLD = 262144;
   const FAST_HASH_CHUNK = 4000000;
   let activeHashCap = null;
@@ -1846,7 +1846,7 @@
     return out;
   }
 
-  // ---------- Keep-Alive (Web Lock + локальный WebRTC DataChannel) и фоновые уведомления ----------
+  // ---------- Keep-Alive (Web Lock + local WebRTC DataChannel) and background notifications ----------
   function installBackgroundKeepAlive() {
     if (window.__aisZeroKeepAlive) return;
     window.__aisZeroKeepAlive = true;
@@ -2361,7 +2361,7 @@
       return;
     }
 
-    // Ставим блокировку сразу до любых await (загрузка черновика/Drive), чтобы повторный клик не плодил дубли ответов
+    // Acquire lock immediately before any await (draft/Drive loading) so double-clicks cannot spawn duplicates
     const masterJob = { isDual: Boolean(dual), subJobs: [], stream: null, modelMsg: null, cancelled: false, chatId: targetChatId };
     state.activeStreams.set(targetChatId, masterJob);
     syncGlobalGeneratingFlag();
@@ -2471,7 +2471,7 @@
         return;
       }
 
-      // Сначала создаём целевые карточки моделей с индикатором ожидания
+      // Create target model cards with pending status indicator first
       Z.uiState.editingTurnId = null;
       state.unreadReadyChats.delete(targetChatId);
 

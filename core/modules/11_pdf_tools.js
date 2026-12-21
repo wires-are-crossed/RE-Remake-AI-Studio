@@ -1,10 +1,10 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 11_pdf_tools.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 11: PDF-ПАРСЕР, АВТОНАРЕЗКА И ОБЛОЖКИ 1-Й СТРАНИЦЫ ===
- * Решает две задачи без внешних зависимостей:
- *   1. Достаёт превью 1-й страницы (JPEG/PNG/Flate-обложку или текстовый мини-рендер) в компактный WebP DataURL.
- *   2. Автоматически режет PDF с >900 страниц (жёсткий лимит Gemini API = 1000 стр.) или превышающие лимит байт
- *      (для Local <=14 МБ под inlineData, для Drive <=48 МБ) на валидные части p.X-Y.pdf.
+/* === MODULE 11: ZERO-DEPENDENCY PDF PARSER, AUTO-SPLITTER & FIRST-PAGE COVERS ===
+ * Handles two tasks without external libraries:
+ *   1. Extracts page 1 preview (JPEG/PNG/Flate image or mini text render) into a compact WebP DataURL.
+ *   2. Automatically splits PDFs >900 pages (below Gemini API 1000-page hard cap) or exceeding byte limits
+ *      (Local <=14 MB inlineData, Drive <=48 MB) into valid p.X-Y.pdf parts.
  */
 (() => {
   'use strict';
@@ -15,7 +15,7 @@
 
   const PDF_LAT_DEC = new TextDecoder('latin1');
   const PDF_TXT_ENC = new TextEncoder();
-  const PDF_MAX_PAGES_PER_PART = 900; // с запасом ниже жёсткого лимита Gemini 1000 страниц
+  const PDF_MAX_PAGES_PER_PART = 900; // safely below Gemini's 1000-page hard limit
   const PDF_MAX_LOCAL_BYTES = 24 * 1024 * 1024;
   const PDF_MAX_DRIVE_BYTES = 48 * 1024 * 1024;
 
@@ -681,7 +681,7 @@
         return null;
       }
 
-      // Рекурсивно заглядываем внутрь используемых Form XObjects (/TPL* и т.п.), чтобы не выкинуть их шрифты/картинки
+      // Recursively inspect used Form XObjects (/TPL* etc.) so their fonts and images are preserved
       const xobjMap = await resolveDictFromVal(resMap.get('XObject'));
       if (xobjMap) {
         const formQ = [];
@@ -771,7 +771,7 @@
     const buildSubsetBlob = async (pageSlice) => {
       const keptPageMaps = pageSlice.map((p) => buildCleanPageDictMap(p));
 
-      // Группируем страницы куска по общим непрямым словарям /Resources, чтобы вырезать неиспользуемые чужие TPL*/Image/Font
+      // Group part pages by shared indirect /Resources dicts to prune unused foreign TPL*/Image/Font objects
       const resGroupMeta = new Map();
       const pageUsages = [];
       for (let i = 0; i < pageSlice.length; i++) {
@@ -1159,7 +1159,7 @@
         } catch (_) {}
       }
 
-      // Собираем ToUnicode карты шрифтов страницы и используемых Form XObjects (для CIDFont/Identity-H с кириллицей и т.д.)
+      // Collect ToUnicode font maps for the page and used Form XObjects (for CIDFont/Identity-H Cyrillic, etc.)
       const fontCMaps = new Map();
       let defaultCMap = null;
       try {
@@ -1457,7 +1457,7 @@
           if (rec?.blob) blob = rec.blob;
         }
         if (!blob && att?.driveId && Z.rpc?.downloadDriveBlob) {
-          // Не качаем тяжёлый PDF с Drive автоматически ради одной миниатюры (>15 МБ), если локального кэша нет
+          // Do not auto-download heavy Drive PDF (>15 MB) just for a thumbnail when no local cache exists
           if ((Number(att.size) || 0) <= 15 * 1024 * 1024) {
             try { blob = await Z.rpc.downloadDriveBlob(att.driveId); } catch (_) {}
           }
@@ -1547,7 +1547,7 @@
         end++;
       }
       if (byteOverflowHit && end < limitEnd) {
-        // Оцениваем вес остатка окна [start .. limitEnd), чтобы делить тяжёлую зону ровнее по мегабайтам вместо "до упора + крошка"
+        // Estimate remaining window bytes [start .. limitEnd) to balance heavy zones by MB instead of trailing tiny slivers
         let winEnd = end + 1;
         while (winEnd < limitEnd) {
           await addObjWeight(await doc.getPrunedPageDirectRefs(doc.pages[winEnd]));

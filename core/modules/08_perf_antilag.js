@@ -1,6 +1,6 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 08_perf_antilag.js >>>>>>>>>>>>>>>>>>>>
 
-/* === МОДУЛЬ 08: АНТИЛАГ ПОЛЕЙ ВВОДА (10M-100M СИМВОЛОВ) + ЛЕНИВАЯ ГИДРАЦИЯ ЧАТОВ (1000+ ХОДОВ) === */
+/* === MODULE 08: ANTI-LAG INPUTS (10M-100M CHARS) + LAZY CHAT HYDRATION (1000+ TURNS) === */
 (() => {
   'use strict';
 
@@ -16,9 +16,9 @@
   const VC_EXIT_LEN = 24000;
   const VC_MAX_CSS_H = 2000000;
   const MAX_UNDO_STEPS = 120;
-  const MAX_UNDO_TOTAL_CHARS = 260000000; // Допускает откат даже для буфера на 100M+ символов
+  const MAX_UNDO_TOTAL_CHARS = 260000000; // Supports undo even for 100M+ character buffers
 
-  // Константы двунаправленной виртуализации ходов и внутреннего слайсинг-окнувания (>100K)
+  // Constants for bidirectional turn virtualization and internal slice windowing (>100K)
   const TURN_VIRT_MIN_TURNS = 36;
   const MAX_KEPT_SLOTS = 28;
   const TURN_MOUNT_OVERSCAN = 1100;
@@ -448,7 +448,7 @@
       vc.lastCols = cols;
       const maxChunkChars = Math.max(512, cols * 6);
 
-      // Преаллокация под оценку числа строк исключает лишние реаллокации на 10M-100M текстах
+      // Preallocate for estimated line count to avoid reallocations on 10M-100M texts
       const estCap = Math.max(256, Math.min(4194304, Math.ceil(len / 44) + 64));
       let starts = new Int32Array(estCap);
       let ends = new Int32Array(estCap);
@@ -530,7 +530,7 @@
       }
     }
 
-    // Инкрементальная коррекция чанков при односимвольном наборе внутри 100M текста — O(N int32) ~1 мс без скана строки
+    // Incremental chunk update for single-char edits inside 100M text — O(N int32) ~1ms without scanning string
     function patchChunkIncremental(charPos, delta) {
       if (vc.dirtyLayout || !vc.starts || !vc.count) return false;
       const ci = findChunkAtChar(charPos);
@@ -767,7 +767,7 @@
           e.preventDefault();
           const off = offsetFromPoint(e.clientX, e.clientY);
           const v = vc.value;
-          const isWord = (ch) => /[a-zA-Zа-яА-ЯёЁ0-9_]/.test(ch);
+          const isWord = (ch) => /[a-zA-Z\u0430-\u044f\u0410-\u042f\u0451\u04010-9_]/.test(ch);
           let s = off, en = off;
           while (s > 0 && isWord(v[s - 1])) s--;
           while (en < v.length && isWord(v[en])) en++;
@@ -787,7 +787,7 @@
           }).observe(scroll);
         }
 
-        // Перехват событий буфера обмена и клавиатуры на мостике kbd
+        // Intercept clipboard and keyboard events on the kbd bridge
         kbd.addEventListener('paste', (e) => {
           if (!vc.active) return;
           const clip = e.clipboardData?.getData('text/plain');
@@ -859,7 +859,7 @@
 
           const k = (e.key || '').toLowerCase();
           if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-            if (k === 'a' || k === 'ф') {
+            if (k === 'a' || k === '\u0444') {
               e.preventDefault();
               e.stopImmediatePropagation();
               vc.selStart = 0;
@@ -867,14 +867,14 @@
               renderVisible();
               return;
             }
-            if ((k === 'z' || k === 'я') && !e.shiftKey) {
+            if ((k === 'z' || k === '\u044f') && !e.shiftKey) {
               if (performUndo()) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
               }
               return;
             }
-            if (((k === 'y' || k === 'н') && !e.shiftKey) || ((k === 'z' || k === 'я') && e.shiftKey)) {
+            if (((k === 'y' || k === '\u043d') && !e.shiftKey) || ((k === 'z' || k === '\u044f') && e.shiftKey)) {
               if (performRedo()) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
@@ -1082,7 +1082,7 @@
       }
     }
 
-    // Прозрачно перехватываем свойство .value / selectionStart / select / focus на конкретном экземпляре textarea
+    // Transparently intercept .value / selectionStart / select / focus on the specific textarea instance
     Object.defineProperty(ta, 'value', {
       configurable: true,
       get() { return vc.active ? vc.value : (taValueDesc.get.call(ta) || ''); },
@@ -1142,7 +1142,7 @@
       return origFocus.call(ta, fOpts);
     };
 
-    // Перехват огромных вставок на обычном textarea ещё до попадания в Blink layout
+    // Intercept huge pastes on standard textarea before hitting Blink layout
     ta.addEventListener('paste', (e) => {
       const clip = e.clipboardData?.getData('text/plain');
       if (typeof clip !== 'string') return;
@@ -1177,7 +1177,7 @@
       const val = taValueDesc.get.call(ta) || '';
       const s = taSelStartDesc.get.call(ta) ?? val.length;
       const e = taSelEndDesc.get.call(ta) ?? s;
-      // На обычном <textarea> сохраняем историю правок в единый стек, чтобы Ctrl+Z работал непрерывно даже после отката 10M+
+      // Preserve edit history in a unified stack on standard <textarea> so Ctrl+Z continues smoothly after reverting 10M+
       vc.redoStack.length = 0;
       const smallEdit = val.length < FAST_CSS_THRESHOLD && Math.abs(val.length - vc.lastNativeSnap.v.length) <= 1;
       pushUndo(val, s, e, !smallEdit && (Date.now() - vc.lastBurstTs) < 280);
@@ -1212,17 +1212,17 @@
       }
     }
 
-    // Единый Ctrl+Z / Ctrl+Y даже после возврата из 10M-буфера в обычный textarea
+    // Unified Ctrl+Z / Ctrl+Y even after returning from the 10M buffer to a regular textarea
     ta.addEventListener('keydown', (e) => {
       if (vc.active) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = (e.key || '').toLowerCase();
-      if ((k === 'z' || k === 'я') && !e.shiftKey) {
+      if ((k === 'z' || k === '\u044f') && !e.shiftKey) {
         if (performUndo()) {
           e.preventDefault();
           e.stopImmediatePropagation();
         }
-      } else if (((k === 'y' || k === 'н') && !e.shiftKey) || ((k === 'z' || k === 'я') && e.shiftKey)) {
+      } else if (((k === 'y' || k === '\u043d') && !e.shiftKey) || ((k === 'z' || k === '\u044f') && e.shiftKey)) {
         if (performRedo()) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -1230,7 +1230,7 @@
       }
     }, true);
 
-    // Первичная инициализация если передан initialValue (минуя нативную запись 10M+ в Blink) или уже заполненный текст
+    // Initial setup if initialValue is passed (bypassing native 10M+ Blink write) or existing text
     const initVal = typeof opts.initialValue === 'string' ? opts.initialValue : (taValueDesc.get.call(ta) || '');
     vc.undoStack = [{ v: initVal, s: initVal.length, e: initVal.length }];
     vc.lastNativeSnap = { v: initVal, s: initVal.length, e: initVal.length };
@@ -1263,7 +1263,7 @@
     return ctrl;
   }
 
-  // === ЛЕНИВАЯ ПОДСВЕТКА КОД-БЛОКОВ ===
+  // === LAZY CODE BLOCK SYNTAX HIGHLIGHTING ===
   function ensureHlObserver() {
     const sc = Z.uiRefs?.scroller;
     if (!sc || typeof IntersectionObserver !== 'function') return null;
@@ -1338,7 +1338,7 @@
     perfState.measuredTurnHeights.clear();
   }
 
-  // === ВНУТРЕННИЙ СЛАЙСИНГ И ОКОННЫЙ КОНТРОЛЛЕР (createWindowedSlicesCtrl) ===
+  // === INTERNAL SLICING AND WINDOW CONTROLLER (createWindowedSlicesCtrl) ===
   function ensureSliceRo() {
     if (perfState.sliceRo || typeof ResizeObserver !== 'function') return perfState.sliceRo;
     perfState.sliceRo = new ResizeObserver((entries) => {
@@ -1779,7 +1779,7 @@
           appendTextChunked(node.nodeValue);
           return;
         }
-        // Если <br> оказался внутри <strong>/<em>/<span>, бережно дробим обёртку на границах строк
+        // If <br> falls inside <strong>/<em>/<span>, split wrapper cleanly across line boundaries
         if (node.nodeType === 1 && node.querySelector?.('br')) {
           let wrap = node.cloneNode(false);
           const flushWrap = () => {
@@ -1981,7 +1981,7 @@
     const vh = scroller.clientHeight || window.innerHeight;
     const scTopRect = scroller.getBoundingClientRect().top;
 
-    // Фаза 1: batch read без interleaved layout thrashing
+    // Phase 1: batch read without interleaved layout thrashing
     const mdJobs = [];
     for (const c of Array.from(perfState.activeMdCtrls)) {
       const box = c.mdCtrl?.container;
@@ -2019,7 +2019,7 @@
       ? captureVisualAnchor(scroller, chatCol)
       : null;
 
-    // Фаза 2: batch write
+    // Phase 2: batch write
     for (let i = 0; i < mdJobs.length; i++) {
       mdJobs[i].c.update(st, vh, mdJobs[i].off, scroller);
     }
@@ -2032,7 +2032,7 @@
     if (Z.uiState?.activeFind?.query && chatCol) Z.ui?.reapplyActiveFindOnNode?.(chatCol);
   }
 
-  // === ДВУНАПРАВЛЕННАЯ ВИРТУАЛИЗАЦИЯ ХОДОВ (MAX_KEPT_SLOTS = 28) ===
+  // === BIDIRECTIONAL TURN VIRTUALIZATION (MAX_KEPT_SLOTS = 28) ===
   function teardownVirtListeners() {
     if (perfState.virtScroller && perfState.virtScrollHandler) {
       perfState.virtScroller.removeEventListener('scroll', perfState.virtScrollHandler);
@@ -2161,7 +2161,7 @@
       }
     }
     if (!hydratedList.length) return false;
-    // Одна общая фаза обновления внутренних слайсов + единственный замер высот в конце
+    // Single combined pass updating internal slices + single height measurement at the end
     if (scroller && chatCol) updateAllVisibleMdWindows(scroller, chatCol, true);
     let totalAboveDh = 0;
     for (let i = 0; i < hydratedList.length; i++) {
@@ -2370,7 +2370,7 @@
       if (immHydList.length) {
         if (hydrateTurnBatch(immHydList, scroller, Boolean(outerAnchor))) changed = true;
       }
-      // При быстром перетягивании ползунка, если сжатие плейсхолдеров втянуло в экран другие заглушки, догружаем до 2 реально видимых сейчас
+      // During fast scrollbar drags, hydrate up to 2 newly visible placeholders after shrinking others
       if (draggingMm) {
         const stNow = scroller.scrollTop;
         const vbNow = stNow + vh;
@@ -2465,7 +2465,7 @@
       const delta = Math.abs(curSt - perfState.lastScrollTop);
       perfState.lastScrollTop = curSt;
       if (delta > 320 && !Z.minimap?.state?.dragging) perfState.fastScrollUntil = performance.now() + 85;
-      // При заметном рывке на длинном тексте обновляем слайсы немедленно в текущем кадре (без опоздания текста)
+      // On large jumps in long text, refresh slices immediately on the current frame (no visual lag)
       if (perfState.activeMdCtrls.size > 0 && delta > 90 && !Z.minimap?.state?.dragging) {
         updateAllVisibleMdWindows(scroller, chatCol);
       }
