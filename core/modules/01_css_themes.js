@@ -316,11 +316,14 @@
         flex-shrink: 0;
       }
       .ais-re-chats-drawer .zs-title-wrap {
-        flex: 1 1 auto;
+        flex: 0 0 auto;
         width: auto;
         min-width: 0;
         max-width: none;
-        padding: 0 10px 6px;
+        margin: 8px 10px 4px;
+        padding: 2px 6px;
+        border: 1px solid var(--ais-border-soft, #262626);
+        background: var(--ais-bg, #191919);
       }
       #__zero_root.zs-boot-pending > * { opacity: 0 !important; pointer-events: none !important; }
       #__zero_root *, #__zero_root *::before, #__zero_root *::after,
@@ -1642,6 +1645,7 @@
         flex-shrink: 0;
       }
       .ais-re-sys-preset-row .zs-select-wrap { flex: 1 1 auto; min-width: 0; }
+      .ais-re-sys-preset-row .zs-small-btn { white-space: nowrap; flex-shrink: 0; }
       .ais-re-sys-editor {
         flex: 1 1 auto;
         min-height: 0;
@@ -1792,13 +1796,33 @@
           '--ais-hover': `rgba(${r}, ${g}, ${b}, ${t.isDark ? 0.08 : 0.06})`,
         };
 
+    const toolbarEl = document.querySelector('.ais-re-toolbar-group');
+    const embeddedNative = rootEl.classList.contains('ais-re-embedded') && hasNativeCssTokens();
     const hosts = [
       rootEl,
       document.getElementById('__zero_right_host'),
       document.getElementById('__zero_portal'),
-      document.querySelector('.ais-re-toolbar-group'),
     ];
     for (const host of hosts) applyVarsToHost(host, colorVars, !t.isDark);
+    if (toolbarEl) {
+      if (embeddedNative) {
+        const nativeIsLight = detectNativeLightMode();
+        const tbText = `var(--color-v3-text, ${nativeIsLight ? '#1c1c1c' : '#d4d4d4'})`;
+        const tbMuted = `var(--color-v3-text-var, ${nativeIsLight ? 'rgba(28,28,28,0.68)' : '#8c8c8c'})`;
+        applyVarsToHost(toolbarEl, {
+          '--ais-bg': `var(--color-v3-surface, ${nativeIsLight ? '#fcfcfc' : '#191919'})`,
+          '--ais-surface': `var(--color-v3-surface-container, ${nativeIsLight ? '#ffffff' : '#1f1f1f'})`,
+          '--ais-surface-highest': `var(--color-v3-surface-container-highest, ${nativeIsLight ? '#f3f3f3' : '#2a2a2a'})`,
+          '--ais-text': tbText,
+          '--ais-muted': tbMuted,
+          '--ais-border': `var(--color-v3-outline, ${nativeIsLight ? 'rgba(28,28,28,0.17)' : '#333333'})`,
+          '--ais-border-soft': `var(--color-v3-outline-var, ${nativeIsLight ? 'rgba(28,28,28,0.06)' : '#262626'})`,
+          '--ais-hover': nativeIsLight ? 'rgba(28, 28, 28, 0.06)' : 'rgba(212, 212, 212, 0.08)',
+        }, nativeIsLight);
+      } else {
+        applyVarsToHost(toolbarEl, colorVars, !t.isDark);
+      }
+    }
 
     if (colorsOnly) return;
 
