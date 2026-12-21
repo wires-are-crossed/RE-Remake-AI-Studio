@@ -861,3 +861,160 @@ test('RP #5: Cold WAA detection distinguishes cold-WAA 403s from retryable warm-
     cleanup();
   }
 });
+
+test('CP 3-1: Run Settings (temp/topP/maxOutTokens/mediaResolution/safetySettings) wire into buildGenerationConfig, streamRawGenerateContent, and countMediaTokensExact', async () => {
+  const { Z, cleanup } = createRpcHarness();
+  try {
+    const rpc = Z.rpc;
+    const prefs = Z.db.store.prefs;
+    const modelId = 'models/gemini-2.5-flash';
+    const noCapModelId = 'models/gemini-no-media-res';
+
+    rpc.state.models = [
+      {
+        id: modelId,
+        name: 'Gemini 2.5 Flash',
+        defaultTemp: 1,
+        defaultTopP: 0.95,
+        maxOutTokens: 8192,
+        supportsMediaRes: true,
+        thinkingLevels: [],
+      },
+      {
+        id: noCapModelId,
+        name: 'No Cap Model',
+        defaultTemp: 0.7,
+        defaultTopP: 0.9,
+        maxOutTokens: 4096,
+        supportsMediaRes: false,
+        thinkingLevels: [],
+      },
+    ];
+    rpc.state.modelProtos.set(modelId, { id: modelId });
+    prefs.modelId = modelId;
+
+    // 1. Default prefs (null / 0 / {7:5, 8:5, 9:5, 10:5})
+    prefs.temperature = null;
+    prefs.topP = null;
+    prefs.maxOutputTokens = null;
+    prefs.mediaResolution = 0;
+    prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
+
+    const cfgDef = Array.from(rpc.buildGenerationConfig(modelId));
+    assert.equal(cfgDef[3], 8192);
+    assert.equal(cfgDef[4], 1);
+    assert.equal(cfgDef[5], 0.95);
+    assert.equal(cfgDef[17], undefined);
+
+    const safetyDef = Array.from(rpc.buildSafetySettings(), r => Array.from(r));
+    assert.deepEqual(safetyDef, [
+      [null, null, 7, 5],
+      [null, null, 8, 5],
+      [null, null, 9, 5],
+      [null, null, 10, 5],
+    ]);
+
+    let capturedMediaResOpts = [];
+    rpc.state.liveFy = {};
+    rpc.state.ctClientProp = 'Ra';
+    rpc.state.ctTypeKey = 'Bb';
+    rpc.state.ctImgInlineKey = 'Xe';
+    rpc.state.ctBytesKey = 'rc';
+    rpc.state.countTokensFn = async (_caller, _chunk, _proto, opts) => {
+      capturedMediaResOpts.push(opts?.mediaResolution?.());
+      return 321;
+    };
+    const tokDef = await rpc.countMediaTokensExact({ kind: 'image', size: 100, base64: 'AAAA', mimeType: 'image/png' }, modelId);
+    assert.equal(tokDef, 321);
+    assert.deepEqual(capturedMediaResOpts, [3]);
+
+    // 2. Non-default prefs
+    prefs.temperature = 0.35;
+    prefs.topP = 0.72;
+    prefs.maxOutputTokens = 2048;
+    prefs.mediaResolution = 1;
+    prefs.safetySettings = { 7: 2, 8: 3, 9: 4, 10: 1 };
+
+    const cfgLow = Array.from(rpc.buildGenerationConfig(modelId));
+    assert.equal(cfgLow[3], 2048);
+    assert.equal(cfgLow[4], 0.35);
+    assert.equal(cfgLow[5], 0.72);
+    assert.equal(cfgLow[17], 1);
+
+    await rpc.countMediaTokensExact({ kind: 'image', size: 100, base64: 'AAAA', mimeType: 'image/png' }, modelId);
+    prefs.mediaResolution = 2;
+    const cfgMed = Array.from(rpc.buildGenerationConfig(modelId));
+    assert.equal(cfgMed[17], 2);
+    await rpc.countMediaTokensExact({ kind: 'image', size: 100, base64: 'AAAA', mimeType: 'image/png' }, modelId);
+    assert.deepEqual(capturedMediaResOpts, [3, 1, 2]);
+
+    // Capability 43 absent -> cfg[17] omitted even when mediaResolution=2
+    const cfgNoCap = Array.from(rpc.buildGenerationConfig(noCapModelId));
+    assert.equal(cfgNoCap[17], undefined);
+
+    // Verify streamRawGenerateContent sends prefs.safetySettings + generationConfig
+    let capturedReqArgs = null;
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.reqCls = function (args) { capturedReqArgs = args; this.args = args; };
+    rpc.state.zaFn = async () => 'hash1';
+    rpc.state.waaTokenFn = async () => 'W'.repeat(1600);
+    rpc.state.seenTrustedInput = true;
+    rpc.state.liveFy = {
+      generateContent() {
+        const handlers = {};
+        setImmediate(() => {
+          handlers.data?.([[[[[[null, 'ok']]]]]]);
+          handlers.end?.();
+        });
+        return { on(ev, fn) { handlers[ev] = fn; }, cancel() {} };
+      },
+    };
+    await rpc.streamRawGenerateContent({
+      modelId,
+      contents: [[[[null, 'hi']], 'user']],
+      generationConfig: cfgLow,
+    });
+    assert.deepEqual(Array.from(capturedReqArgs[2], r => Array.from(r)), [
+      [null, null, 7, 2],
+      [null, null, 8, 3],
+      [null, null, 9, 4],
+      [null, null, 10, 1],
+    ]);
+    assert.equal(capturedReqArgs[3][3], 2048);
+    assert.equal(capturedReqArgs[3][4], 0.35);
+    assert.equal(capturedReqArgs[3][5], 0.72);
+    assert.equal(capturedReqArgs[3][17], 1);
+
+    // 3. Edge/boundary clamping (including 0, out-of-range, invalid safety values)
+    prefs.temperature = 0;
+    prefs.topP = 0;
+    prefs.maxOutputTokens = -10;
+    assert.equal(rpc.buildGenerationConfig(modelId)[4], 0);
+    assert.equal(rpc.buildGenerationConfig(modelId)[5], 0);
+    assert.equal(rpc.buildGenerationConfig(modelId)[3], 1);
+
+    prefs.temperature = 5.5;
+    prefs.topP = 1.9;
+    prefs.maxOutputTokens = 999999;
+    const cfgHighClamp = Array.from(rpc.buildGenerationConfig(modelId));
+    assert.equal(cfgHighClamp[4], 2);
+    assert.equal(cfgHighClamp[5], 1);
+    assert.equal(cfgHighClamp[3], 8192);
+
+    prefs.temperature = -0.5;
+    prefs.topP = -0.2;
+    const cfgLowClamp = Array.from(rpc.buildGenerationConfig(modelId));
+    assert.equal(cfgLowClamp[4], 0);
+    assert.equal(cfgLowClamp[5], 0);
+
+    prefs.safetySettings = { 7: 0, 8: 99, 9: 'bad', 10: 3 };
+    assert.deepEqual(Array.from(rpc.buildSafetySettings(), r => Array.from(r)), [
+      [null, null, 7, 5],
+      [null, null, 8, 5],
+      [null, null, 9, 5],
+      [null, null, 10, 3],
+    ]);
+  } finally {
+    cleanup();
+  }
+});

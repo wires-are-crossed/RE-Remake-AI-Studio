@@ -2245,15 +2245,66 @@
     return { is403: true, isColdWaa, isRetryable: !isColdWaa };
   }
 
+  const SAFETY_CATEGORIES = [7, 8, 9, 10];
+
+  function normalizeSafetyThreshold(val) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n) || n < 1 || n > 5) return 5;
+    return n;
+  }
+
+  function buildSafetySettings(overrideMap = null) {
+    const map = overrideMap || Z.db?.store?.prefs?.safetySettings || {};
+    return SAFETY_CATEGORIES.map((cat) => [
+      null,
+      null,
+      cat,
+      normalizeSafetyThreshold(map[cat] ?? map[String(cat)] ?? 5),
+    ]);
+  }
+
+  function getEffectiveMediaResolution(modelId = null) {
+    const prefs = Z.db?.store?.prefs || {};
+    const targetModelId = modelId || prefs.modelId;
+    const defMr = getDefaultMediaResolutionForModel(targetModelId);
+    if (!defMr) return null;
+    const prefMr = Number(prefs.mediaResolution);
+    if (prefMr === 1 || prefMr === 2 || prefMr === 3) return prefMr;
+    return null;
+  }
+
   function buildGenerationConfig(modelId = null) {
-    const prefs = Z.db.store.prefs;
+    const prefs = Z.db?.store?.prefs || {};
     const targetModelId = modelId || prefs.modelId;
     const meta = getModelMeta(targetModelId);
-    const maxTok = meta?.maxOutTokens || Math.max(1, Math.min(65536, Number(prefs.maxOutputTokens) || 65536));
-    const temp = meta?.defaultTemp ?? 1;
-    const topP = meta?.defaultTopP ?? 0.95;
+    const modelCap = (typeof meta?.maxOutTokens === 'number' && Number.isFinite(meta.maxOutTokens) && meta.maxOutTokens > 0)
+      ? Math.round(meta.maxOutTokens)
+      : 65536;
+    let maxTok = modelCap;
+    if (prefs.maxOutputTokens !== null && prefs.maxOutputTokens !== undefined && prefs.maxOutputTokens !== '') {
+      const rawMax = Number(prefs.maxOutputTokens);
+      if (Number.isFinite(rawMax)) {
+        maxTok = Math.max(1, Math.min(modelCap, Math.round(rawMax)));
+      }
+    }
+    const defTemp = (typeof meta?.defaultTemp === 'number' && Number.isFinite(meta.defaultTemp)) ? meta.defaultTemp : 1;
+    let temp = defTemp;
+    if (prefs.temperature !== null && prefs.temperature !== undefined && prefs.temperature !== '') {
+      const rawTemp = Number(prefs.temperature);
+      if (Number.isFinite(rawTemp)) {
+        temp = Math.max(0, Math.min(2, Math.round(rawTemp * 1000) / 1000));
+      }
+    }
+    const defTopP = (typeof meta?.defaultTopP === 'number' && Number.isFinite(meta.defaultTopP)) ? meta.defaultTopP : 0.95;
+    let topP = defTopP;
+    if (prefs.topP !== null && prefs.topP !== undefined && prefs.topP !== '') {
+      const rawTopP = Number(prefs.topP);
+      if (Number.isFinite(rawTopP)) {
+        topP = Math.max(0, Math.min(1, Math.round(rawTopP * 1000) / 1000));
+      }
+    }
     const lvl = getEffectiveThinkingLevel(targetModelId);
-    const mr = getDefaultMediaResolutionForModel(targetModelId);
+    const mr = getEffectiveMediaResolution(targetModelId);
     const cfg = [null, [], null, maxTok, temp, topP, 64];
     if (lvl && lvl !== 6) {
       while (cfg.length < 16) cfg.push(null);
@@ -2580,7 +2631,7 @@
       }
 
       const prefs = Z.db.store.prefs;
-      const safety = [[null, null, 7, 5], [null, null, 8, 5], [null, null, 9, 5], [null, null, 10, 5]];
+      const safety = buildSafetySettings();
       const genCfg = buildGenerationConfig();
       const sysPrompt = Z.db.getActiveSystemPrompt(chat);
       const sysPart = sysPrompt && sysPrompt.text.trim() ? [[[null, sysPrompt.text]], 'user'] : null;
@@ -3147,12 +3198,7 @@
     if (!modelId) throw new Error('Model ID missing');
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-    const safety = Array.isArray(safetySettings) ? safetySettings : [
-      [null, null, 7, 5],
-      [null, null, 8, 5],
-      [null, null, 9, 5],
-      [null, null, 10, 5],
-    ];
+    const safety = Array.isArray(safetySettings) ? safetySettings : buildSafetySettings();
     const genCfg = Array.isArray(generationConfig) ? generationConfig.slice() : [null, null, null, null, 1, 0.95, 64];
     const toolList = Array.isArray(tools) ? tools : [];
 
@@ -3536,7 +3582,11 @@
     }
     try {
       const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
-      const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => 3 });
+      const prefMr = Number(Z.db?.store?.prefs?.mediaResolution);
+      const resolvedMr = (prefMr === 1 || prefMr === 2 || prefMr === 3)
+        ? prefMr
+        : (getDefaultMediaResolutionForModel(mid) || 3);
+      const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => resolvedMr });
       const num = Number(val);
       delete att._countErr;
       if (!Number.isFinite(num) || num < 0) return null;
@@ -3624,6 +3674,8 @@
     getEffectiveThinkingLevel,
     setThinkingLevelForModel,
     getDefaultMediaResolutionForModel,
+    getEffectiveMediaResolution,
+    buildSafetySettings,
     buildGenerationConfig,
     isChatGenerating,
     isAnyGenerating,
