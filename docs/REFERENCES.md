@@ -80,3 +80,16 @@ Key bloat takeaway: ~612 KB comes from `12_builtin_bg.js` + `13_image_gen.js` + 
 * **Userscript Auto-Update & Localization Pitfalls**:
   * Upstream headers set `@downloadURL` and `@updateURL` pointing to upstream `main`; derivative builds must remove or replace them to prevent Tampermonkey from overwriting local modifications.
   * Upstream `07_workspace_ui.js` contains untranslated Russian UI strings (e.g., `L20433`, `L20522`) that should be localized to English in public builds.
+
+### 2.5 Upstream RP Edition (`v1.0.1`) RPC & IndexedDB Findings
+* **Overview**:
+  * The upstream sibling build `Remake_for_AI_Studio_RP_Edition.user.js` (`v1.0.1`, ~1.71 MB, 46 esbuild modules) rebuilds the Zero-Site RPC + anti-lag core into a text-only SillyTavern/RisuAI-style roleplay frontend.
+  * It drops general-purpose features (PDF tools, Google Drive media upload, Google Search/URL Context, multimodal attachments) while adding `@grant GM_xmlhttpRequest` / `@grant unsafeWindow` / `@connect *` (external API providers) and `Showdown` + `DOMPurify` + `adobe-css-tools` (introducing 8 `.innerHTML` sites).
+  * Its internal AI Studio RPC path still hardcodes `temperature` / `topP` to model defaults and sends the same four safety categories (`7, 8, 9, 10 -> 5`). What it labels "jailbreak" is limited to the standard SillyTavern post-history prompt slot, bundled text presets, and API `safetySettings` (`BLOCK_NONE` + `HARM_CATEGORY_JAILBREAK` on external Gemini API calls).
+* **Reusable RPC & IDB Patterns** (`userscript/rpcDirect.js`, `userscript/idbStore.js`):
+  1. **Passive `ListModels` Sniffer + `dyFn` Capture + Retry Backoff**: Watches `XMLHttpRequest`/`fetch` for `ListModels`/`ListAvailableModels` responses (JSON and 5-byte gRPC-web base64 frames), wraps `dyFn` inside `getModel` to capture `{ url, reqCtor, respParser }`, and retries with `modelsRetryCount` backoff (350 ms / 650 ms, up to 3 attempts). Complements the `GetModel` synthesis fallback in Section 2.2, which RP Edition omits.
+  2. **Direct REST `CountTokens`**: `POST`s directly to `MakerSuiteService/CountTokens` using a computed `SAPISIDHASH` header (from `SAPISID` cookie) and `X-Goog-Api-Key` (`WIZ_global_data.WIu0Nc` or sniffed headers) with 401/403 candidate rotation and `countTokensFn` fallback. Covers text only; media attachments still require `countMediaTokensExact`.
+  3. **240-Second Stream Stall Watchdog**: Resets a 4-minute timer on each stream `data` chunk and cancels silent hangs with a non-retryable (`noRetry`) error.
+  4. **Thinking `OFF (6)` Auto-Fallback & Model Filter**: Marks `supportsThinkingOff = false` and retries as `minimal` when level `6` triggers HTTP 400/Invalid errors; filters models using protobuf fields `74`/`27` (`_strictPass`) with a graceful fallback if fewer than 2 Gemini models pass.
+  5. **Cold WAA Detection**: Tracks `event.isTrusted` (`seenTrustedInput`) and WAA token growth (`warmupDelta >= 45` or token length `> 1530`) to distinguish cold-WAA 403 responses from retryable errors.
+  6. **Safe Legacy DB Probing & Multi-Tab Hygiene**: Checks `indexedDB.databases()` before opening `ais_zero_db_v1` in `readonly` mode (preventing accidental creation of an empty legacy DB on fresh browsers) and attaches `db.onversionchange` to avoid multi-tab upgrade deadlocks.
