@@ -12,6 +12,7 @@
 
   const TOGGLES_KEY = 'ais_reremake_v1_toggles';
   const FEATURE_TOGGLE_DEFAULTS = {
+    enableManualTurns: false,
     enableDualGen: false,
     enableMinimap: false,
     enableBookmarks: false,

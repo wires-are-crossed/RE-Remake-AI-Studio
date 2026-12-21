@@ -724,11 +724,13 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   const prefs = h.Z.db.store.prefs;
   assert.equal(prefs.persistLastSystemPrompt, true);
   assert.equal(prefs.lastSystemPromptId, null);
+  assert.equal(prefs.enableManualTurns, false);
   assert.equal(prefs.enableDualGen, false);
   assert.equal(prefs.enableMinimap, false);
   assert.equal(prefs.enableBookmarks, false);
   assert.equal(prefs.enableBookmarkSelectionPopup, false);
   assert.equal(prefs.enableSnippets, false);
+  assert.equal(prefs.themeId, 'auto');
   assert.equal(prefs.runSettingsCollapsed, false);
   assert.equal(prefs.temperature, null);
   assert.equal(prefs.topP, null);
@@ -768,6 +770,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
 
   // Feature toggles default OFF state: zero controls/listeners mounted
   const uiRefs = h.Z.uiRefs;
+  assert.equal(uiRefs.manualTurnsStack.isConnected, false);
   assert.equal(uiRefs.dualSendBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksPop.isConnected, false);
@@ -794,12 +797,14 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   const selOutOff = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
   assert.equal(selOutOff, null);
 
-  // Toggle all 4 ON
+  // Toggle all 5 ON
+  h.Z.setFeatureEnabled('enableManualTurns', true);
   h.Z.setFeatureEnabled('enableDualGen', true);
   h.Z.setFeatureEnabled('enableMinimap', true);
   h.Z.setFeatureEnabled('enableBookmarks', true);
   h.Z.setFeatureEnabled('enableSnippets', true);
 
+  assert.equal(uiRefs.manualTurnsStack.isConnected, true);
   assert.equal(uiRefs.dualSendBtn.isConnected, true);
   assert.equal(uiRefs.bookmarksBtn.isConnected, true);
   assert.equal(uiRefs.bookmarksPop.isConnected, true);
@@ -824,11 +829,13 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.ok(selOutOn);
 
   // Toggle all back OFF cleanly removes DOM nodes & listeners
+  h.Z.setFeatureEnabled('enableManualTurns', false);
   h.Z.setFeatureEnabled('enableDualGen', false);
   h.Z.setFeatureEnabled('enableMinimap', false);
   h.Z.setFeatureEnabled('enableBookmarks', false);
   h.Z.setFeatureEnabled('enableSnippets', false);
 
+  assert.equal(uiRefs.manualTurnsStack.isConnected, false);
   assert.equal(uiRefs.dualSendBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksPop.isConnected, false);
@@ -856,10 +863,11 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
     for (const fn of [...(h.docListeners.get('keydown') || [])]) fn(ev);
   };
 
-  // Topbar has no VIBE button and hides Bookmarks button while enableBookmarks=false
+  // Toolbar has no VIBE/Remake branding and hides Bookmarks button while enableBookmarks=false
   const topbar = h.documentElement.querySelector('.zs-topbar');
   assert.ok(topbar);
   assert.equal(/vibe/i.test(topbar.textContent), false);
+  assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram/i.test(h.documentElement.textContent), false);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
   h.Z.setFeatureEnabled('enableBookmarks', true);
@@ -867,10 +875,14 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   h.Z.setFeatureEnabled('enableBookmarks', false);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
-  // Left sidebar header has [+ New] + overflow menu button opening clean 4-action menu
-  const leftSide = h.documentElement.querySelector('.zs-side.zs-side-left');
-  const leftHead = leftSide?.querySelector('.zs-side-head');
+  // Local Chats drawer header has [+ New] + overflow menu button opening clean 4-action menu
+  const leftSide = h.documentElement.querySelector('.ais-re-chats-drawer');
+  const leftHead = leftSide?.querySelector('.ais-re-chats-drawer-head');
   assert.ok(leftHead);
+  assert.ok(h.Z.uiRefs.localChatsBtn);
+  assert.ok(h.Z.uiRefs.newLocalChatBtn);
+  h.Z.uiRefs.localChatsBtn.click();
+  assert.equal(h.Z.uiState.localChatsOpen, true);
   const overflowBtn = leftHead.querySelector('[aria-label="More chat actions"]');
   assert.ok(overflowBtn);
   overflowBtn.click();
@@ -923,8 +935,8 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   backdrop.dispatchEvent({ type: 'click', target: backdrop });
   assert.equal(h.Z.uiState.settingsOpen, false);
 
-  // Alt+Shift+F toggles both left and right sidebars together
-  const rightSide = h.documentElement.querySelector('.zs-side.zs-side-right');
+  // Alt+Shift+F toggles nav + right panel collapse classes together
+  const rightSide = h.documentElement.querySelector('#__zero_right_host');
   assert.ok(leftSide && rightSide);
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
@@ -932,14 +944,21 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, true);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, true);
-  assert.equal(leftSide.classList.contains('collapsed'), true);
+  assert.equal(h.documentElement.classList.contains('ais-re-nav-collapsed'), true);
+  assert.equal(h.documentElement.classList.contains('ais-re-right-collapsed'), true);
   assert.equal(rightSide.classList.contains('collapsed'), true);
 
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
-  assert.equal(leftSide.classList.contains('collapsed'), false);
+  assert.equal(h.documentElement.classList.contains('ais-re-nav-collapsed'), false);
+  assert.equal(h.documentElement.classList.contains('ais-re-right-collapsed'), false);
   assert.equal(rightSide.classList.contains('collapsed'), false);
+
+  // Official AIS v3/v4 Dark (#191919) and Light (#fcfcfc) tokens
+  assert.equal(h.Z.themes.getEffectiveTheme('default').bg, '#191919');
+  assert.equal(h.Z.themes.getEffectiveTheme('default').composerBg, '#282828');
+  assert.equal(h.Z.themes.getEffectiveTheme('light').bg, '#fcfcfc');
 });
 
 test('CP 4-1: SPA route guard embeds inside native AIS shell on /prompts/* and detaches cleanly on native routes', async () => {

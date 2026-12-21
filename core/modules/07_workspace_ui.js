@@ -4607,27 +4607,14 @@
     const messages = Z.db.getActiveMessages();
 
     if (!messages.length) {
+      const activeModelId = Z.db?.store?.prefs?.modelId || '';
+      const activeModelName = Z.rpc?.getModelMeta?.(activeModelId)?.name
+        || String(activeModelId || '').replace(/^models\//, '')
+        || 'Playground';
       uiRefs.chatCol.replaceChildren(
         h('div', { className: 'zs-empty-state' },
-          h('h2', { textContent: 'Remake for AI Studio by Alex(GoD) aka WyccStreams' }),
-          h('div', { className: 'zs-empty-links' },
-            h('a', {
-              className: 'zs-empty-link is-gh',
-              href: 'https://github.com/darthalex2014/Remake-For-Ai-Studio',
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: 'GitHub',
-            }),
-            h('span', { className: 'zs-empty-sep', textContent: '|' }),
-            h('a', {
-              className: 'zs-empty-link is-tg',
-              href: 'https://t.me/WyccStreams',
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: 'Telegram',
-            })
-          ),
-          h('p', { textContent: 'Type a message below — your chats and prompts are saved locally.' })
+          h('h2', { textContent: activeModelName }),
+          h('p', { textContent: 'Start typing a prompt below.' })
         )
       );
       renderChatsList();
@@ -6356,8 +6343,9 @@
   function renderAll() {
     if (!uiRefs) return;
     const prefs = Z.db.store.prefs;
-    uiRefs.leftSide.classList.toggle('collapsed', Boolean(prefs.leftCollapsed));
     uiRefs.rightSide.classList.toggle('collapsed', Boolean(prefs.rightCollapsed));
+    document.documentElement?.classList?.toggle('ais-re-right-collapsed', Boolean(prefs.rightCollapsed));
+    uiRefs.syncPanelReopenBtns?.();
 
     renderChatsList();
     renderChatMessages();
@@ -6388,17 +6376,6 @@
     Z.themes?.injectBaseStyles?.();
 
     const store = Z.db.store;
-
-    const leftToggleBtn = h('button', {
-      type: 'button',
-      className: 'zs-icon-btn',
-      title: 'Toggle chats panel',
-      onClick: () => {
-        store.prefs.leftCollapsed = !store.prefs.leftCollapsed;
-        Z.db.markPrefsDirty(true);
-        uiRefs.leftSide.classList.toggle('collapsed', store.prefs.leftCollapsed);
-      },
-    }, makeSvg(ICONS.menu, 18));
 
     let cancelTopEsc = false;
     let titleWrap = null;
@@ -6469,105 +6446,6 @@
       textContent: '... tok',
       onClick: () => openContextManagerModal(false),
     });
-
-    const acctAvaSmall = h('span', { className: 'zs-acct-ava' }, 'A');
-    const acctAvaLg = h('span', { className: 'zs-acct-ava' }, 'A');
-    const acctBtnLbl = h('span', { className: 'zs-acct-lbl', textContent: 'Account' });
-    const acctEmailEl = h('div', { className: 'zs-acct-email', textContent: 'Google Account' });
-    const acctSlotEl = h('span', { className: 'zs-acct-slot-pill', textContent: '/u/0' });
-    let acctOpen = false;
-    let acctPop = null;
-    const acctBtn = h('button', {
-      type: 'button',
-      className: 'zs-acct-btn',
-      title: 'Google account & Switch account',
-      onClick: (e) => {
-        e.stopPropagation();
-        acctOpen = !acctOpen;
-        acctBtn.classList.toggle('open', acctOpen);
-        if (acctOpen && acctPop) {
-          syncAccountUi();
-          closeSettingsModal();
-          const rect = acctBtn.getBoundingClientRect();
-          const leftPx = Math.max(8, Math.min(window.innerWidth - 316, Math.round(rect.left)));
-          acctPop.style.left = `${leftPx}px`;
-          acctPop.classList.add('open');
-        } else {
-          acctPop?.classList.remove('open');
-        }
-      },
-    },
-      h('span', { className: 'zs-acct-ring' }, acctAvaSmall),
-      acctBtnLbl,
-      h('span', { className: 'zs-acct-caret', 'aria-hidden': 'true' }, makeSvg(ICONS.chevron, 12))
-    );
-    const runAccountSwitch = async (inNewTab = false) => {
-      const url = Z.rpc?.buildSwitchAccountUrl?.()
-        || `https://accounts.google.com/v3/signin/accountchooser?continue=${encodeURIComponent(`${location.origin}/prompts/new_chat`)}&faa=1&flowName=GlifWebSignIn&flowEntry=AccountChooser`;
-      acctOpen = false;
-      acctBtn.classList.remove('open');
-      acctPop?.classList.remove('open');
-      if (inNewTab) {
-        window.open(url, '_blank', 'noopener');
-        return;
-      }
-      try {
-        flushActiveDraft();
-        await Z.db?.flushPendingSaves?.();
-        await Z.db?.releaseActiveChatLock?.();
-      } catch (_) {}
-      window.location.assign(url);
-    };
-    acctPop = h('div', { className: 'zs-acct-pop', onClick: (e) => e.stopPropagation() },
-      h('div', { className: 'zs-acct-card' },
-        h('span', { className: 'zs-acct-ring lg' }, acctAvaLg),
-        h('div', { className: 'zs-acct-meta' },
-          acctEmailEl,
-          h('div', { className: 'zs-acct-sub' }, acctSlotEl, h('span', { textContent: 'AI Studio' }))
-        )
-      ),
-      h('div', {
-        className: 'zs-acct-note',
-        textContent: 'Chats, prompts & local media are stored in IndexedDB and shared across accounts.',
-      }),
-      h('div', { className: 'zs-acct-actions' },
-        h('button', {
-          type: 'button',
-          className: 'zs-pill-btn primary zs-acct-act-btn',
-          onClick: () => runAccountSwitch(false),
-        }, makeSvg(ICONS.openExt, 14), 'Switch account'),
-        h('button', {
-          type: 'button',
-          className: 'zs-pill-btn zs-acct-act-btn',
-          onClick: () => runAccountSwitch(true),
-        }, makeSvg(ICONS.openExt, 14), 'Open chooser in new tab')
-      )
-    );
-    const syncAccountUi = () => {
-      const info = Z.rpc?.getAccountInfo?.() || {};
-      const email = String(info.email || '').trim();
-      const idx = String(info.uIndex ?? '0');
-      const shortLbl = email ? email.split('@')[0] : `Account #${idx}`;
-      const letter = (email || 'A').trim().charAt(0).toUpperCase() || 'A';
-      acctBtnLbl.textContent = shortLbl;
-      acctEmailEl.textContent = email || `Google Account (/u/${idx})`;
-      acctEmailEl.title = email || '';
-      acctSlotEl.textContent = `/u/${idx}`;
-      acctBtn.title = email ? `${email} (/u/${idx}) — Switch account` : `Google Account (/u/${idx}) — Switch account`;
-      const fillAva = (node) => {
-        if (info.avatarUrl) {
-          node.replaceChildren(h('img', { src: info.avatarUrl, alt: letter }));
-        } else {
-          node.textContent = letter;
-        }
-      };
-      fillAva(acctAvaSmall);
-      fillAva(acctAvaLg);
-    };
-    const acctWrap = h('div', { className: 'zs-acct-wrap' }, acctBtn);
-    syncAccountUi();
-    Z.on('account:updated', syncAccountUi);
-    Z.on('rpc:status', syncAccountUi);
 
     let bmScope = 'all'; // 'all' | 'chat'
     let bmFilterQuery = '';
@@ -6679,11 +6557,6 @@
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'bookmarks');
           closeSettingsModal();
-          if (acctOpen && acctPop) {
-            acctOpen = false;
-            acctBtn.classList.remove('open');
-            acctPop.classList.remove('open');
-          }
           Z.uiState.bookmarksOpen = true;
           bookmarksBtn.classList.add('is-active');
           renderBookmarksPopover();
@@ -6769,7 +6642,9 @@
       onClick: () => {
         store.prefs.rightCollapsed = !store.prefs.rightCollapsed;
         Z.db.markPrefsDirty(true);
+        document.documentElement?.classList?.toggle('ais-re-right-collapsed', store.prefs.rightCollapsed);
         uiRefs.rightSide.classList.toggle('collapsed', store.prefs.rightCollapsed);
+        uiRefs.syncPanelReopenBtns?.();
       },
     }, makeSvg(ICONS.tune, 18));
 
@@ -6931,26 +6806,115 @@
         const rect = leftMenuBtn.getBoundingClientRect();
         menu.style.left = `${Math.max(8, Math.round(rect.left - 140))}px`;
         menu.style.top = `${Math.round(rect.bottom + 4)}px`;
-        (document.getElementById('__zero_root') || document.body).appendChild(menu);
+        (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
         leftOverflowMenuEl = menu;
       },
     }, makeSvg(ICONS.moreVert, 16));
 
-    const leftSide = h('aside', { className: 'zs-side zs-side-left' },
-      h('div', { className: 'zs-side-head' },
-        h('span', { className: 'zs-side-title', textContent: 'Chats' }),
+    let localChatsDrawerBackdrop = null;
+    const closeLocalChatsDrawer = () => {
+      if (!localChatsDrawerBackdrop) return;
+      localChatsDrawerBackdrop.classList.remove('open');
+      localChatsBtn.classList.remove('is-active');
+      Z.uiState.localChatsOpen = false;
+      closeLeftOverflowMenu();
+    };
+    const openLocalChatsDrawer = () => {
+      if (!localChatsDrawerBackdrop) return;
+      Z.emit('popovers:closeOthers', 'localChats');
+      localChatsDrawerBackdrop.classList.add('open');
+      localChatsBtn.classList.add('is-active');
+      Z.uiState.localChatsOpen = true;
+      renderChatsList();
+      requestAnimationFrame(() => chatsSearch?.focus?.());
+    };
+    const localChatsBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-tb-btn',
+      title: 'Local Chats',
+      'aria-label': 'Local Chats',
+      onClick: (e) => {
+        e.stopPropagation();
+        if (Z.uiState.localChatsOpen) closeLocalChatsDrawer();
+        else openLocalChatsDrawer();
+      },
+    }, makeSvg(ICONS.folder, 18));
+    const newLocalChatBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-tb-btn',
+      title: 'New local chat',
+      'aria-label': 'New local chat',
+      onClick: (e) => {
+        e.stopPropagation();
+        createNewChatHelper(null);
+      },
+    }, makeSvg(ICONS.add, 18));
+    const reopenRightBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-tb-btn',
+      title: 'Open Run settings',
+      'aria-label': 'Open Run settings',
+      style: 'display:none;',
+      onClick: (e) => {
+        e.stopPropagation();
+        store.prefs.rightCollapsed = false;
+        Z.db.markPrefsDirty(true);
+        document.documentElement?.classList?.remove('ais-re-right-collapsed');
+        uiRefs?.rightSide?.classList?.remove('collapsed');
+        syncPanelReopenBtns();
+      },
+    }, makeSvg(ICONS.tune, 18));
+    const reopenNavBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-tb-btn',
+      title: 'Show navigation',
+      'aria-label': 'Show navigation',
+      style: 'display:none;',
+      onClick: (e) => {
+        e.stopPropagation();
+        store.prefs.leftCollapsed = false;
+        Z.db.markPrefsDirty(true);
+        document.documentElement?.classList?.remove('ais-re-nav-collapsed');
+        syncPanelReopenBtns();
+      },
+    }, makeSvg(ICONS.menu, 18));
+    const syncPanelReopenBtns = () => {
+      const rightClosed = Boolean(store.prefs.rightCollapsed || document.documentElement?.classList?.contains('ais-re-right-collapsed'));
+      const navClosed = Boolean(document.documentElement?.classList?.contains('ais-re-nav-collapsed'));
+      reopenRightBtn.style.display = rightClosed ? '' : 'none';
+      reopenNavBtn.style.display = navClosed ? '' : 'none';
+    };
+
+    const leftSide = h('aside', {
+      className: 'ais-re-chats-drawer zs-side-left',
+      onClick: (e) => e.stopPropagation(),
+    },
+      h('div', { className: 'ais-re-chats-drawer-head' },
+        h('span', { className: 'zs-side-title', textContent: 'Local Chats' }),
         h('div', { className: 'zs-side-head-acts' },
           h('button', {
             type: 'button',
             className: 'zs-pill-btn',
             onClick: () => createNewChatHelper(null),
           }, makeSvg(ICONS.add, 15), 'New'),
-          leftMenuBtn
+          leftMenuBtn,
+          h('button', {
+            type: 'button',
+            className: 'zs-icon-sm-btn',
+            title: 'Close Local Chats',
+            'aria-label': 'Close Local Chats',
+            onClick: closeLocalChatsDrawer,
+          }, makeSvg(ICONS.close, 15))
         )
       ),
+      titleWrap,
       searchWrapEl,
       chatsListBox
     );
+    localChatsDrawerBackdrop = h('div', {
+      className: 'ais-re-chats-drawer-backdrop',
+      onClick: closeLocalChatsDrawer,
+    }, leftSide);
 
     const chatCol = h('div', { className: 'zs-chat-column' });
     const scroller = h('div', { className: 'zs-scroller' }, chatCol);
@@ -7201,11 +7165,6 @@
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'snippets');
           closeSettingsModal();
-          if (acctOpen && acctPop) {
-            acctOpen = false;
-            acctBtn.classList.remove('open');
-            acctPop.classList.remove('open');
-          }
           Z.uiState.snippetsOpen = true;
           snippetsBtn.classList.add('is-active');
           renderSnippetsPopover();
@@ -7446,11 +7405,12 @@
       onClick: () => attachInput.click(),
     }, makeSvg(ICONS.add, 18));
 
+    const manualTurnsStack = h('div', { className: 'zs-role-add-stack' },
+      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ User', onClick: () => addTurnHelper('user') }),
+      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ Model', onClick: () => addTurnHelper('model') })
+    );
+
     const composerBarEl = h('div', { className: 'zs-composer-bar' },
-      h('div', { className: 'zs-role-add-stack' },
-        h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ User', onClick: () => addTurnHelper('user') }),
-        h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ Model', onClick: () => addTurnHelper('model') })
-      ),
       errLine,
       h('span', { className: 'zs-grow' }),
       collapseCodeBtn,
@@ -8304,11 +8264,6 @@
       if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
         closeSnippetsPop();
       }
-      if (acctOpen && acctPop && !acctPop.contains(e.target) && !acctBtn.contains(e.target)) {
-        acctOpen = false;
-        acctBtn.classList.remove('open');
-        acctPop.classList.remove('open');
-      }
       if ((confirmingDeleteChatId || confirmingDeletePromptId || confirmingDeleteFolderKey) && !e.target?.closest?.('.zs-nav-actions.is-confirming')) {
         const hadCh = confirmingDeleteChatId !== null || confirmingDeleteFolderKey?.startsWith('chat:');
         const hadPr = confirmingDeletePromptId !== null || confirmingDeleteFolderKey?.startsWith('prompt:');
@@ -8324,21 +8279,19 @@
 
     const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
     if (bootSnap) {
-      leftSide.classList.toggle('collapsed', Boolean(bootSnap.leftCollapsed));
       rightSide.classList.toggle('collapsed', Boolean(bootSnap.rightCollapsed));
     }
 
-    const topbarEl = h('header', { className: 'zs-topbar' },
-      leftToggleBtn,
-      h('button', {
-        type: 'button',
-        className: 'zs-brand-btn',
-        title: 'IndexedDB Storage & Media Manager',
-        onClick: () => openStorageManagerModal(),
-      }, h('span', { className: 'zs-brand' }, makeSvg(ICONS.spark, 17), 'Remake for AI Studio')),
-      acctWrap,
-      titleWrap,
+    const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' },
       hdrTokBtn,
+      localChatsBtn,
+      newLocalChatBtn,
+      reopenNavBtn,
+      reopenRightBtn
+    );
+
+    const topbarEl = h('header', { className: 'zs-topbar' },
+      h('span', { className: 'zs-brand', textContent: 'Playground' }),
       h('span', { className: 'zs-grow' }),
       studioBtn,
       rightToggleBtn
@@ -8351,8 +8304,8 @@
       try {
         const res = provider();
         const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
-        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : studioBtn;
-        for (const n of nodes) topbarEl.insertBefore(n, anchor);
+        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : reopenNavBtn;
+        for (const n of nodes) toolbarGroupEl.insertBefore(n, anchor);
       } catch (err) {
         console.error('[AISZero:topbarAction]', err);
       }
@@ -8360,13 +8313,11 @@
     for (const provider of Z.getTopbarActionProviders?.() || []) mountTopbarProvider(provider);
     Z.on('topbarActions:added', mountTopbarProvider);
 
-    const workspaceEl = h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide);
-    const portalEl = h('div', { id: '__zero_portal' });
-    const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' });
+    const workspaceEl = h('div', { className: 'zs-workspace' }, centerMain, rightSide);
+    const portalEl = h('div', { id: '__zero_portal' }, localChatsDrawerBackdrop);
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
       topbarEl,
       workspaceEl,
-      acctPop,
       sidePreview
     );
 
@@ -8376,8 +8327,16 @@
     cachedPortalEl = portalEl;
     cachedToolbarGroupEl = toolbarGroupEl;
     uiBuilt = true;
+    syncPanelReopenBtns();
 
     const syncFeatureVisibility = () => {
+      const manualOn = isFeatEnabled('enableManualTurns');
+      if (manualOn) {
+        if (!manualTurnsStack.isConnected) composerBarEl.insertBefore(manualTurnsStack, composerBarEl.firstChild || errLine);
+      } else if (manualTurnsStack.isConnected) {
+        manualTurnsStack.remove();
+      }
+
       const dualOn = isFeatEnabled('enableDualGen');
       if (dualOn) {
         if (!dualSendBtn.isConnected) composerBarEl.insertBefore(dualSendBtn, sendBtn);
@@ -8391,7 +8350,7 @@
         if (!snippetsBtn.isConnected) {
           composerBarEl.insertBefore(snippetsBtn, dualSendBtn.isConnected ? dualSendBtn : sendBtn);
         }
-        if (!snippetsPop.isConnected) root.appendChild(snippetsPop);
+        if (!snippetsPop.isConnected) portalEl.appendChild(snippetsPop);
         syncSnippetsBadgeUi();
       } else {
         closeSnippetsPop(false);
@@ -8401,8 +8360,8 @@
 
       const bmOn = isFeatEnabled('enableBookmarks');
       if (bmOn) {
-        if (!bookmarksBtn.isConnected) topbarEl.insertBefore(bookmarksBtn, studioBtn);
-        if (!bookmarksPop.isConnected) root.appendChild(bookmarksPop);
+        if (!bookmarksBtn.isConnected) toolbarGroupEl.insertBefore(bookmarksBtn, reopenNavBtn);
+        if (!bookmarksPop.isConnected) portalEl.appendChild(bookmarksPop);
         syncBookmarkBadgeUi();
       } else {
         closeBookmarksPop();
@@ -8436,7 +8395,9 @@
     };
 
     uiRefs = {
-      leftSide, rightSide, titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
+      leftSide, rightSide, topbarEl, studioBtn, toolbarGroupEl, portalEl, localChatsBtn, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
+      openLocalChatsDrawer, closeLocalChatsDrawer, syncPanelReopenBtns, manualTurnsStack,
+      titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams, syncSystemBar, sysBarEl,
       composerBox, attTray, attachBtn, largePasteBtn, syncLargePasteBtn, attachInput,
       chatsListBox, promptsListBox, chatCol, scroller, jumpBottomBtn,
@@ -8456,8 +8417,10 @@
       const nextCollapsed = !(Boolean(store.prefs.leftCollapsed) && Boolean(store.prefs.rightCollapsed));
       store.prefs.leftCollapsed = nextCollapsed;
       store.prefs.rightCollapsed = nextCollapsed;
-      leftSide.classList.toggle('collapsed', nextCollapsed);
+      document.documentElement?.classList?.toggle('ais-re-nav-collapsed', nextCollapsed);
+      document.documentElement?.classList?.toggle('ais-re-right-collapsed', nextCollapsed);
       rightSide.classList.toggle('collapsed', nextCollapsed);
+      syncPanelReopenBtns();
       Z.db.markPrefsDirty(true);
     };
 
@@ -8485,6 +8448,7 @@
         if (e.key === 'Escape') {
           closeMoveMenu();
           closeLeftOverflowMenu();
+          closeLocalChatsDrawer();
           closeBookmarksPop();
           if (Z.uiState.snippetsOpen && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSnippetsPop(true);
@@ -8546,6 +8510,7 @@
   function closeTransientPopovers() {
     closeMoveMenu();
     uiRefs?.closeLeftOverflowMenu?.();
+    uiRefs?.closeLocalChatsDrawer?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();
     closeSettingsModal();
@@ -8563,6 +8528,10 @@
       if (!root) return false;
       root.classList.remove('ais-re-embedded');
       if (root.parentNode !== document.body) document.body.appendChild(root);
+      if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
+      if (cachedToolbarGroupEl && uiRefs?.topbarEl && cachedToolbarGroupEl.parentNode !== uiRefs.topbarEl) {
+        uiRefs.topbarEl.insertBefore(cachedToolbarGroupEl, uiRefs.studioBtn || null);
+      }
       if (cachedRightHostEl && cachedWorkspaceEl && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
         cachedWorkspaceEl.appendChild(cachedRightHostEl);
       }
@@ -8719,6 +8688,7 @@
   Z.on('popovers:closeOthers', (who) => {
     if (who !== 'moveMenu') closeMoveMenu();
     if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
+    if (who !== 'localChats') uiRefs?.closeLocalChatsDrawer?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
     if (who !== 'settings') closeSettingsModal();
