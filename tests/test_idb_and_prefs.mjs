@@ -349,6 +349,7 @@ class MockElement {
   getBoundingClientRect() {
     return { top: 0, left: 0, right: 100, bottom: 40, width: 100, height: 40 };
   }
+  scrollIntoView() {}
   contains(other) {
     if (other === this) return true;
     for (const c of this.children) if (c.contains?.(other)) return true;
@@ -414,7 +415,7 @@ function matchesSimpleSelector(el, sel) {
   return true;
 }
 
-function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false } = {}) {
+function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, initialPathname = '', mountNativeShell = false } = {}) {
   const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
   const localMap = new Map();
   const docListeners = new Map();
@@ -450,6 +451,45 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     },
   };
 
+  const locationObj = {
+    origin: 'https://aistudio.google.com',
+    pathname: initialPathname || '',
+    search: '',
+    hash: '',
+    href: `https://aistudio.google.com${initialPathname || ''}`,
+  };
+  const historyObj = {
+    pushState(_state, _title, url) {
+      if (typeof url === 'string') {
+        const nextPath = url.split('?')[0].split('#')[0];
+        locationObj.pathname = nextPath;
+        locationObj.href = `https://aistudio.google.com${url}`;
+      }
+    },
+    replaceState(_state, _title, url) {
+      if (typeof url === 'string') {
+        const nextPath = url.split('?')[0].split('#')[0];
+        locationObj.pathname = nextPath;
+        locationObj.href = `https://aistudio.google.com${url}`;
+      }
+    },
+  };
+
+  if (mountNativeShell) {
+    const appRoot = new MockElement('app-root');
+    const msApp = new MockElement('ms-app');
+    const navbar = new MockElement('ms-navbar-v2');
+    const layoutWrap = new MockElement('div');
+    layoutWrap.className = 'layout-wrapper';
+    const routerOutlet = new MockElement('span');
+    routerOutlet.className = 'router-outlet-wrapper';
+    layoutWrap.appendChild(routerOutlet);
+    msApp.appendChild(navbar);
+    msApp.appendChild(layoutWrap);
+    appRoot.appendChild(msApp);
+    body.appendChild(appRoot);
+  }
+
   const sandbox = {
     console,
     Date,
@@ -469,6 +509,8 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     TextEncoder,
     TextDecoder,
     AbortController,
+    location: locationObj,
+    history: historyObj,
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
     indexedDB: mockIdb.indexedDB,
     localStorage: {
@@ -524,6 +566,8 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     winListeners,
     body,
     documentElement,
+    locationObj,
+    historyObj,
   };
 }
 
@@ -896,4 +940,90 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
   assert.equal(leftSide.classList.contains('collapsed'), false);
   assert.equal(rightSide.classList.contains('collapsed'), false);
+});
+
+test('CP 4-1: SPA route guard embeds inside native AIS shell on /prompts/* and detaches cleanly on native routes', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    initialPathname: '/prompts/new_chat',
+    mountNativeShell: true,
+  });
+  await h.Z.db.initDb();
+  await new Promise(r => setTimeout(r, 10));
+
+  const routerOutlet = h.body.querySelector('.router-outlet-wrapper');
+  const mountPlaygroundDom = () => {
+    const renderer = h.ctx.document.createElement('ms-prompt-renderer');
+    const chunkEditor = h.ctx.document.createElement('ms-chunk-editor');
+    const mainSection = h.ctx.document.createElement('section');
+    mainSection.className = 'chunk-editor-main';
+    const toolbar = h.ctx.document.createElement('ms-playground-toolbar');
+    const toolbarRight = h.ctx.document.createElement('div');
+    toolbarRight.className = 'toolbar-right';
+    const overflow = h.ctx.document.createElement('div');
+    overflow.className = 'overflow-menu-wrapper';
+    toolbarRight.appendChild(overflow);
+    toolbar.appendChild(toolbarRight);
+    mainSection.appendChild(toolbar);
+    const rightPanel = h.ctx.document.createElement('ms-right-side-panel');
+    const nativeRs = h.ctx.document.createElement('ms-run-settings');
+    rightPanel.appendChild(nativeRs);
+    chunkEditor.appendChild(mainSection);
+    chunkEditor.appendChild(rightPanel);
+    renderer.appendChild(chunkEditor);
+    routerOutlet.replaceChildren(renderer);
+    return { mainSection, rightPanel, toolbarRight, overflow };
+  };
+
+  const dom1 = mountPlaygroundDom();
+  let mountedCount = 0;
+  h.Z.on('ui:mounted', () => { mountedCount++; });
+  h.Z.ui.syncRouteAndMount();
+
+  assert.equal(h.Z.ui.isPlaygroundRoute('/prompts/new_chat'), true);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/u/1/prompts/abc123'), true);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/billing'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/apps'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/library'), false);
+  assert.equal(h.Z.ui.isPlaygroundRoute('/docs'), false);
+
+  assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
+  const zeroRoot = h.body.querySelector('#__zero_root');
+  const rightHost = h.body.querySelector('#__zero_right_host');
+  const portalEl = h.body.querySelector('#__zero_portal');
+  assert.ok(zeroRoot);
+  assert.equal(zeroRoot.parentNode, dom1.mainSection);
+  assert.equal(zeroRoot.classList.contains('ais-re-embedded'), true);
+  assert.equal(rightHost?.parentNode, dom1.rightPanel);
+  assert.equal(portalEl?.parentNode, h.body);
+  assert.ok(dom1.toolbarRight.querySelector('.ais-re-toolbar-group'));
+  assert.equal(dom1.toolbarRight.children[0].classList.contains('ais-re-toolbar-group'), true);
+  assert.equal(dom1.toolbarRight.children[1], dom1.overflow);
+
+  // Navigate to non-Playground native routes
+  for (const route of ['/billing', '/apps', '/library', '/docs']) {
+    h.historyObj.pushState({}, '', route);
+    const nativeView = h.ctx.document.createElement('div');
+    nativeView.className = 'mock-native-page';
+    routerOutlet.replaceChildren(nativeView);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(h.documentElement.classList.contains('ais-re-active'), false, `should deactivate on ${route}`);
+    assert.equal(h.body.querySelector('#__zero_root'), null, `root should detach on ${route}`);
+    assert.equal(h.body.querySelector('#__zero_right_host'), null, `right host should detach on ${route}`);
+    assert.equal(h.body.querySelector('#__zero_portal'), null, `portal should detach on ${route}`);
+    assert.ok(h.body.querySelector('ms-app'), `native ms-app must remain on ${route}`);
+    assert.ok(h.body.querySelector('ms-navbar-v2'), `native navbar must remain on ${route}`);
+  }
+
+  // Navigate back to /u/1/prompts/saved_id and confirm clean re-attach
+  h.historyObj.pushState({}, '', '/u/1/prompts/saved_id');
+  const dom2 = mountPlaygroundDom();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
+  assert.equal(h.body.querySelector('#__zero_root'), zeroRoot);
+  assert.equal(zeroRoot.parentNode, dom2.mainSection);
+  assert.equal(rightHost.parentNode, dom2.rightPanel);
+  assert.equal(mountedCount, 1); // ui:mounted emits once on initial attach and never repeats on route switch
 });

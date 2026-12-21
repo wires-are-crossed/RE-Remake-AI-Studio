@@ -1460,9 +1460,9 @@
 
   function wipeOriginalSite() {
     readPageAccountInfo(true);
-    document.querySelectorAll(
-      'app-root, ms-app, body > .cdk-overlay-container, style:not(#__zero_css), link[rel="stylesheet"]:not(#__zero_fonts_css):not([href*="fonts.googleapis.com"])'
-    ).forEach(el => el.remove());
+    // Live Google AI Studio runs Zoneless Angular (typeof window.Zone === 'undefined'),
+    // so preserving native shell DOM and stylesheets adds zero Zone.js overhead and
+    // keeps /billing, /apps, /library, /docs, and API keys functional.
     state.siteWiped = true;
     Z.emit('account:updated', state.accountInfo);
     Z.emit('rpc:status');

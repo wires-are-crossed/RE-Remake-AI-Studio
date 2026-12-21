@@ -23,6 +23,65 @@
   let loadedDraftChatId = null;
   let navKeyBound = false;
   let navHighlightTimer = 0;
+  const PLAYGROUND_ROUTE_RE = /^(\/u\/\d+)?\/prompts(\/|$)/;
+  let uiBuilt = false;
+  let uiMountedEmitted = false;
+  let cachedRootEl = null;
+  let cachedWorkspaceEl = null;
+  let cachedRightHostEl = null;
+  let cachedPortalEl = null;
+  let cachedToolbarGroupEl = null;
+  let routeSyncScheduled = false;
+
+  function isPlaygroundRoute(pathname) {
+    const raw = typeof pathname === 'string'
+      ? pathname
+      : (typeof location !== 'undefined' && typeof location.pathname === 'string' ? location.pathname : '');
+    return PLAYGROUND_ROUTE_RE.test(raw);
+  }
+
+  function hasNativeShellContainer() {
+    return Boolean(document.querySelector('app-root, ms-app, ms-chunk-editor'));
+  }
+
+  function getNativePlaygroundHosts() {
+    const chunkEditor = document.querySelector('ms-chunk-editor');
+    if (!chunkEditor) return { chunkEditor: null, mainSection: null, rightPanelHost: null, toolbarRight: null, overflowWrapper: null };
+    const mainSection = chunkEditor.querySelector('section.chunk-editor-main');
+    const rightPanelHost = chunkEditor.querySelector('ms-right-side-panel') || document.querySelector('ms-right-side-panel');
+    const toolbar = chunkEditor.querySelector('ms-playground-toolbar') || document.querySelector('ms-playground-toolbar');
+    const toolbarRight = toolbar ? toolbar.querySelector('.toolbar-right') : null;
+    const overflowWrapper = toolbarRight ? toolbarRight.querySelector('.overflow-menu-wrapper') : null;
+    return { chunkEditor, mainSection, rightPanelHost, toolbarRight, overflowWrapper };
+  }
+
+  function isMountedInExpectedHosts() {
+    if (!uiBuilt || !cachedRootEl) return false;
+    const htmlEl = document.documentElement;
+    if (!hasNativeShellContainer()) {
+      const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
+      if (rawPath.startsWith('/')) return false;
+      return cachedRootEl.parentNode === document.body && Boolean(htmlEl?.classList?.contains('ais-re-active'));
+    }
+    if (!isPlaygroundRoute()) {
+      return !htmlEl?.classList?.contains('ais-re-active')
+        && !cachedRootEl.parentNode
+        && (!cachedRightHostEl || cachedRightHostEl.parentNode === cachedWorkspaceEl || !cachedRightHostEl.parentNode)
+        && (!cachedPortalEl || !cachedPortalEl.parentNode)
+        && (!cachedToolbarGroupEl || !cachedToolbarGroupEl.parentNode);
+    }
+    const { mainSection, rightPanelHost, toolbarRight } = getNativePlaygroundHosts();
+    if (!mainSection) {
+      return !htmlEl?.classList?.contains('ais-re-active') && !cachedRootEl.parentNode;
+    }
+    const rootOk = cachedRootEl.parentNode === mainSection && cachedRootEl.classList.contains('ais-re-embedded');
+    const portalOk = !cachedPortalEl || cachedPortalEl.parentNode === document.body;
+    const rightOk = rightPanelHost
+      ? cachedRightHostEl?.parentNode === rightPanelHost
+      : (!cachedRightHostEl || !cachedWorkspaceEl || cachedRightHostEl.parentNode === cachedWorkspaceEl);
+    const toolbarOk = !toolbarRight || !cachedToolbarGroupEl || cachedToolbarGroupEl.parentNode === toolbarRight;
+    return rootOk && portalOk && rightOk && toolbarOk && Boolean(htmlEl?.classList?.contains('ais-re-active'));
+  }
 
   function appendMarkedSnippet(container, fullText, start, len, radius = 90) {
     const raw = String(fullText || '');
@@ -6317,7 +6376,15 @@
   }
 
   function mountUi() {
-    if (!document.body || document.getElementById('__zero_root')) return;
+    if (!document.body) return;
+    ensureUiBuilt();
+    syncRouteAndMount();
+    installSpaRouteWatcher();
+  }
+
+  function ensureUiBuilt() {
+    if (uiBuilt && cachedRootEl) return cachedRootEl;
+    if (!document.body) return null;
     Z.themes?.injectBaseStyles?.();
 
     const store = Z.db.store;
@@ -8164,7 +8231,7 @@
     syncRunSettingsCollapsed();
     syncRunSettingsParams();
 
-    const rightSide = h('aside', { className: 'zs-side zs-side-right' },
+    const rightSide = h('aside', { id: '__zero_right_host', className: 'zs-side zs-side-right' },
       runSettingsHead,
       h('div', { className: 'zs-rs-scroll' },
         runSettingsCard,
@@ -8293,14 +8360,22 @@
     for (const provider of Z.getTopbarActionProviders?.() || []) mountTopbarProvider(provider);
     Z.on('topbarActions:added', mountTopbarProvider);
 
+    const workspaceEl = h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide);
+    const portalEl = h('div', { id: '__zero_portal' });
+    const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' });
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
       topbarEl,
-      h('div', { className: 'zs-workspace' }, leftSide, centerMain, rightSide),
+      workspaceEl,
       acctPop,
       sidePreview
     );
 
-    document.body.appendChild(root);
+    cachedRootEl = root;
+    cachedWorkspaceEl = workspaceEl;
+    cachedRightHostEl = rightSide;
+    cachedPortalEl = portalEl;
+    cachedToolbarGroupEl = toolbarGroupEl;
+    uiBuilt = true;
 
     const syncFeatureVisibility = () => {
       const dualOn = isFeatEnabled('enableDualGen');
@@ -8448,10 +8523,6 @@
       }, true);
     }
 
-    Z.themes?.applyThemeAndLayout?.();
-    renderAll();
-    Z.emit('ui:mounted');
-
     const revealRoot = () => {
       if (!root.classList.contains('zs-boot-pending')) return;
       requestAnimationFrame(() => root.classList.remove('zs-boot-pending'));
@@ -8469,6 +8540,145 @@
       : Promise.resolve();
     Promise.all([dbWait, fontWait]).then(revealRoot, revealRoot);
     setTimeout(revealRoot, 480);
+    return root;
+  }
+
+  function closeTransientPopovers() {
+    closeMoveMenu();
+    uiRefs?.closeLeftOverflowMenu?.();
+    uiRefs?.closeBookmarksPop?.();
+    uiRefs?.closeSnippetsPop?.();
+    closeSettingsModal();
+  }
+
+  function syncRouteAndMount() {
+    if (!document.body) return false;
+    const htmlEl = document.documentElement;
+    const nativeShell = hasNativeShellContainer();
+    const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
+    const isBareUnitEnv = !nativeShell && !rawPath.startsWith('/');
+
+    if (isBareUnitEnv) {
+      const root = ensureUiBuilt();
+      if (!root) return false;
+      root.classList.remove('ais-re-embedded');
+      if (root.parentNode !== document.body) document.body.appendChild(root);
+      if (cachedRightHostEl && cachedWorkspaceEl && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
+        cachedWorkspaceEl.appendChild(cachedRightHostEl);
+      }
+      htmlEl?.classList?.add('ais-re-active');
+      if (!uiMountedEmitted) {
+        uiMountedEmitted = true;
+        Z.themes?.applyThemeAndLayout?.();
+        renderAll();
+        Z.emit('ui:mounted');
+      }
+      return true;
+    }
+
+    const onPlayground = isPlaygroundRoute(rawPath);
+    const { mainSection, rightPanelHost, toolbarRight, overflowWrapper } = onPlayground
+      ? getNativePlaygroundHosts()
+      : { mainSection: null, rightPanelHost: null, toolbarRight: null, overflowWrapper: null };
+
+    if (onPlayground && mainSection) {
+      const root = ensureUiBuilt();
+      if (!root) return false;
+      const wasDetached = !root.parentNode;
+      root.classList.add('ais-re-embedded');
+      if (root.parentNode !== mainSection) mainSection.appendChild(root);
+      if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
+      if (rightPanelHost && cachedRightHostEl) {
+        if (cachedRightHostEl.parentNode !== rightPanelHost) rightPanelHost.appendChild(cachedRightHostEl);
+      } else if (cachedRightHostEl && cachedWorkspaceEl && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
+        cachedWorkspaceEl.appendChild(cachedRightHostEl);
+      }
+      if (toolbarRight && cachedToolbarGroupEl) {
+        if (cachedToolbarGroupEl.parentNode !== toolbarRight) {
+          if (overflowWrapper && overflowWrapper.parentNode === toolbarRight) {
+            toolbarRight.insertBefore(cachedToolbarGroupEl, overflowWrapper);
+          } else {
+            toolbarRight.appendChild(cachedToolbarGroupEl);
+          }
+        }
+      } else if (cachedToolbarGroupEl?.parentNode) {
+        cachedToolbarGroupEl.remove();
+      }
+      htmlEl?.classList?.add('ais-re-active');
+      if (Z.db?.store?.prefs?.rightCollapsed) htmlEl?.classList?.add('ais-re-right-collapsed');
+      else htmlEl?.classList?.remove('ais-re-right-collapsed');
+      if (!uiMountedEmitted) {
+        uiMountedEmitted = true;
+        Z.themes?.applyThemeAndLayout?.();
+        renderAll();
+        Z.emit('ui:mounted');
+      } else if (wasDetached) {
+        Z.themes?.applyThemeAndLayout?.();
+        Z.minimap?.updateLayout?.(false);
+        Z.perf?.scheduleSyncWindows?.();
+      }
+      return true;
+    }
+
+    htmlEl?.classList?.remove('ais-re-active');
+    htmlEl?.classList?.remove('ais-re-nav-collapsed');
+    htmlEl?.classList?.remove('ais-re-right-collapsed');
+    if (uiBuilt) {
+      closeTransientPopovers();
+      if (cachedRootEl?.parentNode) cachedRootEl.remove();
+      if (cachedToolbarGroupEl?.parentNode) cachedToolbarGroupEl.remove();
+      if (cachedPortalEl?.parentNode) cachedPortalEl.remove();
+      if (cachedRightHostEl && cachedRightHostEl.parentNode && cachedRightHostEl.parentNode !== cachedWorkspaceEl) {
+        cachedRightHostEl.remove();
+      }
+    }
+    return false;
+  }
+
+  function scheduleRouteSync() {
+    if (routeSyncScheduled) return;
+    routeSyncScheduled = true;
+    const run = () => {
+      routeSyncScheduled = false;
+      if (isMountedInExpectedHosts()) return;
+      syncRouteAndMount();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  }
+
+  function installSpaRouteWatcher() {
+    if (window.__aisReSpaWatcherInstalled) return;
+    window.__aisReSpaWatcherInstalled = true;
+    try {
+      if (typeof history !== 'undefined' && history) {
+        for (const method of ['pushState', 'replaceState']) {
+          if (typeof history[method] === 'function' && !history[method].__aisReWrapped) {
+            const orig = history[method].bind(history);
+            const wrapped = function (...args) {
+              const res = orig(...args);
+              scheduleRouteSync();
+              return res;
+            };
+            wrapped.__aisReWrapped = true;
+            history[method] = wrapped;
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      window.addEventListener?.('popstate', scheduleRouteSync);
+      window.addEventListener?.('hashchange', scheduleRouteSync);
+    } catch (_) {}
+    try {
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        const spaMo = new MutationObserver(() => {
+          if (isMountedInExpectedHosts()) return;
+          scheduleRouteSync();
+        });
+        spaMo.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    } catch (_) {}
   }
 
   if (typeof Z.registerSelectionProvider === 'function') {
@@ -8566,6 +8776,8 @@
 
   Z.ui = {
     mountUi,
+    syncRouteAndMount,
+    isPlaygroundRoute,
     createNewChatHelper,
     renderAll,
     renderStatus,

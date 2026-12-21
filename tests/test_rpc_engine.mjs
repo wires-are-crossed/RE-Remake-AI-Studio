@@ -1018,3 +1018,30 @@ test('CP 3-1: Run Settings (temp/topP/maxOutTokens/mediaResolution/safetySetting
     cleanup();
   }
 });
+
+test('CP 4-1: wipeOriginalSite() preserves native AI Studio DOM and stylesheets while setting siteWiped', () => {
+  const { sandbox, rpc, mockDocument, cleanup } = createRpcHarness();
+  try {
+    sandbox.location = {
+      origin: 'https://aistudio.google.com',
+      pathname: '/prompts/new_chat',
+      href: 'https://aistudio.google.com/prompts/new_chat',
+    };
+    let removedCount = 0;
+    const makeNode = (tag) => ({ tag, remove() { removedCount++; } });
+    const nodes = [
+      makeNode('app-root'),
+      makeNode('ms-app'),
+      makeNode('div.cdk-overlay-container'),
+      makeNode('style'),
+      makeNode('link'),
+    ];
+    mockDocument.querySelectorAll = () => nodes;
+    rpc.state.siteWiped = false;
+    rpc.wipeOriginalSite();
+    assert.equal(removedCount, 0);
+    assert.equal(rpc.state.siteWiped, true);
+  } finally {
+    cleanup();
+  }
+});

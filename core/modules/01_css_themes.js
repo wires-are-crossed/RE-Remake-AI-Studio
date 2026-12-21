@@ -106,26 +106,20 @@
     const st = document.createElement('style');
     st.id = '__zero_css';
     st.textContent = `
-      app-root, ms-app, body > .cdk-overlay-container {
-        opacity: 0 !important;
-        pointer-events: none !important;
-        position: fixed !important;
-        inset: 0 !important;
-        z-index: -9999 !important;
+      html.ais-re-active ms-chunk-editor section.chunk-editor-main > div.chat-container,
+      html.ais-re-active ms-chunk-editor section.chunk-editor-main > footer,
+      html.ais-re-active ms-right-side-panel > ms-run-settings {
         display: none !important;
       }
-      html, body {
-        margin: 0 !important;
-        padding: 0 !important;
-        overflow: hidden !important;
-        background: var(--ais-bg, ${bootTheme.bg}) !important;
-        color: var(--ais-text, ${bootTheme.text}) !important;
-        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif !important;
+      html.ais-re-active ms-chunk-editor section.chunk-editor-main,
+      html.ais-re-active ms-right-side-panel {
+        min-width: 0;
+      }
+      html.ais-re-active.ais-re-nav-collapsed ms-navbar-v2,
+      html.ais-re-active.ais-re-right-collapsed ms-right-side-panel {
+        display: none !important;
       }
       #__zero_root {
-        position: fixed;
-        inset: 0;
-        z-index: 2147483647;
         display: flex;
         flex-direction: column;
         background: var(--ais-bg, ${bootTheme.bg});
@@ -133,6 +127,7 @@
         color-scheme: var(--ais-scheme, ${bootTheme.isDark ? 'dark' : 'light'});
         scrollbar-color: auto;
         scrollbar-width: auto;
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
         font-size: 14px;
         --ais-user-fs: ${Number(bootSnap?.userFontSizePx) || 14}px;
         --ais-model-fs: ${Number(bootSnap?.modelFontSizePx) || 14}px;
@@ -145,8 +140,64 @@
         --ais-scroll-ed-w: ${Math.max(5, Math.min(25, (Number(bootSnap?.scrollbarWidthPx) || 6) + 1))}px;
         --ais-chat-max-w: ${(Number(bootSnap?.chatMaxWidthPx) || 1000) >= 1800 ? '100%' : `${Number(bootSnap?.chatMaxWidthPx) || 1000}px`};
       }
+      #__zero_root:not(.ais-re-embedded) {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+      }
+      #__zero_root.ais-re-embedded {
+        position: relative;
+        inset: auto;
+        z-index: 1;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      #__zero_right_host {
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--ais-bg, ${bootTheme.bg});
+        color: var(--ais-text, ${bootTheme.text});
+        color-scheme: var(--ais-scheme, ${bootTheme.isDark ? 'dark' : 'light'});
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 14px;
+      }
+      #__zero_portal {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483640;
+        pointer-events: none;
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 14px;
+        color: var(--ais-text, ${bootTheme.text});
+        color-scheme: var(--ais-scheme, ${bootTheme.isDark ? 'dark' : 'light'});
+      }
+      #__zero_portal > * {
+        pointer-events: auto;
+      }
+      .ais-re-toolbar-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
       #__zero_root.zs-boot-pending > * { opacity: 0 !important; pointer-events: none !important; }
-      #__zero_root *, #__zero_root *::before, #__zero_root *::after { box-sizing: border-box; }
+      #__zero_root *, #__zero_root *::before, #__zero_root *::after,
+      #__zero_right_host *, #__zero_right_host *::before, #__zero_right_host *::after,
+      #__zero_portal *, #__zero_portal *::before, #__zero_portal *::after,
+      .ais-re-toolbar-group *, .ais-re-toolbar-group *::before, .ais-re-toolbar-group *::after {
+        box-sizing: border-box;
+      }
       .zs-topbar {
         position: relative;
         z-index: 20;
