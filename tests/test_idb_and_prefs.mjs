@@ -849,7 +849,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic UI', async () => {
+test('CP 4-3: Official AIS right Run settings, System instructions drawer, integrated Workspace options, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic UI', async () => {
   const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 10));
@@ -857,10 +857,6 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   const dispatchWinKey = (opts) => {
     const ev = { preventDefault() {}, stopPropagation() {}, ...opts };
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
-  };
-  const dispatchDocKey = (opts) => {
-    const ev = { preventDefault() {}, stopPropagation() {}, ...opts };
-    for (const fn of [...(h.docListeners.get('keydown') || [])]) fn(ev);
   };
 
   // Toolbar has no VIBE/Remake branding and hides Bookmarks button while enableBookmarks=false
@@ -896,48 +892,48 @@ test('CP 3-2: Tabbed Settings modal, simplified left menu/topbar, Alt+Shift+S / 
   dispatchWinKey({ key: 'Escape' });
   assert.equal(h.documentElement.querySelector('.zs-move-menu'), null);
 
-  // Alt+Shift+S opens and closes single tabbed Settings modal with 3 tabs
-  assert.equal(h.Z.uiState.settingsOpen, false);
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
-  assert.equal(h.Z.uiState.settingsOpen, true);
-  const modal = h.documentElement.querySelector('.zs-settings-modal');
-  assert.ok(modal);
-  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(modal.textContent), false);
-  const tabs = modal.querySelectorAll('.zs-studio-tab');
-  assert.equal(tabs.length, 3);
-  assert.deepEqual(tabs.map(t => t.textContent), ['Display & General', 'Features', 'Data & Storage']);
+  // No chat-top System Instructions bar; right panel has Model card + System instructions card opening sliding drawer
+  assert.equal(h.documentElement.querySelector('.zs-sys-bar'), null);
+  const rightSide = h.documentElement.querySelector('#__zero_right_host');
+  assert.ok(rightSide);
+  const sysCard = rightSide.querySelector('.ais-re-sys-card');
+  assert.ok(sysCard);
+  sysCard.click();
+  const sysDrawerBackdrop = h.documentElement.querySelector('.ais-re-sys-backdrop');
+  assert.ok(sysDrawerBackdrop?.classList.contains('open'));
+  assert.ok(sysDrawerBackdrop.querySelector('.ais-re-sys-drawer'));
+  dispatchWinKey({ key: 'Escape' });
+  assert.equal(sysDrawerBackdrop.classList.contains('open'), false);
 
-  // Switch to Features tab and verify nested Bookmark Selection Popup disabled state
-  tabs[1].click();
-  assert.equal(h.Z.uiState.settingsTab, 'features');
-  const modalAfterFeat = h.documentElement.querySelector('.zs-settings-modal');
-  assert.ok(modalAfterFeat.textContent.includes('Bookmark Selection Popup'));
-  const checkboxes = modalAfterFeat.querySelectorAll('input');
-  assert.equal(checkboxes.length, 5);
-  assert.equal(checkboxes[3].disabled, true);
+  // Advanced settings has Media resolution + Safety settings Edit toggle + Top-P + Output length
+  const advHead = rightSide.querySelector('.zs-rs-adv-head');
+  assert.ok(advHead);
+  advHead.click();
+  const safetyPanel = rightSide.querySelector('.ais-re-safety-panel');
+  const safetyEditBtn = rightSide.querySelector('.ais-re-safety-edit-btn');
+  assert.equal(safetyPanel.classList.contains('is-collapsed'), true);
+  assert.equal(safetyEditBtn.textContent, 'Edit');
+  safetyEditBtn.click();
+  assert.equal(safetyPanel.classList.contains('is-collapsed'), false);
+  assert.equal(safetyEditBtn.textContent, 'Done');
 
-  // Switch to Data & Storage tab
-  const tabs2 = modalAfterFeat.querySelectorAll('.zs-studio-tab');
-  tabs2[2].click();
-  assert.equal(h.Z.uiState.settingsTab, 'data');
-  const modalAfterData = h.documentElement.querySelector('.zs-settings-modal');
-  assert.ok(modalAfterData.textContent.includes('Import Legacy Prompts'));
-
-  // Escape closes Settings modal cleanly; Alt+Shift+S reopens and backdrop click closes
-  dispatchDocKey({ key: 'Escape' });
-  assert.equal(h.Z.uiState.settingsOpen, false);
+  // Alt+Shift+S expands integrated Workspace options section under Advanced settings (no separate modal)
   assert.equal(h.documentElement.querySelector('.zs-settings-modal'), null);
-
+  const wsSection = rightSide.querySelector('.ais-re-rs-section[data-section="reremake-options"]');
+  assert.ok(wsSection);
+  assert.equal(wsSection.classList.contains('is-collapsed'), true);
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
   assert.equal(h.Z.uiState.settingsOpen, true);
-  const backdrop = h.documentElement.querySelector('.zs-settings-backdrop');
-  assert.ok(backdrop);
-  backdrop.dispatchEvent({ type: 'click', target: backdrop });
+  assert.equal(wsSection.classList.contains('is-collapsed'), false);
+  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(wsSection.textContent), false);
+  for (const label of ['Remember last system prompt', 'Manual +User / +Model turns', 'A|B Dual Generation', 'Bookmark Selection Popup', 'Import Legacy Prompts']) {
+    assert.ok(wsSection.textContent.includes(label), `missing option: ${label}`);
+  }
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
   assert.equal(h.Z.uiState.settingsOpen, false);
+  assert.equal(wsSection.classList.contains('is-collapsed'), true);
 
   // Alt+Shift+F toggles nav + right panel collapse classes together
-  const rightSide = h.documentElement.querySelector('#__zero_right_host');
-  assert.ok(leftSide && rightSide);
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
 

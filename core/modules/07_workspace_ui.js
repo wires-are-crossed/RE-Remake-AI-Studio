@@ -919,6 +919,14 @@
       title: m.id,
     })));
     sel.value = prefs.modelId;
+    const activeMeta = list.find(m => m.id === prefs.modelId) || list[0];
+    const displayModelName = activeMeta?.name || prefs.modelId.replace(/^models\//, '');
+    if (uiRefs.modelCardTitleEl) uiRefs.modelCardTitleEl.textContent = displayModelName;
+    if (uiRefs.modelCardSubEl) uiRefs.modelCardSubEl.textContent = activeMeta?.id || prefs.modelId;
+    const emptyHeading = uiRefs.chatCol?.querySelector?.('.zs-empty-state h2');
+    if (emptyHeading && emptyHeading.textContent !== displayModelName && emptyHeading.textContent !== 'Loading studio...') {
+      emptyHeading.textContent = displayModelName;
+    }
     renderThinkingLevelSelect();
     syncToolsUi();
     syncRunSettingsUi();
@@ -5739,259 +5747,109 @@
     [1800, '100%'],
   ];
 
-  let settingsModalState = null;
+  let wsOptsCtrl = null;
 
   function closeSettingsModal() {
     Z.uiState.settingsOpen = false;
-    if (!settingsModalState) return false;
-    const st = settingsModalState;
-    settingsModalState = null;
-    document.removeEventListener('keydown', st.onKey, true);
-    st.backdrop.remove();
-    if (uiRefs) {
-      uiRefs.studioWidthRange = null;
-      uiRefs.studioWidthLabel = null;
-      uiRefs.studioWrapCb = null;
-    }
+    wsOptsCtrl?.setExpanded?.(false);
     return true;
   }
 
   function renderStudioPopover() {
-    if (settingsModalState && Z.uiState.settingsOpen) {
-      settingsModalState.renderBody();
-    }
+    wsOptsCtrl?.sync?.();
   }
 
-  function openSettingsModal(initialTab = null) {
-    const host = document.getElementById('__zero_root') || document.body;
-    if (!host) return;
-    if (initialTab && ['display', 'features', 'data'].includes(initialTab)) {
-      Z.uiState.settingsTab = initialTab;
-    } else if (!['display', 'features', 'data'].includes(Z.uiState.settingsTab)) {
-      Z.uiState.settingsTab = 'display';
+  function openSettingsModal(_initialTab = null) {
+    if (!uiRefs) return;
+    const store = Z.db?.store;
+    if (store?.prefs?.rightCollapsed) {
+      store.prefs.rightCollapsed = false;
+      Z.db.markPrefsDirty(true);
+      document.documentElement?.classList?.remove('ais-re-right-collapsed');
+      uiRefs.rightSide?.classList?.remove('collapsed');
+      uiRefs.syncPanelReopenBtns?.();
     }
-    if (settingsModalState) {
-      settingsModalState.renderBody();
-      return;
-    }
+    Z.uiState.settingsOpen = true;
+    wsOptsCtrl?.setExpanded?.(true);
+    wsOptsCtrl?.sync?.();
+    wsOptsCtrl?.focusAndScroll?.();
+  }
 
-    hidePreviewNow();
-    Z.emit('popovers:closeOthers', 'settings');
+  function buildWorkspaceOptionsSection() {
+    const store = Z.db.store;
+    const arrowEl = h('span', { className: 'zs-rs-arrow', textContent: '▸' });
+    const bodyEl = h('div', { className: 'ais-re-rs-sec-body' });
+    const headBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-rs-sec-head',
+      onClick: () => {
+        const nextOpen = !Boolean(Z.uiState.settingsOpen);
+        Z.uiState.settingsOpen = nextOpen;
+        sectionEl.classList.toggle('is-collapsed', !nextOpen);
+        arrowEl.textContent = nextOpen ? '▾' : '▸';
+        if (nextOpen) syncBody();
+      },
+    },
+      h('span', { className: 'zs-rs-title-row' }, arrowEl, h('span', { textContent: 'Workspace options' }))
+    );
+    const sectionEl = h('div', {
+      className: 'ais-re-rs-section is-collapsed',
+      'data-section': 'reremake-options',
+    }, headBtn, bodyEl);
 
-    const tabsRow = h('div', { className: 'zs-studio-tabs is-3col' });
-    const bodyEl = h('div', { className: 'zs-settings-body' });
-    let legacyDataStatusText = 'Copies prompts and prompt folders read-only without touching chats.';
+    let fontsExpanded = false;
+    let legacyDataStatusText = 'Copies prompts and prompt folders read-only from ais_zero_db_v1.';
 
-    const renderBody = () => {
-      if (!settingsModalState) return;
-      const p = Z.db.store.prefs;
-      const activeTab = ['display', 'features', 'data'].includes(Z.uiState.settingsTab) ? Z.uiState.settingsTab : 'display';
-
-      const makeTabBtn = (id, label) => h('button', {
-        type: 'button',
-        className: 'zs-studio-tab' + (activeTab === id ? ' active' : ''),
-        textContent: label,
-        onClick: () => {
-          Z.uiState.settingsTab = id;
-          renderBody();
-        },
-      });
-      tabsRow.replaceChildren(
-        makeTabBtn('display', 'Display & General'),
-        makeTabBtn('features', 'Features'),
-        makeTabBtn('data', 'Data & Storage')
-      );
-
-      if (activeTab === 'features') {
-        const isFeatOn = (key) => (typeof Z.isFeatureEnabled === 'function' ? Z.isFeatureEnabled(key) : Boolean(p[key]));
-        const setFeatOn = (key, val) => {
-          if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
-          else {
-            p[key] = Boolean(val);
-            Z.db.markPrefsDirty(true);
-            Z.emit('features:changed', { key, enabled: isFeatOn(key) });
-          }
-        };
-        const makeFeatToggle = ({ label, desc, key, indent = false, disabled = false, reRender = false }) => {
-          const checked = disabled ? false : isFeatOn(key);
-          const input = h('input', {
-            type: 'checkbox',
-            checked,
-            disabled,
-            onChange: (e) => {
-              setFeatOn(key, e.target.checked);
-              if (reRender) renderBody();
-            },
-          });
-          return h('label', {
-            className: 'zs-feat-item' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : ''),
-          },
-            h('span', { className: 'zs-feat-meta' },
-              h('span', { className: 'zs-feat-name', textContent: label }),
-              h('span', { className: 'zs-feat-desc', textContent: desc })
-            ),
-            h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() },
-              input,
-              h('span', { className: 'zs-switch-track' })
-            )
-          );
-        };
-        const bmOn = isFeatOn('enableBookmarks');
-        bodyEl.replaceChildren(
-          h('div', { style: 'font-size:12px; color:var(--ais-muted, #9aa0a6);' },
-            'Optional workspace utilities default to OFF for a clean AI Studio interface.'
-          ),
-          makeFeatToggle({
-            label: 'A|B Dual Generation',
-            desc: 'Show x2 parallel response split buttons in composer and turn action bars.',
-            key: 'enableDualGen',
-          }),
-          makeFeatToggle({
-            label: 'Canvas Minimap Scrollbar',
-            desc: 'Show interactive canvas turn navigator on the right edge of the chat.',
-            key: 'enableMinimap',
-          }),
-          makeFeatToggle({
-            label: 'Bookmarks',
-            desc: 'Show Bookmarks popover button in topbar and per-message bookmark toggles.',
-            key: 'enableBookmarks',
-            reRender: true,
-          }),
-          makeFeatToggle({
-            label: 'Bookmark Selection Popup',
-            desc: 'Show floating Bookmark chip when highlighting text inside a message (requires Bookmarks).',
-            key: 'enableBookmarkSelectionPopup',
-            indent: true,
-            disabled: !bmOn,
-          }),
-          makeFeatToggle({
-            label: 'Quick Snippets',
-            desc: 'Show reusable text snippets picker button in the composer bar.',
-            key: 'enableSnippets',
-          })
-        );
-        return;
-      }
-
-      if (activeTab === 'data') {
-        const legacyStatusEl = h('div', {
-          style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6); line-height:1.35;',
-          textContent: legacyDataStatusText,
-        });
-        bodyEl.replaceChildren(
-          h('div', { className: 'zs-data-card' },
-            h('strong', { style: 'font-size:12.5px;', textContent: 'Local Storage & Backups' }),
-            h('div', { style: 'font-size:11.5px; color:var(--ais-muted, #9aa0a6);', textContent: 'Isolated IndexedDB: ais_reremake_db_v1 (chats, prompts, media blobs).' }),
-            h('div', { className: 'zs-data-actions' },
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Storage Manager',
-                onClick: () => { closeSettingsModal(); openStorageManagerModal(); },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Export Chats (ZIP)',
-                onClick: () => Z.io?.exportAllChatsZip?.(),
-              }),
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Import Chats / Backup',
-                onClick: () => {
-                  closeSettingsModal();
-                  if (Z.io?.openChatImportModal) Z.io.openChatImportModal();
-                  else Z.io?.pickChatImportFiles?.();
-                },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Export Prompts (ZIP)',
-                onClick: () => Z.io?.exportAllPromptsZip?.(),
-              }),
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Import Prompts',
-                onClick: () => {
-                  closeSettingsModal();
-                  if (Z.io?.openPromptImportModal) Z.io.openPromptImportModal();
-                  else Z.io?.pickPromptImportFiles?.();
-                },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'zs-pill-btn',
-                textContent: 'Optical Chat-to-PDF',
-                onClick: () => { closeSettingsModal(); openOpticalPdfModal(null); },
-              })
-            )
-          ),
-          h('div', { className: 'zs-data-card' },
-            h('strong', { style: 'font-size:12.5px;', textContent: 'Legacy Prompts (ais_zero_db_v1)' }),
-            legacyStatusEl,
-            h('button', {
-              type: 'button',
-              className: 'zs-pill-btn primary',
-              style: 'justify-content:center;',
-              textContent: 'Import Legacy Prompts (read-only)',
-              onClick: async () => {
-                const res = await Z.db?.importLegacyPrompts?.({ force: true });
-                if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
-                  legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
-                } else if (res?.reason === 'no-legacy-db') {
-                  legacyDataStatusText = 'Legacy database ais_zero_db_v1 was not found in this browser.';
-                } else if (res?.reason === 'databases-api-unavailable') {
-                  legacyDataStatusText = 'indexedDB.databases() is unavailable in this browser.';
-                } else {
-                  legacyDataStatusText = 'No new legacy prompts found to import (duplicates skipped).';
-                }
-                legacyStatusEl.textContent = legacyDataStatusText;
-                renderPromptsList();
-              },
-            })
-          )
-        );
-        return;
-      }
-
-      const allThemes = Z.themes?.getAllThemes?.() || Z.themes?.presets || {};
-      const curW = Number(p.chatMaxWidthPx) || 1000;
-      const syncDisplayActiveStates = () => {
-        bodyEl.querySelectorAll('.zs-theme-card').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.themeId === p.themeId);
-        });
-        bodyEl.querySelectorAll('.zs-width-chip').forEach((btn) => {
-          const val = Number(btn.dataset.widthVal);
-          const cur = Number(p.chatMaxWidthPx) || 1000;
-          btn.classList.toggle('active', val === cur || (val >= 1800 && cur >= 1800));
-        });
-        if (uiRefs?.studioWidthRange && uiRefs?.studioWidthLabel) {
-          const cur = Number(p.chatMaxWidthPx) || 1000;
-          uiRefs.studioWidthRange.value = String(cur);
-          uiRefs.studioWidthLabel.textContent = cur >= 1800 ? '100%' : `${cur}px`;
+    const syncBody = () => {
+      const p = store.prefs;
+      const isFeatOn = (key) => (typeof Z.isFeatureEnabled === 'function' ? Z.isFeatureEnabled(key) : Boolean(p[key]));
+      const setFeatOn = (key, val) => {
+        if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
+        else {
+          p[key] = Boolean(val);
+          Z.db.markPrefsDirty(true);
+          Z.emit('features:changed', { key, enabled: isFeatOn(key) });
         }
       };
 
-      const themeCards = Object.entries(allThemes).map(([id, t]) => h('button', {
-        type: 'button',
-        'data-theme-id': id,
-        className: 'zs-theme-card' + (p.themeId === id ? ' active' : ''),
-        onClick: () => {
-          p.themeId = id;
+      const makeSwitchRow = (label, checked, onChange, { desc = '', indent = false, disabled = false } = {}) => {
+        const input = h('input', {
+          type: 'checkbox',
+          checked: disabled ? false : Boolean(checked),
+          disabled,
+          onChange: (e) => onChange(Boolean(e.target.checked)),
+        });
+        return h('label', {
+          className: 'ais-re-opt-row' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : ''),
+        },
+          h('span', { className: 'ais-re-opt-row-meta' },
+            h('span', { textContent: label }),
+            desc ? h('span', { className: 'ais-re-opt-row-desc', textContent: desc }) : null
+          ),
+          h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() },
+            input,
+            h('span', { className: 'zs-switch-track' })
+          )
+        );
+      };
+
+      const themeSelect = h('select', {
+        className: 'zs-select',
+        onChange: (e) => {
+          p.themeId = e.target.value || 'auto';
           Z.db.markPrefsDirty(true);
           Z.themes?.applyThemeAndLayout?.();
-          syncDisplayActiveStates();
         },
       },
-        h('span', { className: 'zs-theme-card-name', textContent: t.name }),
-        h('span', { className: 'zs-swatch', style: `background:${t.bg}; box-shadow: inset 0 0 0 4px ${t.accent};` })
-      ));
+        h('option', { value: 'auto', textContent: 'Auto (AI Studio)' }),
+        h('option', { value: 'default', textContent: 'Dark' }),
+        h('option', { value: 'light', textContent: 'Light' })
+      );
+      themeSelect.value = ['auto', 'default', 'light'].includes(p.themeId) ? p.themeId : 'auto';
 
+      const curW = Number(p.chatMaxWidthPx) || 1000;
       const widthValLabel = h('span', {
-        style: 'text-align:right; font-variant-numeric:tabular-nums;',
+        className: 'zs-rs-val-pill',
         textContent: curW >= 1800 ? '100%' : `${curW}px`,
       });
       const widthRange = h('input', {
@@ -6002,27 +5860,22 @@
         value: String(curW),
         onInput: (e) => {
           p.chatMaxWidthPx = Number(e.target.value);
+          widthValLabel.textContent = p.chatMaxWidthPx >= 1800 ? '100%' : `${p.chatMaxWidthPx}px`;
           Z.themes?.applyThemeAndLayout?.();
           Z.db.markPrefsDirty(false);
-          syncDisplayActiveStates();
         },
+        onChange: () => Z.db.markPrefsDirty(true),
       });
-      if (uiRefs) {
-        uiRefs.studioWidthRange = widthRange;
-        uiRefs.studioWidthLabel = widthValLabel;
-      }
-
       const widthChips = h('div', { className: 'zs-width-presets' },
         ...WIDTH_PRESETS.map(([val, label]) => h('button', {
           type: 'button',
-          'data-width-val': String(val),
           className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
           textContent: label,
           onClick: () => {
             p.chatMaxWidthPx = val;
             Z.themes?.applyThemeAndLayout?.();
             Z.db.markPrefsDirty(true);
-            syncDisplayActiveStates();
+            syncBody();
           },
         }))
       );
@@ -6047,51 +5900,39 @@
               Z.themes?.applyThemeAndLayout?.();
               Z.db.markPrefsDirty(false);
             },
+            onChange: () => Z.db.markPrefsDirty(true),
           }),
           valLabel
         );
       };
 
-      const wrapCb = h('input', {
-        type: 'checkbox',
-        checked: p.codeWrapLines !== false,
-        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
-        onChange: (e) => {
-          p.codeWrapLines = e.target.checked;
-          Z.themes?.applyThemeAndLayout?.();
-          Z.db.markPrefsDirty(true);
+      const fontsArrow = h('span', { className: 'zs-rs-arrow', textContent: fontsExpanded ? '▾' : '▸' });
+      const fontsWrap = h('div', { className: 'ais-re-fonts-group' + (fontsExpanded ? '' : ' is-collapsed') },
+        h('button', {
+          type: 'button',
+          className: 'ais-re-rs-sec-head',
+          style: 'font-size:11.5px; color:var(--ais-muted, #8c8c8c);',
+          onClick: () => {
+            fontsExpanded = !fontsExpanded;
+            fontsWrap.classList.toggle('is-collapsed', !fontsExpanded);
+            fontsArrow.textContent = fontsExpanded ? '▾' : '▸';
+          },
         },
-      });
-      if (uiRefs) uiRefs.studioWrapCb = wrapCb;
-
-      const persistPromptCb = h('input', {
-        type: 'checkbox',
-        checked: p.persistLastSystemPrompt !== false,
-        style: 'accent-color: var(--ais-accent, #8ab4f8); cursor:pointer;',
-        onChange: (e) => {
-          p.persistLastSystemPrompt = e.target.checked;
-          Z.db.markPrefsDirty(true);
-        },
-      });
-
-      bodyEl.replaceChildren(
-        h('div', { className: 'zs-sec-head' }, h('span', { textContent: 'Theme' })),
-        h('div', { className: 'zs-theme-grid' }, ...themeCards),
-        h('div', { style: 'display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
-          h('div', { className: 'zs-slider-row' },
-            h('span', { textContent: 'Chat width' }),
-            widthRange,
-            widthValLabel
-          ),
-          widthChips
+          h('span', { className: 'zs-rs-title-row' }, fontsArrow, h('span', { textContent: 'Fonts & spacing' }))
         ),
-        h('div', { className: 'zs-sec-head', style: 'border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
-          h('span', { textContent: 'Spacing & Fonts' }),
+        h('div', { className: 'ais-re-fonts-body' },
+          makeSlider('Message gap', 'turnGapPx', 6, 48, 2, 'px', 6),
+          makeSlider('User font', 'userFontSizePx', 11, 24, 0.5, 'px', 14),
+          makeSlider('Model font', 'modelFontSizePx', 11, 24, 0.5, 'px', 14),
+          makeSlider('Code font', 'codeFontSizePx', 10, 20, 0.5, 'px', 13),
+          makeSlider('Thoughts font', 'thoughtFontSizePx', 10, 20, 0.5, 'px', 12.5),
+          makeSlider('Preview font', 'previewFontSizePx', 10, 20, 0.5, 'px', 12),
+          makeSlider('Input font', 'composerFontSizePx', 11, 24, 0.5, 'px', 14),
+          makeSlider('Scrollbar', 'scrollbarWidthPx', 4, 20, 1, 'px', 6),
           h('button', {
             type: 'button',
             className: 'zs-small-btn',
             textContent: 'Reset defaults',
-            title: 'Reset message gap and all font sizes to defaults',
             onClick: () => {
               p.turnGapPx = 6;
               p.userFontSizePx = 14;
@@ -6103,64 +5944,112 @@
               p.scrollbarWidthPx = 6;
               Z.db.markPrefsDirty(true);
               Z.themes?.applyThemeAndLayout?.();
-              renderBody();
+              syncBody();
             },
           })
+        )
+      );
+
+      const bmOn = isFeatOn('enableBookmarks');
+      const legacyStatusEl = h('div', {
+        className: 'ais-re-cap-note',
+        textContent: legacyDataStatusText,
+      });
+
+      if (uiRefs) {
+        uiRefs.studioWidthRange = widthRange;
+        uiRefs.studioWidthLabel = widthValLabel;
+      }
+
+      bodyEl.replaceChildren(
+        h('div', { className: 'ais-re-opts-subhead', textContent: 'General & Display' }),
+        makeSwitchRow(
+          'Remember last system prompt',
+          p.persistLastSystemPrompt !== false,
+          (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }
         ),
-        makeSlider('Message gap', 'turnGapPx', 6, 48, 2, 'px', 6),
-        makeSlider('User font', 'userFontSizePx', 11, 24, 0.5, 'px', 14),
-        makeSlider('Model font', 'modelFontSizePx', 11, 24, 0.5, 'px', 14),
-        makeSlider('Code font', 'codeFontSizePx', 10, 20, 0.5, 'px', 13),
-        makeSlider('Thoughts font', 'thoughtFontSizePx', 10, 20, 0.5, 'px', 12.5),
-        makeSlider('Preview font', 'previewFontSizePx', 10, 20, 0.5, 'px', 12),
-        makeSlider('Input font', 'composerFontSizePx', 11, 24, 0.5, 'px', 14),
-        makeSlider('Scrollbar width', 'scrollbarWidthPx', 4, 20, 1, 'px', 6),
-        h('div', { style: 'display:flex; flex-direction:column; gap:7px; border-top:1px solid var(--ais-border-soft); padding-top:8px;' },
-          h('label', { style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;' },
-            h('span', { textContent: 'Wrap code lines' }),
-            wrapCb
-          ),
-          h('label', { style: 'display:flex; align-items:center; justify-content:space-between; font-size:12px; cursor:pointer; user-select:none;' },
-            h('span', { textContent: 'Remember last system prompt on new chat' }),
-            persistPromptCb
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Theme' })),
+          h('div', { className: 'zs-select-wrap' },
+            themeSelect,
+            h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 14))
           )
         ),
-        h('div', { className: 'zs-shortcut-box' },
-          h('div', { className: 'zs-sec-head' }, h('span', { textContent: 'Shortcuts' })),
-          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
-          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle both sidebars' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+F' })),
-          h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step between turns' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd + Up/Down' }))
-        )
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' },
+            h('span', { textContent: 'Chat width' }),
+            widthValLabel
+          ),
+          h('div', { className: 'zs-rs-range-row' }, widthRange),
+          widthChips
+        ),
+        makeSwitchRow(
+          'Wrap code lines',
+          p.codeWrapLines !== false,
+          (v) => { p.codeWrapLines = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }
+        ),
+        fontsWrap,
+        h('div', { className: 'zs-settings-divider' }),
+        h('div', { className: 'ais-re-opts-subhead', textContent: 'Features (default off)' }),
+        makeSwitchRow('Manual +User / +Model turns', isFeatOn('enableManualTurns'), (v) => setFeatOn('enableManualTurns', v)),
+        makeSwitchRow('A|B Dual Generation', isFeatOn('enableDualGen'), (v) => setFeatOn('enableDualGen', v)),
+        makeSwitchRow('Canvas Minimap Scrollbar', isFeatOn('enableMinimap'), (v) => setFeatOn('enableMinimap', v)),
+        makeSwitchRow('Bookmarks', bmOn, (v) => { setFeatOn('enableBookmarks', v); syncBody(); }),
+        makeSwitchRow('Bookmark Selection Popup', isFeatOn('enableBookmarkSelectionPopup'), (v) => setFeatOn('enableBookmarkSelectionPopup', v), { indent: true, disabled: !bmOn }),
+        makeSwitchRow('Quick Snippets', isFeatOn('enableSnippets'), (v) => setFeatOn('enableSnippets', v)),
+        h('div', { className: 'zs-settings-divider' }),
+        h('div', { className: 'ais-re-opts-subhead', textContent: 'Data & Storage' }),
+        h('div', { className: 'ais-re-opts-grid' },
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Storage Manager', onClick: () => openStorageManagerModal() }),
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Export Chats (ZIP)', onClick: () => Z.io?.exportAllChatsZip?.() }),
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
+          h('button', { type: 'button', className: 'zs-pill-btn', textContent: 'Chat-to-PDF', onClick: () => openOpticalPdfModal(null) })
+        ),
+        h('button', {
+          type: 'button',
+          className: 'zs-pill-btn',
+          style: 'justify-content:center;',
+          textContent: 'Import Legacy Prompts',
+          onClick: async () => {
+            const res = await Z.db?.importLegacyPrompts?.({ force: true });
+            if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+              legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
+            } else if (res?.reason === 'no-legacy-db') {
+              legacyDataStatusText = 'Legacy database ais_zero_db_v1 not found.';
+            } else if (res?.reason === 'databases-api-unavailable') {
+              legacyDataStatusText = 'indexedDB.databases() unavailable in this browser.';
+            } else {
+              legacyDataStatusText = 'No new legacy prompts found.';
+            }
+            legacyStatusEl.textContent = legacyDataStatusText;
+            renderPromptsList();
+          },
+        }),
+        legacyStatusEl,
+        h('div', { className: 'zs-settings-divider' }),
+        h('div', { className: 'ais-re-opts-subhead', textContent: 'Shortcuts' }),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Workspace options' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle nav & panel' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+F' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step turns' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd + Up/Down' }))
       );
     };
 
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeSettingsModal();
-      }
+    const setExpanded = (open) => {
+      const next = Boolean(open);
+      Z.uiState.settingsOpen = next;
+      sectionEl.classList.toggle('is-collapsed', !next);
+      arrowEl.textContent = next ? '▾' : '▸';
+      if (next) syncBody();
     };
-
-    const modal = h('div', { className: 'zs-settings-modal', onClick: (e) => e.stopPropagation() },
-      h('div', { className: 'zs-settings-modal-head' },
-        h('strong', { style: 'font-size:15px;', textContent: 'Settings' }),
-        h('button', {
-          type: 'button',
-          className: 'zs-icon-btn',
-          title: 'Close settings (Esc)',
-          onClick: closeSettingsModal,
-        }, makeSvg(ICONS.close, 16))
-      ),
-      tabsRow,
-      bodyEl
-    );
-    const backdrop = h('div', { className: 'zs-confirm-backdrop zs-settings-backdrop', onClick: closeSettingsModal }, modal);
-    settingsModalState = { backdrop, modal, renderBody, onKey };
-    Z.uiState.settingsOpen = true;
-    document.addEventListener('keydown', onKey, true);
-    renderBody();
-    host.appendChild(backdrop);
+    const focusAndScroll = () => {
+      try { sectionEl.scrollIntoView?.({ block: 'nearest' }); } catch (_) {}
+      try { headBtn.focus?.(); } catch (_) {}
+    };
+    wsOptsCtrl = { sectionEl, headBtn, bodyEl, sync: syncBody, setExpanded, focusAndScroll };
+    syncBody();
+    return sectionEl;
   }
 
   function syncBottomToggles() {
@@ -7536,133 +7425,9 @@
       findBarCloseBtn
     );
 
-    const sysArrow = h('span', { className: 'zs-rs-arrow', textContent: '▸' });
-    const sysBarPreview = h('span', { className: 'zs-sys-bar-preview', textContent: '(None)' });
-    const sysPromptSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        const nextId = e.target.value || null;
-        Z.db.setChatSystemPrompt?.(nextId);
-        renderPromptsList();
-        renderStatus();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const sysPromptTa = h('textarea', {
-      className: 'zs-sys-bar-ta',
-      placeholder: 'Select or create a system instruction prompt...',
-      onInput: (e) => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        activeSys.text = e.target.value;
-        activeSys.updatedAt = Date.now();
-        Z.db.markPromptDirty?.(activeSys.id, false);
-        const firstLine = String(activeSys.text || '').replace(/\s+/g, ' ').trim();
-        sysBarPreview.textContent = firstLine ? `${activeSys.title || 'Untitled'} — ${firstLine}` : (activeSys.title || 'Untitled');
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-      onBlur: () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) {
-          Z.db.markPromptDirty?.(activeSys.id, true);
-          renderPromptsList();
-        }
-      },
-    });
-    const sysEditFullBtn = h('button', {
-      type: 'button',
-      className: 'zs-small-btn',
-      textContent: 'Full Editor',
-      onClick: () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) openPromptEditorModal(activeSys);
-      },
-    });
-
-    const syncSystemBar = () => {
-      const activeChat = Z.db.getActiveChat?.();
-      const activeId = Z.db.getChatSystemPromptId ? Z.db.getChatSystemPromptId(activeChat) : (store.prefs.activeSystemId ?? null);
-      const prompts = store.prompts || [];
-      sysPromptSelect.replaceChildren(
-        h('option', { value: '', textContent: '(No system instruction)' }),
-        ...prompts.map(p => h('option', { value: p.id, textContent: p.title || 'Untitled prompt' }))
-      );
-      sysPromptSelect.value = activeId && prompts.some(p => p.id === activeId) ? activeId : '';
-      const activePrompt = activeId ? prompts.find(p => p.id === activeId) : null;
-      const expanded = Boolean(Z.uiState.sysBarExpanded);
-      sysBarEl.classList.toggle('is-collapsed', !expanded);
-      sysArrow.textContent = expanded ? '▾' : '▸';
-      if (activePrompt) {
-        const snippet = String(activePrompt.text || '').replace(/\s+/g, ' ').trim();
-        sysBarPreview.textContent = snippet ? `${activePrompt.title || 'Untitled'} — ${snippet}` : (activePrompt.title || 'Untitled');
-        sysPromptTa.disabled = false;
-        if (document.activeElement !== sysPromptTa && sysPromptTa.value !== String(activePrompt.text || '')) {
-          sysPromptTa.value = String(activePrompt.text || '');
-        }
-        sysEditFullBtn.disabled = false;
-      } else {
-        sysBarPreview.textContent = '(None)';
-        sysPromptTa.disabled = true;
-        if (document.activeElement !== sysPromptTa) sysPromptTa.value = '';
-        sysEditFullBtn.disabled = true;
-      }
-    };
-
-    const sysBarHead = h('div', { className: 'zs-sys-bar-head' },
-      h('button', {
-        type: 'button',
-        className: 'zs-sys-bar-toggle',
-        onClick: () => {
-          Z.uiState.sysBarExpanded = !Z.uiState.sysBarExpanded;
-          syncSystemBar();
-        },
-      },
-        sysArrow,
-        h('span', { textContent: 'System Instructions' }),
-        sysBarPreview
-      ),
-      h('button', {
-        type: 'button',
-        className: 'zs-small-btn',
-        textContent: 'Manage Library',
-        onClick: () => openPromptLibraryModal(),
-      })
-    );
-
-    const sysBarEl = h('section', { className: 'zs-sys-bar is-collapsed' },
-      h('div', { className: 'zs-sys-bar-inner' },
-        sysBarHead,
-        h('div', { className: 'zs-sys-bar-body' },
-          h('div', { className: 'zs-sys-bar-controls' },
-            h('div', { className: 'zs-sys-bar-sel-wrap' },
-              h('div', { className: 'zs-select-wrap' },
-                sysPromptSelect,
-                h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 15))
-              )
-            ),
-            h('button', {
-              type: 'button',
-              className: 'zs-small-btn',
-              textContent: '+ New',
-              onClick: () => createNewPromptHelper(null),
-            }),
-            h('button', {
-              type: 'button',
-              className: 'zs-small-btn',
-              textContent: 'Import',
-              onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
-            }),
-            sysEditFullBtn
-          ),
-          sysPromptTa
-        )
-      )
-    );
-
     const composerWrap = h('div', { className: 'zs-composer-wrap' }, composerBox);
     const centerStage = h('div', { className: 'zs-chat-stage' }, scroller, findBarEl, jumpBottomBtn);
     const centerMain = h('main', { className: 'zs-main' },
-      sysBarEl,
       centerStage,
       composerWrap
     );
@@ -7794,89 +7559,269 @@
     promptsListBox.addEventListener('scroll', () => { hidePreviewNow(); closeMoveMenu(); }, { passive: true });
     bindListRootDropHandlers(promptsListBox, 'prompt');
 
-    function openPromptLibraryModal() {
-      const host = document.getElementById('__zero_root') || document.body;
-      if (!host) return;
-      document.querySelector('.zs-prompt-lib-backdrop')?.remove();
-      const closeModal = () => {
-        document.removeEventListener('keydown', onKey, true);
-        promptsListBox.remove();
-        backdrop.remove();
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape' && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop:not(.zs-prompt-lib-backdrop)')) {
-          e.preventDefault();
-          e.stopPropagation();
-          closeModal();
+    let sysDrawerOpen = false;
+    let sysDrawerMode = 'editor'; // 'editor' | 'library'
+    let sysDrawerBackdrop = null;
+    const sysCardChipEl = h('span', { className: 'ais-re-sys-card-chip', style: 'display:none;' });
+    const sysCardPreviewEl = h('div', { className: 'ais-re-sys-card-preview', textContent: 'Optional tone and style instructions for the model' });
+    const sysCardBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-sys-card',
+      'data-test-id': 'system-instructions-card',
+      onClick: () => openSystemDrawer('editor'),
+    },
+      h('div', { className: 'ais-re-sys-card-head' },
+        h('span', { className: 'ais-re-sys-card-lbl', textContent: 'System instructions' }),
+        sysCardChipEl
+      ),
+      sysCardPreviewEl
+    );
+
+    const sysPresetSelect = h('select', {
+      className: 'zs-select',
+      'aria-label': 'System instruction preset',
+      onChange: async (e) => {
+        const val = e.target.value;
+        if (val === '__create_new__') {
+          await createNewPromptHelper(null);
+          sysDrawerMode = 'editor';
+          syncSystemCardAndDrawer();
+          return;
         }
-      };
-      const box = h('div', { className: 'zs-prompt-lib-modal', onClick: (e) => e.stopPropagation() },
-        h('div', { className: 'zs-side-head', style: 'padding:0;' },
-          h('span', { className: 'zs-side-title', textContent: 'System Prompt Library', style: 'font-size:13px;' }),
-          h('div', { className: 'zs-side-head-acts' },
-            h('button', {
-              type: 'button',
-              className: 'zs-icon-sm-btn',
-              title: 'Create new prompt folder',
-              onClick: async () => {
-                await Z.db.initDb();
-                const fld = Z.db.addFolder('prompt');
-                renamingFolderKey = `prompt:${fld.id}`;
-                confirmingDeleteFolderKey = null;
-                renderPromptsList();
-              },
-            }, makeSvg(ICONS.folderPlus, 14)),
-            h('button', {
-              type: 'button',
-              className: 'zs-small-btn',
-              title: 'Import legacy prompts read-only from ais_zero_db_v1',
-              textContent: 'Import Legacy',
-              onClick: async () => {
-                const res = await Z.db?.importLegacyPrompts?.({ force: true });
-                renderPromptsList();
-                if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
-                  Z.io?.showToast?.(`Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1`);
-                } else if (res?.reason === 'no-legacy-db') {
-                  Z.io?.showToast?.('Legacy database ais_zero_db_v1 not found');
-                } else {
-                  Z.io?.showToast?.('No new legacy prompts to import');
-                }
-              },
-            }),
-            h('button', {
-              type: 'button',
-              className: 'zs-icon-sm-btn',
-              title: 'Import prompt(s) (.md / .zip / .json / localStorage)',
-              onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
-            }, makeSvg(ICONS.upload, 14)),
-            h('button', {
-              type: 'button',
-              className: 'zs-icon-sm-btn',
-              title: 'Export all local prompts (.zip)',
-              onClick: () => Z.io?.exportAllPromptsZip?.(),
-            }, makeSvg(ICONS.download, 14)),
-            h('button', {
-              type: 'button',
-              className: 'zs-pill-btn',
-              onClick: () => createNewPromptHelper(null),
-            }, makeSvg(ICONS.add, 15), 'New'),
-            h('button', {
-              type: 'button',
-              className: 'zs-icon-btn',
-              title: 'Close',
-              onClick: closeModal,
-            }, makeSvg(ICONS.close, 16))
-          )
-        ),
-        h('div', { className: 'zs-search-wrap', style: 'padding:0;' }, promptsSearch),
-        promptsListBox
+        Z.db.setChatSystemPrompt?.(val || null);
+        renderPromptsList();
+        renderStatus();
+        syncSystemCardAndDrawer();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const sysTitleInput = h('input', {
+      className: 'zs-input',
+      placeholder: 'Title',
+      onInput: (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        activeSys.title = e.target.value;
+        activeSys.updatedAt = Date.now();
+        Z.db.markPromptDirty?.(activeSys.id, false);
+        syncSystemCardPreview();
+      },
+      onBlur: () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (activeSys) {
+          Z.db.markPromptDirty?.(activeSys.id, true);
+          syncSystemCardAndDrawer();
+          renderPromptsList();
+        }
+      },
+    });
+    const sysDrawerDelBtn = h('button', {
+      type: 'button',
+      className: 'zs-icon-sm-btn',
+      title: 'Delete instruction',
+      'aria-label': 'Delete instruction',
+      onClick: async () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await Z.db.deletePromptRecord?.(activeSys.id);
+        renderPromptsList();
+        syncSystemCardAndDrawer();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    }, makeSvg(ICONS.trash, 14));
+    const sysDrawerTa = h('textarea', {
+      className: 'ais-re-sys-drawer-ta',
+      placeholder: 'Optional tone and style instructions for the model',
+      onInput: (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        activeSys.text = e.target.value;
+        activeSys.updatedAt = Date.now();
+        Z.db.markPromptDirty?.(activeSys.id, false);
+        syncSystemCardPreview();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+      onBlur: () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (activeSys) {
+          Z.db.markPromptDirty?.(activeSys.id, true);
+          renderPromptsList();
+        }
+      },
+    });
+    const sysLibToggleBtn = h('button', {
+      type: 'button',
+      className: 'zs-small-btn',
+      textContent: 'Library',
+      onClick: () => {
+        sysDrawerMode = sysDrawerMode === 'library' ? 'editor' : 'library';
+        syncSystemDrawerMode();
+      },
+    });
+    const sysEditorViewEl = h('div', { className: 'ais-re-sys-editor' },
+      h('div', { className: 'ais-re-sys-title-row' }, sysTitleInput, sysDrawerDelBtn),
+      sysDrawerTa
+    );
+    const sysLibViewEl = h('div', { className: 'ais-re-sys-lib', style: 'display:none;' },
+      h('div', { style: 'display:flex; align-items:center; gap:5px; flex-wrap:wrap; flex-shrink:0;' },
+        h('button', {
+          type: 'button',
+          className: 'zs-icon-sm-btn',
+          title: 'Create new prompt folder',
+          onClick: async () => {
+            await Z.db.initDb();
+            const fld = Z.db.addFolder('prompt');
+            renamingFolderKey = `prompt:${fld.id}`;
+            confirmingDeleteFolderKey = null;
+            renderPromptsList();
+          },
+        }, makeSvg(ICONS.folderPlus, 14)),
+        h('button', {
+          type: 'button',
+          className: 'zs-small-btn',
+          title: 'Import legacy prompts read-only from ais_zero_db_v1',
+          textContent: 'Import Legacy',
+          onClick: async () => {
+            const res = await Z.db?.importLegacyPrompts?.({ force: true });
+            renderPromptsList();
+            syncSystemCardAndDrawer();
+            if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+              Z.io?.showToast?.(`Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s)`);
+            } else if (res?.reason === 'no-legacy-db') {
+              Z.io?.showToast?.('Legacy database ais_zero_db_v1 not found');
+            } else {
+              Z.io?.showToast?.('No new legacy prompts to import');
+            }
+          },
+        }),
+        h('button', {
+          type: 'button',
+          className: 'zs-icon-sm-btn',
+          title: 'Import prompt(s)',
+          onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
+        }, makeSvg(ICONS.upload, 14)),
+        h('button', {
+          type: 'button',
+          className: 'zs-icon-sm-btn',
+          title: 'Export all local prompts (.zip)',
+          onClick: () => Z.io?.exportAllPromptsZip?.(),
+        }, makeSvg(ICONS.download, 14))
+      ),
+      h('div', { className: 'zs-search-wrap', style: 'padding:0;' }, promptsSearch),
+      promptsListBox
+    );
+
+    const syncSystemDrawerMode = () => {
+      const isLib = sysDrawerMode === 'library';
+      sysEditorViewEl.style.display = isLib ? 'none' : 'flex';
+      sysLibViewEl.style.display = isLib ? 'flex' : 'none';
+      sysLibToggleBtn.textContent = isLib ? 'Editor' : 'Library';
+      sysLibToggleBtn.classList.toggle('active', isLib);
+      if (isLib) renderPromptsList();
+    };
+    const syncSystemCardPreview = () => {
+      const activeChat = Z.db.getActiveChat?.();
+      const activeId = Z.db.getChatSystemPromptId ? Z.db.getChatSystemPromptId(activeChat) : (store.prefs.activeSystemId ?? null);
+      const activePrompt = activeId ? (store.prompts || []).find(p => p.id === activeId) : null;
+      if (activePrompt) {
+        sysCardChipEl.textContent = activePrompt.title || 'Untitled';
+        sysCardChipEl.style.display = '';
+        const snippet = String(activePrompt.text || '').replace(/\s+/g, ' ').trim();
+        sysCardPreviewEl.textContent = snippet || 'Optional tone and style instructions for the model';
+      } else {
+        sysCardChipEl.style.display = 'none';
+        sysCardPreviewEl.textContent = 'Optional tone and style instructions for the model';
+      }
+    };
+    const syncSystemCardAndDrawer = () => {
+      const activeChat = Z.db.getActiveChat?.();
+      const activeId = Z.db.getChatSystemPromptId ? Z.db.getChatSystemPromptId(activeChat) : (store.prefs.activeSystemId ?? null);
+      const prompts = store.prompts || [];
+      sysPresetSelect.replaceChildren(
+        h('option', { value: '__create_new__', textContent: '+ Create new instruction' }),
+        h('option', { value: '', textContent: '(No system instruction)' }),
+        ...prompts.map(p => h('option', { value: p.id, textContent: p.title || 'Untitled prompt' }))
       );
-      const backdrop = h('div', { className: 'zs-confirm-backdrop zs-prompt-lib-backdrop', onClick: closeModal }, box);
-      document.addEventListener('keydown', onKey, true);
-      host.appendChild(backdrop);
-      renderPromptsList();
-      requestAnimationFrame(() => promptsSearch.focus());
+      sysPresetSelect.value = activeId && prompts.some(p => p.id === activeId) ? activeId : '';
+      const activePrompt = activeId ? prompts.find(p => p.id === activeId) : null;
+      if (activePrompt) {
+        sysTitleInput.disabled = false;
+        sysDrawerTa.disabled = false;
+        sysDrawerDelBtn.disabled = false;
+        if (document.activeElement !== sysTitleInput && sysTitleInput.value !== String(activePrompt.title || '')) {
+          sysTitleInput.value = String(activePrompt.title || '');
+        }
+        if (document.activeElement !== sysDrawerTa && sysDrawerTa.value !== String(activePrompt.text || '')) {
+          sysDrawerTa.value = String(activePrompt.text || '');
+        }
+      } else {
+        sysTitleInput.disabled = true;
+        sysDrawerTa.disabled = true;
+        sysDrawerDelBtn.disabled = true;
+        if (document.activeElement !== sysTitleInput) sysTitleInput.value = '';
+        if (document.activeElement !== sysDrawerTa) sysDrawerTa.value = '';
+      }
+      syncSystemCardPreview();
+    };
+
+    const closeSystemDrawer = () => {
+      if (!sysDrawerOpen && !sysDrawerBackdrop?.classList?.contains('open')) return;
+      sysDrawerOpen = false;
+      sysDrawerBackdrop?.classList?.remove('open');
+    };
+    const openSystemDrawer = (mode = 'editor') => {
+      sysDrawerMode = mode === 'library' ? 'library' : 'editor';
+      Z.emit('popovers:closeOthers', 'systemDrawer');
+      syncSystemCardAndDrawer();
+      syncSystemDrawerMode();
+      sysDrawerOpen = true;
+      sysDrawerBackdrop?.classList?.add('open');
+      if (sysDrawerMode === 'library') requestAnimationFrame(() => promptsSearch.focus?.());
+      else if (!sysDrawerTa.disabled) requestAnimationFrame(() => sysDrawerTa.focus?.());
+    };
+    function openPromptLibraryModal() {
+      openSystemDrawer('library');
     }
+
+    const sysDrawerEl = h('aside', {
+      className: 'ais-re-sys-drawer',
+      onClick: (e) => e.stopPropagation(),
+    },
+      h('div', { className: 'ais-re-sys-drawer-head' },
+        h('span', { className: 'ais-re-sys-drawer-title', textContent: 'System instructions' }),
+        h('button', {
+          type: 'button',
+          className: 'ais-re-tb-btn',
+          title: 'Close System instructions',
+          'aria-label': 'Close System instructions',
+          onClick: closeSystemDrawer,
+        }, makeSvg(ICONS.close, 18))
+      ),
+      h('div', { className: 'ais-re-sys-preset-row' },
+        wrapSelect(sysPresetSelect),
+        h('button', {
+          type: 'button',
+          className: 'zs-small-btn',
+          textContent: '+ New',
+          onClick: async () => {
+            await createNewPromptHelper(null);
+            sysDrawerMode = 'editor';
+            syncSystemCardAndDrawer();
+            syncSystemDrawerMode();
+          },
+        }),
+        sysLibToggleBtn
+      ),
+      sysEditorViewEl,
+      sysLibViewEl,
+      h('div', { className: 'ais-re-sys-drawer-foot' },
+        h('span', { textContent: 'Instructions are saved in local IndexedDB (ais_reremake_db_v1).' })
+      )
+    );
+    sysDrawerBackdrop = h('div', {
+      className: 'ais-re-sys-backdrop',
+      onClick: closeSystemDrawer,
+    }, sysDrawerEl);
 
     const tempValEl = h('span', { className: 'zs-rs-val-pill' });
     const tempResetBtn = h('button', {
@@ -8049,6 +7994,7 @@
       );
     });
 
+    const maxTokCapNoteEl = h('div', { className: 'ais-re-cap-note', textContent: 'Up to 65,536 output tokens.' });
     const syncRunSettingsParams = () => {
       const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
       const defTemp = (typeof meta?.defaultTemp === 'number' && Number.isFinite(meta.defaultTemp)) ? meta.defaultTemp : 1;
@@ -8079,6 +8025,7 @@
       maxTokNumIn.placeholder = `Default (${capTok})`;
       maxTokValEl.textContent = hasMax ? String(Math.max(1, Math.min(capTok, Math.round(Number(curMax))))) : `Default (${capTok})`;
       maxTokResetBtn.style.display = hasMax ? '' : 'none';
+      maxTokCapNoteEl.textContent = `Up to ${capTok.toLocaleString('en-US')} output tokens.`;
 
       const mr = Number(store.prefs.mediaResolution);
       mediaResSelect.value = (mr === 1 || mr === 2 || mr === 3) ? String(mr) : '0';
@@ -8090,38 +8037,50 @@
       }
     };
 
-    const runSettingsArrow = h('span', { className: 'zs-rs-arrow', textContent: '▾' });
-    const runSettingsBadges = h('span', { className: 'zs-rs-badges' });
-    const runSettingsCard = h('div', { className: 'zs-settings-card' },
-      h('div', null,
-        h('div', { className: 'zs-field-label zs-rs-model-lbl' }, h('span', { textContent: 'Model (Gemini)' })),
-        wrapSelect(modelSelect)
+    const modelCardTitleEl = h('div', { className: 'ais-re-model-title', textContent: String(store.prefs.modelId || '').replace(/^models\//, '') || 'Model' });
+    const modelCardSubEl = h('div', { className: 'ais-re-model-sub', textContent: store.prefs.modelId || '' });
+    const modelCard = h('div', { className: 'ais-re-model-card' },
+      modelCardTitleEl,
+      modelCardSubEl,
+      wrapSelect(modelSelect)
+    );
+
+    const toolsArrow = h('span', { className: 'zs-rs-arrow', textContent: '▾' });
+    const toolsSectionEl = h('div', { className: 'ais-re-rs-section' },
+      h('button', {
+        type: 'button',
+        className: 'ais-re-rs-sec-head',
+        onClick: () => {
+          const col = toolsSectionEl.classList.toggle('is-collapsed');
+          toolsArrow.textContent = col ? '▸' : '▾';
+        },
+      },
+        h('span', { className: 'zs-rs-title-row' }, toolsArrow, h('span', { textContent: 'Tools' }))
       ),
-      h('div', { className: 'zs-rs-extra' },
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' },
-            h('span', { textContent: 'Temperature' }),
-            h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)
-          ),
-          h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
-        ),
-        h('div', null,
-          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })),
-          wrapSelect(thinkLevelSelect)
-        ),
-        h('div', { className: 'zs-settings-divider' }),
-        h('div', null,
-          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Tools' })),
-          h('div', { className: 'zs-tool-list' }, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
-        )
+      h('div', { className: 'ais-re-rs-sec-body' },
+        h('div', { className: 'zs-tool-list' }, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
       )
     );
 
+    let safetyPanelOpen = false;
+    const safetyPanelEl = h('div', { className: 'zs-rs-safety-list ais-re-safety-panel is-collapsed' }, ...safetyRows);
+    const safetyEditBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-safety-edit-btn',
+      textContent: 'Edit',
+      onClick: () => {
+        safetyPanelOpen = !safetyPanelOpen;
+        safetyPanelEl.classList.toggle('is-collapsed', !safetyPanelOpen);
+        safetyEditBtn.textContent = safetyPanelOpen ? 'Done' : 'Edit';
+      },
+    });
+
     const advArrow = h('span', { className: 'zs-rs-arrow', textContent: '▸' });
-    const advSettingsCard = h('div', { className: 'zs-rs-adv-card is-collapsed' },
+    const advSettingsCard = h('div', { className: 'ais-re-rs-section zs-rs-adv-card is-collapsed' },
       h('button', {
         type: 'button',
-        className: 'zs-rs-adv-head',
+        className: 'ais-re-rs-sec-head zs-rs-adv-head',
+        'data-test-id': 'advancedGroupHeader',
         onClick: () => {
           Z.uiState.advSettingsOpen = !Z.uiState.advSettingsOpen;
           const open = Boolean(Z.uiState.advSettingsOpen);
@@ -8129,9 +8088,20 @@
           advArrow.textContent = open ? '▾' : '▸';
         },
       },
-        h('span', { className: 'zs-rs-title-row' }, advArrow, h('span', { textContent: 'Advanced Settings' }))
+        h('span', { className: 'zs-rs-title-row' }, advArrow, h('span', { textContent: 'Advanced settings' }))
       ),
-      h('div', { className: 'zs-rs-adv-body' },
+      h('div', { className: 'ais-re-rs-sec-body zs-rs-adv-body' },
+        h('div', { 'data-test-id': 'mediaResolution' },
+          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media resolution' })),
+          wrapSelect(mediaResSelect)
+        ),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'ais-re-safety-row-head' },
+            h('span', { style: 'font-size:12px; color:var(--ais-muted, #8c8c8c);', textContent: 'Safety settings' }),
+            safetyEditBtn
+          ),
+          safetyPanelEl
+        ),
         h('div', { className: 'zs-rs-param-row' },
           h('div', { className: 'zs-rs-param-head' },
             h('span', { textContent: 'Top-P' }),
@@ -8141,63 +8111,89 @@
         ),
         h('div', { className: 'zs-rs-param-row' },
           h('div', { className: 'zs-rs-param-head' },
-            h('span', { textContent: 'Max Output Tokens' }),
+            h('span', { textContent: 'Output length' }),
             h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, maxTokResetBtn, maxTokValEl)
           ),
-          maxTokNumIn
-        ),
-        h('div', null,
-          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media Resolution' })),
-          wrapSelect(mediaResSelect)
-        ),
-        h('div', { className: 'zs-settings-divider' }),
-        h('div', null,
-          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Safety Settings' })),
-          h('div', { className: 'zs-rs-safety-list' }, ...safetyRows)
+          maxTokNumIn,
+          maxTokCapNoteEl
         )
       )
     );
 
-    const syncRunSettingsCollapsed = () => {
-      const col = store.prefs.runSettingsCollapsed === true;
-      runSettingsCard.classList.toggle('is-collapsed', col);
-      advSettingsCard.style.display = col ? 'none' : '';
-      runSettingsArrow.textContent = col ? '▸' : '▾';
-      runSettingsHead.title = col ? 'Expand Run settings' : 'Collapse Run settings (show Model selector only)';
-      runSettingsBadges.style.display = col ? 'inline-flex' : 'none';
-    };
-    const runSettingsHead = h('div', {
-      className: 'zs-side-head is-collapsible',
-      role: 'button',
-      tabIndex: 0,
-      onClick: () => {
-        store.prefs.runSettingsCollapsed = store.prefs.runSettingsCollapsed !== true;
-        syncRunSettingsCollapsed();
-        Z.db.markPrefsDirty(true);
-      },
-      onKeydown: (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          runSettingsHead.click();
-        }
-      },
-    },
-      h('span', { className: 'zs-rs-title-row' },
-        runSettingsArrow,
-        h('span', { className: 'zs-side-title', textContent: 'Run Settings' })
+    const runSettingsCard = h('div', { className: 'zs-settings-card', style: 'background:transparent; border:none; padding:0; margin:0;' },
+      modelCard,
+      sysCardBtn,
+      h('div', { className: 'zs-rs-param-row' },
+        h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })),
+        wrapSelect(thinkLevelSelect)
       ),
-      runSettingsBadges
+      h('div', { className: 'zs-rs-param-row' },
+        h('div', { className: 'zs-rs-param-head' },
+          h('span', { textContent: 'Temperature' }),
+          h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)
+        ),
+        h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
+      )
     );
-    syncRunSettingsCollapsed();
+
+    const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
+    const resetRunSettings = () => {
+      store.prefs.temperature = null;
+      store.prefs.topP = null;
+      store.prefs.maxOutputTokens = null;
+      store.prefs.mediaResolution = 0;
+      store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
+      Z.db.markPrefsDirty(true);
+      syncRunSettingsParams();
+      Z.tokens?.scheduleDraftTokenRefresh?.();
+      Z.tokens?.scheduleTokenRefresh?.(true);
+    };
+    const runSettingsHead = h('div', { className: 'ais-re-rs-header' },
+      h('span', { className: 'ais-re-rs-title', textContent: 'Run settings' }),
+      h('div', { className: 'ais-re-rs-hdr-acts' },
+        h('button', {
+          type: 'button',
+          className: 'ais-re-rs-text-btn',
+          title: 'Reset generation parameters to model defaults',
+          textContent: 'Reset',
+          onClick: resetRunSettings,
+        }),
+        h('button', {
+          type: 'button',
+          className: 'ais-re-tb-btn',
+          title: 'Close Run settings',
+          'aria-label': 'Close Run settings',
+          onClick: () => {
+            store.prefs.rightCollapsed = true;
+            Z.db.markPrefsDirty(true);
+            document.documentElement?.classList?.add('ais-re-right-collapsed');
+            rightSide.classList.add('collapsed');
+            uiRefs?.syncPanelReopenBtns?.();
+          },
+        }, makeSvg(ICONS.close, 16))
+      )
+    );
+
+    const syncRunSettingsCollapsed = () => {
+      const col = store.prefs.rightCollapsed === true;
+      rightSide.classList.toggle('collapsed', col);
+      document.documentElement?.classList?.toggle('ais-re-right-collapsed', col);
+      uiRefs?.syncPanelReopenBtns?.();
+    };
+    const workspaceOptionsSectionEl = buildWorkspaceOptionsSection();
     syncRunSettingsParams();
+    syncSystemCardAndDrawer();
 
     const rightSide = h('aside', { id: '__zero_right_host', className: 'zs-side zs-side-right' },
       runSettingsHead,
       h('div', { className: 'zs-rs-scroll' },
         runSettingsCard,
-        advSettingsCard
+        toolsSectionEl,
+        advSettingsCard,
+        workspaceOptionsSectionEl
       )
     );
+    syncRunSettingsCollapsed();
 
     let bmSelPopEl = null;
     const closeBmSelPop = () => {
@@ -8314,7 +8310,7 @@
     Z.on('topbarActions:added', mountTopbarProvider);
 
     const workspaceEl = h('div', { className: 'zs-workspace' }, centerMain, rightSide);
-    const portalEl = h('div', { id: '__zero_portal' }, localChatsDrawerBackdrop);
+    const portalEl = h('div', { id: '__zero_portal' }, localChatsDrawerBackdrop, sysDrawerBackdrop);
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
       topbarEl,
       workspaceEl,
@@ -8396,9 +8392,11 @@
 
     uiRefs = {
       leftSide, rightSide, topbarEl, studioBtn, toolbarGroupEl, portalEl, localChatsBtn, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
-      openLocalChatsDrawer, closeLocalChatsDrawer, syncPanelReopenBtns, manualTurnsStack,
+      openLocalChatsDrawer, closeLocalChatsDrawer, openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
+      modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
       titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
-      searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams, syncSystemBar, sysBarEl,
+      searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams,
+      syncSystemBar: syncSystemCardAndDrawer, sysBarEl: sysCardBtn,
       composerBox, attTray, attachBtn, largePasteBtn, syncLargePasteBtn, attachInput,
       chatsListBox, promptsListBox, chatCol, scroller, jumpBottomBtn,
       composerTa, snippetsBtn, snippetsPop, syncSnippetsBadgeUi, renderSnippetsPopover, closeSnippetsPop, insertSnippetIntoComposer,
@@ -8449,6 +8447,9 @@
           closeMoveMenu();
           closeLeftOverflowMenu();
           closeLocalChatsDrawer();
+          if (!document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
+            closeSystemDrawer();
+          }
           closeBookmarksPop();
           if (Z.uiState.snippetsOpen && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSnippetsPop(true);
@@ -8511,6 +8512,7 @@
     closeMoveMenu();
     uiRefs?.closeLeftOverflowMenu?.();
     uiRefs?.closeLocalChatsDrawer?.();
+    uiRefs?.closeSystemDrawer?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();
     closeSettingsModal();
@@ -8574,8 +8576,9 @@
         cachedToolbarGroupEl.remove();
       }
       htmlEl?.classList?.add('ais-re-active');
-      if (Z.db?.store?.prefs?.rightCollapsed) htmlEl?.classList?.add('ais-re-right-collapsed');
-      else htmlEl?.classList?.remove('ais-re-right-collapsed');
+      htmlEl?.classList?.toggle('ais-re-nav-collapsed', Boolean(Z.db?.store?.prefs?.leftCollapsed));
+      htmlEl?.classList?.toggle('ais-re-right-collapsed', Boolean(Z.db?.store?.prefs?.rightCollapsed));
+      uiRefs?.syncPanelReopenBtns?.();
       if (!uiMountedEmitted) {
         uiMountedEmitted = true;
         Z.themes?.applyThemeAndLayout?.();
@@ -8689,9 +8692,12 @@
     if (who !== 'moveMenu') closeMoveMenu();
     if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
     if (who !== 'localChats') uiRefs?.closeLocalChatsDrawer?.();
+    if (who !== 'systemDrawer') uiRefs?.closeSystemDrawer?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
-    if (who !== 'settings') closeSettingsModal();
+    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'localChats' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'moveMenu') {
+      closeSettingsModal();
+    }
   });
   Z.on('folders:changed', ({ kind } = {}) => {
     if (!kind || kind === 'chat' || kind === 'all') renderChatsList();

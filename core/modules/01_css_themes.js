@@ -1377,9 +1377,322 @@
       .zs-kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.18)); background: var(--ais-surface, #1f1f1f); color: var(--ais-text, #d4d4d4); }
       .zs-data-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px; border: 1px solid var(--ais-border-soft, rgba(255,255,255,0.1)); background: var(--ais-bg, #191919); }
       .zs-data-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      /* Phase 4: Official AIS 1:1 Run settings & System instructions drawer */
+      #__zero_right_host.zs-side-right {
+        width: 300px;
+        background: var(--ais-bg, #191919);
+        color: var(--ais-text, #d4d4d4);
+        border-left: 1px solid var(--ais-border-soft, #262626);
+      }
+      #__zero_right_host .zs-rs-scroll {
+        padding: 4px 14px 20px;
+        gap: 12px;
+      }
+      .ais-re-rs-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        height: 48px;
+        padding: 0 10px 0 16px;
+        flex-shrink: 0;
+      }
+      .ais-re-rs-title {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--ais-text, #d4d4d4);
+        white-space: nowrap;
+      }
+      .ais-re-rs-hdr-acts {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+      .ais-re-rs-text-btn {
+        border: none;
+        background: transparent;
+        color: var(--ais-muted, #8c8c8c);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 8px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background-color 0.12s, color 0.12s;
+      }
+      .ais-re-rs-text-btn:hover {
+        background: var(--ais-hover, rgba(212,212,212,0.08));
+        color: var(--ais-text, #d4d4d4);
+      }
+      .ais-re-model-card, .ais-re-sys-card {
+        width: 100%;
+        padding: 12px;
+        border-radius: 12px;
+        border: 1px solid var(--ais-border-soft, #262626);
+        background: var(--ais-surface, #1f1f1f);
+        color: var(--ais-text, #d4d4d4);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        flex-shrink: 0;
+        text-align: left;
+        font: inherit;
+      }
+      .ais-re-model-title {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--ais-text, #d4d4d4);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ais-re-model-sub {
+        font-size: 11px;
+        color: var(--ais-muted, #8c8c8c);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin-bottom: 2px;
+      }
+      .ais-re-sys-card {
+        cursor: pointer;
+        transition: border-color 0.14s, background-color 0.14s;
+      }
+      .ais-re-sys-card:hover {
+        background: var(--ais-surface-high, #252525);
+        border-color: var(--ais-border, #333333);
+      }
+      .ais-re-sys-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-width: 0;
+      }
+      .ais-re-sys-card-lbl {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--ais-text, #d4d4d4);
+        white-space: nowrap;
+      }
+      .ais-re-sys-card-chip {
+        font-size: 10.5px;
+        color: var(--ais-muted, #8c8c8c);
+        background: var(--ais-surface-highest, #2a2a2a);
+        padding: 1px 7px;
+        border-radius: 999px;
+        max-width: 120px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ais-re-sys-card-preview {
+        font-size: 11.5px;
+        line-height: 1.4;
+        color: var(--ais-muted, #8c8c8c);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        word-break: break-word;
+      }
+      .ais-re-rs-section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding-top: 12px;
+        border-top: 1px solid var(--ais-border-soft, #262626);
+        flex-shrink: 0;
+      }
+      .ais-re-rs-sec-head {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 2px 0;
+        border: none;
+        background: transparent;
+        color: var(--ais-text, #d4d4d4);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        text-align: left;
+      }
+      .ais-re-rs-sec-head:hover { opacity: 0.9; }
+      .ais-re-rs-sec-head:focus-visible { outline: 1px solid var(--ais-muted, #8c8c8c); outline-offset: 2px; border-radius: 4px; }
+      .ais-re-rs-sec-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .ais-re-rs-section.is-collapsed .ais-re-rs-sec-body { display: none; }
+      .ais-re-safety-row-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .ais-re-safety-edit-btn {
+        border: none;
+        background: transparent;
+        color: var(--ais-text, #d4d4d4);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 2px 6px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      .ais-re-safety-edit-btn:hover { background: var(--ais-hover, rgba(212,212,212,0.08)); }
+      .ais-re-safety-panel.is-collapsed { display: none; }
+      .ais-re-cap-note {
+        font-size: 11px;
+        line-height: 1.35;
+        color: var(--ais-muted, #8c8c8c);
+      }
+      .ais-re-opts-subhead {
+        font-size: 10.5px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--ais-muted, #8c8c8c);
+        margin-top: 2px;
+      }
+      .ais-re-opt-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--ais-text, #d4d4d4);
+        cursor: pointer;
+        user-select: none;
+      }
+      .ais-re-opt-row.is-sub { padding-left: 14px; }
+      .ais-re-opt-row.is-disabled { opacity: 0.45; cursor: not-allowed; }
+      .ais-re-opt-row-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .ais-re-opt-row-desc {
+        font-size: 10.5px;
+        line-height: 1.3;
+        color: var(--ais-muted, #8c8c8c);
+      }
+      .ais-re-opts-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .ais-re-opts-grid .zs-pill-btn {
+        justify-content: center;
+        padding: 5px 7px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ais-re-fonts-group.is-collapsed .ais-re-fonts-body { display: none; }
+      .ais-re-fonts-body { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+      .ais-re-sys-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483644;
+        background: rgba(0, 0, 0, 0.52);
+        backdrop-filter: blur(6px);
+        display: none;
+        justify-content: flex-end;
+      }
+      .ais-re-sys-backdrop.open { display: flex; }
+      .ais-re-sys-drawer {
+        width: min(520px, calc(100vw - 24px));
+        height: 100%;
+        background: var(--ais-surface, #1f1f1f);
+        color: var(--ais-text, #d4d4d4);
+        border-left: 1px solid var(--ais-border, #333333);
+        box-shadow: -12px 0 40px rgba(0, 0, 0, 0.42);
+        padding: 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        overflow: hidden;
+      }
+      .ais-re-sys-drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .ais-re-sys-drawer-title {
+        font-size: 16px;
+        font-weight: 500;
+        color: var(--ais-text, #d4d4d4);
+      }
+      .ais-re-sys-preset-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .ais-re-sys-preset-row .zs-select-wrap { flex: 1 1 auto; min-width: 0; }
+      .ais-re-sys-editor {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .ais-re-sys-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .ais-re-sys-drawer-ta {
+        flex: 1 1 auto;
+        min-height: 160px;
+        width: 100%;
+        resize: none;
+        background: var(--ais-bg, #191919);
+        color: var(--ais-text, #d4d4d4);
+        border: 1px solid var(--ais-border, #333333);
+        border-radius: 10px;
+        padding: 12px 14px;
+        font: inherit;
+        font-size: 13.5px;
+        line-height: 1.55;
+        outline: none;
+      }
+      .ais-re-sys-drawer-ta:focus { border-color: var(--ais-muted, #8c8c8c); }
+      .ais-re-sys-drawer-ta:disabled { opacity: 0.55; cursor: not-allowed; }
+      .ais-re-sys-lib {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow: hidden;
+      }
+      .ais-re-sys-drawer-foot {
+        font-size: 11px;
+        color: var(--ais-muted, #8c8c8c);
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
       @media (max-width: 1120px) {
         .zs-side-left { width: 236px; }
         .zs-side-right { width: 268px; }
+        #__zero_right_host.zs-side-right { width: 268px; }
         .zs-title-wrap { flex: 0 1 150px; min-width: 100px; }
         .zs-acct-btn { max-width: 128px; }
       }
