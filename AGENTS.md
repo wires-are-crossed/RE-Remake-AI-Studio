@@ -2,7 +2,8 @@
 
 ## Context Map (Read On Demand)
 - `.local/context/INDEX.md` — live status, immediate next step, verification matrix, do-not-touch list, local pitfalls & ruled-out decisions *(read first for non-trivial or multi-session work)*.
-- `.local/context/PHASE5_HANDOFF.md` — locked Phase 5 independent Mode Switcher blueprint (Option A), session postmortem, keep/discard list, and live verification checklist *(active next-step spec)*.
+- `.local/context/PHASE6_RESKIN_PLAN.md` — upcoming Phase 6 AGY CLI / Tokyo Night UI reskin options (Option 1 vs Option 2 mockups), performance guardrails, opt-in extension triage, and deferred Phase 7 scope *(active next-chapter draft)*.
+- `.local/context/PHASE5_HANDOFF.md` — completed Phase 5 independent Mode Switcher blueprint (Option A) and session postmortem *(historical reference)*.
 - `.local/context/PHASE4_HANDOFF.md` — live Google AI Studio (`v3/v4`) DOM/CSS findings *(historical reference; architecture superseded by `PHASE5_HANDOFF.md`)*.
 - `.local/context/REFACTOR_PLAN.md` — locked Phase 1–3 refactor blueprint, 12-module scope, DB isolation (`ais_reremake_db_v1`), and Lore-friendly UI/UX spec.
 - `.local/context/DEBLOAT_AUDIT.md` — upstream `v2.0.0` line-range inventory and `03_rpc_engine.js` 6-point hardening backlog *(reference only; decisions superseded by `REFACTOR_PLAN.md`)*.

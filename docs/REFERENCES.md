@@ -129,3 +129,18 @@ Observed read-only on `https://aistudio.google.com/prompts/new_chat` (2026-12-21
   * `soitgoes-again` Gist v4.0: injects a single toggle button into `div.right-side` opening a compact popup.
   * GreasyFork `578144` (Ultimate Optimizer UI v5.17): renders two minimal bottom floating buttons plus a compact popup.
   * `amirhosseinghanipour` Chat Trimmer: zero injected UI controls.
+
+### 2.7 Google Drive v3 Prompt Sync & Native `.prompt` Schema Quirks
+Verified against live Google AI Studio History and Drive v3 REST API (`v0.6.0`–`v0.6.1`, 2026-12-22):
+* **Multipart `PATCH` `mimeType` Overwrite Trap**:
+  * Calling `PATCH /upload/drive/v3/files/{id}?uploadType=multipart` without `mimeType` in the JSON metadata part and with `Content-Type: application/json` on the media part silently resets the Drive file's `mimeType` to `application/json`.
+  * Files whose `mimeType` changes from `application/vnd.google-makersuite.prompt` immediately vanish from Google AI Studio History and fail to open via `/prompts/{id}`.
+  * Both the JSON metadata part (`mimeType`) and the multipart media part header (`Content-Type`) MUST specify `application/vnd.google-makersuite.prompt` on both `POST` and `PATCH`. Include `parents` on `POST` only and omit `parents` on `PATCH`.
+* **Structural `appProperties` / `properties` Template Cloning**:
+  * Newly created `.prompt` files should clone safe structural `appProperties` and `properties` keys from the user's most recent native `.prompt` file (skipping per-file title, description, or counter keys and updating `model` when present) so Drive History metadata aligns with native AI Studio saves.
+* **Native `.prompt` Proto3-JSON Payload Shape**:
+  * Use `systemInstruction: { parts: [{ text }] }` rather than a bare string, include `chunkedPrompt.pendingInputs: [{ text: '', role: 'user' }]`, guard `runSettings.model` with a valid fallback model ID, and merge text attachments cleanly into the owning turn.
+* **Fresh Reads, Multi-Account URLs & Sync Lock Ordering**:
+  * Pass `cache: 'no-store'` on Drive `GET` calls (`list`, `get`, `download`, liveness check) to avoid stale reads immediately after a `PATCH` update.
+  * Preserve `/u/N/` account path prefixes when constructing native AI Studio URLs (`https://aistudio.google.com/u/N/prompts/{driveId}`) for multi-account browser sessions.
+  * Acquire concurrency locks (e.g., `withDriveSyncLock`) **synchronously before the first `await`** so overlapping Push/Pull invocations cannot both pass the guard before yielding.
