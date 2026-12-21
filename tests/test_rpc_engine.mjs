@@ -1046,7 +1046,7 @@ test('CP 4-1: wipeOriginalSite() preserves native AI Studio DOM and stylesheets 
   }
 });
 
-test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST create, PATCH update (no parents), 401 retry, and dead-ID fallback', async () => {
+test('v0.6.1: findAiStudioDriveTemplateMeta() and saveDrivePromptFile() preserve mimeType/media Content-Type on POST & PATCH, clone structural appProperties, use cache no-store, and retry 401', async () => {
   const requests = [];
   let tokenCounter = 0;
   let force401Once = true;
@@ -1057,17 +1057,27 @@ test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST 
   const fetchImpl = async (url, init = {}) => {
     const method = String(init.method || 'GET').toUpperCase();
     const auth = init.headers?.Authorization || init.headers?.authorization || '';
+    const cacheMode = init.cache || '';
     let bodyText = '';
     if (init.body && typeof init.body.text === 'function') bodyText = await init.body.text();
     else if (typeof init.body === 'string') bodyText = init.body;
-    requests.push({ method, url, auth, bodyText });
+    requests.push({ method, url, auth, cacheMode, bodyText });
 
     if (url.includes('/drive/v3/files?q=') && method === 'GET') {
       if (url.includes('makersuite.prompt')) {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ files: promptListReturnsParent ? [{ id: 'p_any', parents: ['fld_ais_99'] }] : [] }),
+          json: async () => ({
+            files: promptListReturnsParent
+              ? [{
+                  id: 'p_any',
+                  parents: ['fld_ais_99'],
+                  appProperties: { promptType: 'FREEFORM', model: 'models/gemini-2.0-old', title: 'Old Per-File Title', description: 'Drop me' },
+                  properties: { modality: 'chat', summary: 'Drop me too' },
+                }]
+              : [],
+          }),
         };
       }
       if (url.includes('google-apps.folder')) {
@@ -1084,7 +1094,7 @@ test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST 
       return {
         ok: alive,
         status: alive ? 200 : 404,
-        json: async () => (alive ? { id, trashed: false } : {}),
+        json: async () => (alive ? { id, trashed: false, mimeType: 'application/vnd.google-makersuite.prompt' } : {}),
       };
     }
     if (url.includes('/upload/drive/v3/files')) {
@@ -1099,7 +1109,12 @@ test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST 
       return {
         ok: true,
         status: 200,
-        json: async () => ({ id: nextId, name: 'Saved Prompt', modifiedTime: '2026-12-22T00:00:00.000Z' }),
+        json: async () => ({
+          id: nextId,
+          name: 'Saved Prompt',
+          mimeType: 'application/vnd.google-makersuite.prompt',
+          modifiedTime: '2026-12-22T00:00:00.000Z',
+        }),
       };
     }
     return { ok: false, status: 404, text: async () => 'not found' };
@@ -1117,45 +1132,66 @@ test('v0.6.0: findAiStudioDriveFolderId() and saveDrivePromptFile() handle POST 
     rpc.state.genAccessTokenReqFn = () => ({ req: 'users/me' });
     rpc.state.genAccessTokenFn = async () => `ya29.mock_drive_oauth_token_1234567890_${++tokenCounter}`;
 
-    // 1. Folder lookup prefers existing prompt parent
+    // 1. Template metadata extracts folderId + structural appProperties/properties (stripping title/description/summary)
+    const tmpl = await rpc.findAiStudioDriveTemplateMeta();
+    assert.equal(tmpl.folderId, 'fld_ais_99');
+    assert.deepEqual(JSON.parse(JSON.stringify(tmpl.appProperties)), { promptType: 'FREEFORM', model: 'models/gemini-2.0-old' });
+    assert.deepEqual(JSON.parse(JSON.stringify(tmpl.properties)), { modality: 'chat' });
     assert.equal(await rpc.findAiStudioDriveFolderId(), 'fld_ais_99');
+
+    // Verify cache: 'no-store' on Drive GET query
+    const getReqs = requests.filter(r => r.method === 'GET');
+    assert.ok(getReqs.length >= 1 && getReqs.every(r => r.cacheMode === 'no-store'));
 
     // Clear cache and test named folder fallback
     rpc.state.aiStudioFolderId = '';
+    rpc.state.aiStudioDriveTemplate = null;
     promptListReturnsParent = false;
     assert.equal(await rpc.findAiStudioDriveFolderId(), 'fld_named_77');
 
     // Clear cache and test null fallback when neither exists
     rpc.state.aiStudioFolderId = '';
+    rpc.state.aiStudioDriveTemplate = null;
     folderListReturnsId = false;
     assert.equal(await rpc.findAiStudioDriveFolderId(), null);
 
-    // 2. POST create with parents when folder is resolved
+    // 2. POST create includes mimeType, parents, cloned appProperties with updated model, and media part Content-Type
     rpc.state.aiStudioFolderId = 'fld_ais_99';
+    rpc.state.aiStudioDriveTemplate = {
+      folderId: 'fld_ais_99',
+      appProperties: { promptType: 'FREEFORM', model: 'models/gemini-2.0-old' },
+      properties: { modality: 'chat' },
+      email: '',
+    };
     const created = await rpc.saveDrivePromptFile({
       driveId: null,
       name: 'My Local Chat',
-      jsonObj: { runSettings: {}, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
+      jsonObj: { runSettings: { model: 'models/gemini-2.5-flash' }, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
     });
     assert.equal(created.id, 'drv_created_1');
     assert.equal(created.updated, false);
+    assert.equal(created.mimeType, 'application/vnd.google-makersuite.prompt');
     assert.equal(created.url, 'https://aistudio.google.com/prompts/drv_created_1');
     const postReq = requests.find(r => r.method === 'POST');
     assert.ok(postReq);
-    assert.ok(postReq.bodyText.includes('application/vnd.google-makersuite.prompt'));
+    assert.ok(postReq.bodyText.includes('"mimeType":"application/vnd.google-makersuite.prompt"'));
     assert.ok(postReq.bodyText.includes('"parents":["fld_ais_99"]'));
+    assert.ok(postReq.bodyText.includes('"model":"models/gemini-2.5-flash"'));
+    assert.ok(postReq.bodyText.includes('Content-Type: application/vnd.google-makersuite.prompt'));
 
-    // 3. PATCH update on alive driveId omits parents and retries once on 401
+    // 3. PATCH update preserves mimeType + media Content-Type, omits parents, and retries once on 401
     const updated = await rpc.saveDrivePromptFile({
       driveId: 'drv_existing_1',
       name: 'Updated Chat',
-      jsonObj: { runSettings: {}, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
+      jsonObj: { runSettings: { model: 'models/gemini-2.5-flash' }, systemInstruction: {}, chunkedPrompt: { chunks: [] } },
     });
     assert.equal(updated.id, 'drv_existing_1');
     assert.equal(updated.updated, true);
     const patchReqs = requests.filter(r => r.method === 'PATCH');
     assert.equal(patchReqs.length, 2);
     assert.equal(patchReqs[0].bodyText.includes('"parents"'), false);
+    assert.ok(patchReqs[0].bodyText.includes('"mimeType":"application/vnd.google-makersuite.prompt"'));
+    assert.ok(patchReqs[0].bodyText.includes('Content-Type: application/vnd.google-makersuite.prompt'));
     assert.notEqual(patchReqs[0].auth, patchReqs[1].auth);
 
     // 4. Dead/trashed driveId falls back cleanly to POST create

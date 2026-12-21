@@ -1157,7 +1157,7 @@
     return strip;
   }
 
-  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, onEdit = null }) {
+  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, hideRowQuickInMenu = false, onEdit = null }) {
     if (anchorEl && moveMenuTriggerEl === anchorEl && activeMoveMenuEl?.isConnected) {
       closeMoveMenu();
       return;
@@ -1210,46 +1210,165 @@
           Z.io?.showToast?.('Folder deleted (items moved to root)');
         },
       }, makeSvg(ICONS.trash, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Delete folder (keep items)' })));
-    } else if (item) {
-      if (kind === 'chat' && isContext) {
-        menu.appendChild(h('div', { className: 'zs-move-lbl', textContent: 'AI Studio Drive' }));
-        if (item.linkedDriveId) {
-          menu.appendChild(h('button', {
-            type: 'button',
-            className: 'zs-move-item',
-            onClick: () => {
-              closeMoveMenu();
-              Z.io?.pushChatToDrive?.(item.id);
-            },
-          }, makeSvg(ICONS.upload, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Update on AI Studio Drive' })));
-          menu.appendChild(h('button', {
-            type: 'button',
-            className: 'zs-move-item',
-            onClick: () => {
-              closeMoveMenu();
-              Z.io?.pullDrivePromptById?.(item.linkedDriveId, { targetChatId: item.id });
-            },
-          }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Pull from AI Studio Drive' })));
-          menu.appendChild(h('button', {
-            type: 'button',
-            className: 'zs-move-item',
-            onClick: () => {
-              closeMoveMenu();
-              Z.io?.openLinkedInNativeAiStudio?.(item.linkedDriveId);
-            },
-          }, makeSvg(ICONS.openExt, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Open in AI Studio' })));
-        } else {
-          menu.appendChild(h('button', {
-            type: 'button',
-            className: 'zs-move-item',
-            onClick: () => {
-              closeMoveMenu();
-              Z.io?.pushChatToDrive?.(item.id);
-            },
-          }, makeSvg(ICONS.drive, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Save to AI Studio Drive' })));
-        }
-        menu.appendChild(h('div', { className: 'zs-move-sep' }));
+    } else if (item && kind === 'chat' && isContext) {
+      menu.appendChild(h('button', {
+        type: 'button',
+        className: 'zs-move-item' + (item.starred ? ' is-current' : ''),
+        onClick: () => {
+          closeMoveMenu();
+          Z.db?.toggleItemStar?.('chat', item.id);
+        },
+      }, makeSvg(item.starred ? ICONS.star : ICONS.starOutline, 14), h('span', { className: 'zs-move-item-txt', textContent: item.starred ? 'Remove from Favorites' : 'Pin to Favorites (★)' })));
+      menu.appendChild(h('button', {
+        type: 'button',
+        className: 'zs-move-item',
+        onClick: () => {
+          closeMoveMenu();
+          Z.io?.duplicateChat?.(item.id);
+        },
+      }, makeSvg(ICONS.copy, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Duplicate chat' })));
+      menu.appendChild(h('button', {
+        type: 'button',
+        className: 'zs-move-item',
+        onClick: () => {
+          closeMoveMenu();
+          if (Z.io?.exportSingleChat) Z.io.exportSingleChat(item.id);
+          else Z.io?.exportChatMarkdown?.(item.id);
+        },
+      }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Export chat' })));
+
+      menu.appendChild(h('div', { className: 'zs-move-sep' }));
+      menu.appendChild(h('div', { className: 'zs-move-lbl', textContent: 'AI Studio Drive' }));
+      if (item.linkedDriveId) {
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          onClick: () => {
+            closeMoveMenu();
+            Z.io?.pushChatToDrive?.(item.id);
+          },
+        }, makeSvg(ICONS.upload, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Update on AI Studio Drive' })));
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          onClick: () => {
+            closeMoveMenu();
+            Z.io?.pullDrivePromptById?.(item.linkedDriveId, { targetChatId: item.id });
+          },
+        }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Pull from AI Studio Drive' })));
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          onClick: () => {
+            closeMoveMenu();
+            Z.io?.openLinkedInNativeAiStudio?.(item.linkedDriveId);
+          },
+        }, makeSvg(ICONS.openExt, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Open in AI Studio' })));
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          style: 'color:var(--ais-muted,#8c8c8c);',
+          onClick: () => {
+            closeMoveMenu();
+            Z.io?.unlinkChatDrive?.(item.id);
+          },
+        }, makeSvg(ICONS.close, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Unlink Drive ID' })));
+      } else {
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          onClick: () => {
+            closeMoveMenu();
+            Z.io?.pushChatToDrive?.(item.id);
+          },
+        }, makeSvg(ICONS.drive, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Save to AI Studio Drive' })));
       }
+
+      menu.appendChild(h('div', { className: 'zs-move-sep' }));
+      menu.appendChild(h('div', { className: 'zs-move-lbl', textContent: 'Move to folder' }));
+
+      const curFid = item.folderId || null;
+      const folders = sortFoldersForRender(Z.db?.getFolders?.('chat') || []);
+
+      menu.appendChild(h('button', {
+        type: 'button',
+        className: 'zs-move-item' + (!curFid ? ' is-current' : ''),
+        onClick: () => {
+          closeMoveMenu();
+          Z.db?.moveItemToFolder?.('chat', item.id, null);
+        },
+      }, makeSvg(ICONS.close, 13), h('span', { className: 'zs-move-item-txt', textContent: 'No folder (Root)' }), !curFid ? makeSvg(ICONS.check, 13) : null));
+
+      for (const f of folders) {
+        const isCur = curFid === f.id;
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item' + (isCur ? ' is-current' : ''),
+          onClick: () => {
+            closeMoveMenu();
+            Z.db?.moveItemToFolder?.('chat', item.id, f.id);
+          },
+        }, makeSvg(f.starred ? ICONS.star : ICONS.folder, 14), h('span', { className: 'zs-move-item-txt', textContent: f.title || 'Untitled' }), isCur ? makeSvg(ICONS.check, 13) : null));
+      }
+
+      const newFldIn = h('input', {
+        type: 'text',
+        className: 'zs-chat-rename-in',
+        placeholder: 'New folder name...',
+        onKeydown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            const nm = newFldIn.value.trim();
+            if (!nm) return;
+            const created = Z.db?.addFolder?.('chat', nm);
+            closeMoveMenu();
+            if (created) Z.db?.moveItemToFolder?.('chat', item.id, created.id);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeMoveMenu();
+          }
+        },
+      });
+      menu.appendChild(h('div', { className: 'zs-move-inline-new' },
+        newFldIn,
+        h('button', {
+          type: 'button',
+          className: 'zs-nav-act save',
+          title: 'Create folder & move here',
+          onClick: () => {
+            const nm = newFldIn.value.trim() || `Folder ${folders.length + 1}`;
+            const created = Z.db?.addFolder?.('chat', nm);
+            closeMoveMenu();
+            if (created) Z.db?.moveItemToFolder?.('chat', item.id, created.id);
+          },
+        }, makeSvg(ICONS.check, 13))
+      ));
+
+      if (!hideRowQuickInMenu) {
+        menu.appendChild(h('div', { className: 'zs-move-sep' }));
+        if (onEdit) {
+          menu.appendChild(h('button', {
+            type: 'button',
+            className: 'zs-move-item',
+            onClick: () => {
+              closeMoveMenu();
+              onEdit();
+            },
+          }, makeSvg(ICONS.edit, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Rename chat' })));
+        }
+        menu.appendChild(h('button', {
+          type: 'button',
+          className: 'zs-move-item',
+          style: 'color:#f28b82;',
+          onClick: () => {
+            closeMoveMenu();
+            deleteChatInteractive(item);
+          },
+        }, makeSvg(ICONS.trash, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Delete chat' })));
+      }
+    } else if (item) {
       menu.appendChild(h('button', {
         type: 'button',
         className: 'zs-move-item' + (item.starred ? ' is-current' : ''),
@@ -1328,10 +1447,9 @@
           className: 'zs-move-item',
           onClick: () => {
             closeMoveMenu();
-            if (kind === 'chat') Z.io?.duplicateChat?.(item.id);
-            else Z.io?.duplicatePrompt?.(item.id);
+            Z.io?.duplicatePrompt?.(item.id);
           },
-        }, makeSvg(ICONS.copy, 14), h('span', { className: 'zs-move-item-txt', textContent: kind === 'chat' ? 'Duplicate chat' : 'Duplicate prompt' })));
+        }, makeSvg(ICONS.copy, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Duplicate prompt' })));
         if (onEdit) {
           menu.appendChild(h('button', {
             type: 'button',
@@ -1340,33 +1458,16 @@
               closeMoveMenu();
               onEdit();
             },
-          }, makeSvg(ICONS.edit, 14), h('span', { className: 'zs-move-item-txt', textContent: kind === 'chat' ? 'Rename chat' : 'Edit prompt' })));
+          }, makeSvg(ICONS.edit, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Edit prompt' })));
         }
         menu.appendChild(h('button', {
           type: 'button',
           className: 'zs-move-item',
           onClick: () => {
             closeMoveMenu();
-            if (kind === 'chat') {
-              if (Z.io?.exportSingleChat) Z.io.exportSingleChat(item.id);
-              else Z.io?.exportChatMarkdown?.(item.id);
-            } else {
-              Z.io?.exportPromptMarkdown?.(item.id);
-            }
+            Z.io?.exportPromptMarkdown?.(item.id);
           },
-        }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: kind === 'chat' ? 'Export chat' : 'Export prompt (.md)' })));
-        if (kind === 'chat') {
-          menu.appendChild(h('div', { className: 'zs-move-sep' }));
-          menu.appendChild(h('button', {
-            type: 'button',
-            className: 'zs-move-item',
-            style: 'color:#f28b82;',
-            onClick: () => {
-              closeMoveMenu();
-              deleteChatInteractive(item);
-            },
-          }, makeSvg(ICONS.trash, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Delete chat' })));
-        }
+        }, makeSvg(ICONS.download, 14), h('span', { className: 'zs-move-item-txt', textContent: 'Export prompt (.md)' })));
       }
     }
 
@@ -1816,52 +1917,44 @@
                     },
                   }, makeSvg(ICONS.close, 13))
                 )
-              : (() => {
-                  const showQuick = store.prefs.showChatRowQuickActions !== false;
-                  return h('div', { className: 'zs-nav-actions' },
-                    showQuick
-                      ? h('button', {
-                          type: 'button',
-                          className: 'zs-nav-act' + (c.starred ? ' is-starred' : ''),
-                          title: c.starred ? 'Remove from Favorites' : 'Add to Favorites (★)',
-                          'aria-label': c.starred ? 'Remove from Favorites' : 'Add to Favorites',
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            hidePreviewNow();
-                            Z.db?.toggleItemStar?.('chat', c.id);
-                          },
-                        }, makeSvg(c.starred ? ICONS.star : ICONS.starOutline, 13))
-                      : null,
-                    showQuick
-                      ? h('button', {
-                          type: 'button',
-                          className: 'zs-nav-act danger',
-                          title: 'Delete chat',
-                          'aria-label': 'Delete chat',
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            hidePreviewNow();
-                            confirmingDeleteChatId = c.id;
-                            const hadPr = confirmingDeletePromptId !== null;
-                            confirmingDeletePromptId = null;
-                            confirmingDeleteFolderKey = null;
-                            renderChatsList();
-                            if (hadPr) renderPromptsList();
-                          },
-                        }, makeSvg(ICONS.trash, 13))
-                      : null,
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act',
-                      title: 'More actions',
-                      'aria-label': 'Chat actions',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        openTreeActionMenu({ kind: 'chat', item: c, anchorEl: e.currentTarget, isContext: true, onEdit: startRenameChat });
-                      },
-                    }, makeSvg(ICONS.moreVert, 14))
-                  );
-                })()
+              : h('div', { className: 'zs-nav-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'zs-nav-act',
+                    title: 'Rename chat',
+                    'aria-label': 'Rename chat',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      startRenameChat();
+                    },
+                  }, makeSvg(ICONS.edit, 13)),
+                  h('button', {
+                    type: 'button',
+                    className: 'zs-nav-act danger',
+                    title: 'Delete chat',
+                    'aria-label': 'Delete chat',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      hidePreviewNow();
+                      confirmingDeleteChatId = c.id;
+                      const hadPr = confirmingDeletePromptId !== null;
+                      confirmingDeletePromptId = null;
+                      confirmingDeleteFolderKey = null;
+                      renderChatsList();
+                      if (hadPr) renderPromptsList();
+                    },
+                  }, makeSvg(ICONS.trash, 13)),
+                  h('button', {
+                    type: 'button',
+                    className: 'zs-nav-act',
+                    title: 'More actions',
+                    'aria-label': 'Chat actions',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      openTreeActionMenu({ kind: 'chat', item: c, anchorEl: e.currentTarget, isContext: true, hideRowQuickInMenu: true, onEdit: startRenameChat });
+                    },
+                  }, makeSvg(ICONS.moreVert, 14))
+                )
           );
 
       const onRowClick = () => {
@@ -5974,16 +6067,6 @@
           p.persistLastSystemPrompt !== false,
           (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }
         ),
-        makeSwitchRow(
-          'Chat row quick actions',
-          p.showChatRowQuickActions !== false,
-          (v) => {
-            p.showChatRowQuickActions = v;
-            Z.db.markPrefsDirty(true);
-            renderChatsList();
-          },
-          { desc: 'Show Favorite & Delete icons on hover' }
-        ),
         h('div', { className: 'zs-rs-param-row' },
           h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Theme' })),
           h('div', { className: 'zs-select-wrap' },
@@ -8458,7 +8541,7 @@
       leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, driveSyncBtn, syncDriveSyncBtn, closeDriveSyncMenu, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
       openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
       modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
-      titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
+      titleInput, syncTopTitleUi, commitTopTitle, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams,
       syncSystemBar: syncSystemCardAndDrawer, sysBarEl: sysCardBtn,
       composerBox, attTray, attachBtn, largePasteBtn, syncLargePasteBtn, attachInput,
@@ -8682,6 +8765,38 @@
     } catch (_) {}
   }
 
+  let freshSessionBootChecked = false;
+
+  async function ensureFreshSessionOnEnter() {
+    const store = Z.db?.store;
+    if (!store?.ready) return false;
+    const active = Z.db.getActiveChat?.() || null;
+    if (active) {
+      const bodyLen = Array.isArray(store.bodies.get(active.id)) ? store.bodies.get(active.id).length : 0;
+      const activeCount = Math.max(Number(active.messageCount) || 0, bodyLen);
+      const activeDraft = String(uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
+      const activeAtts = store.draftAttachments?.get?.(active.id) || [];
+      const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
+      if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) {
+        return false;
+      }
+    }
+    const reusable = (store.chats || []).find((c) => {
+      if (!c || c.folderId || c.starred || c.linkedDriveId) return false;
+      const bLen = Array.isArray(store.bodies.get(c.id)) ? store.bodies.get(c.id).length : 0;
+      if ((Number(c.messageCount) || 0) > 0 || bLen > 0) return false;
+      if (String(store.drafts?.get?.(c.id) || '').trim()) return false;
+      if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
+      return true;
+    });
+    if (reusable) {
+      await Z.db.selectChat(reusable.id, null);
+      return true;
+    }
+    await createNewChatHelper(null);
+    return true;
+  }
+
   function openWorkspace(opts = {}) {
     if (!document.body) return false;
     const root = ensureUiBuilt();
@@ -8701,6 +8816,10 @@
     }
     uiRefs?.syncPanelReopenBtns?.();
     Z.themes?.applyThemeAndLayout?.();
+    if (Z.db?.store?.ready) {
+      freshSessionBootChecked = true;
+      ensureFreshSessionOnEnter().catch(() => {});
+    }
     Z.minimap?.updateLayout?.(false);
     Z.perf?.scheduleSyncWindows?.();
     Z.emit('workspace:toggled', { open: true });
@@ -8796,6 +8915,9 @@
       isPlaygroundRoute()
     ) {
       openWorkspace({ fromAuto: true });
+    } else if (Z.uiState.workspaceOpen && !freshSessionBootChecked) {
+      freshSessionBootChecked = true;
+      ensureFreshSessionOnEnter().catch(() => {});
     }
   });
   Z.on('features:changed', ({ key } = {}) => {
@@ -8834,6 +8956,8 @@
     openWorkspace,
     closeWorkspace,
     toggleWorkspace,
+    ensureFreshSessionOnEnter,
+    commitActiveTitle: (silent = true) => uiRefs?.commitTopTitle?.(silent),
     isPlaygroundRoute,
     createNewChatHelper,
     renderAll,

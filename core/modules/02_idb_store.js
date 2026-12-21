@@ -15,7 +15,6 @@
 
   const DEFAULT_PREFS = {
     autoOpenWorkspace: false,
-    showChatRowQuickActions: true,
     modelId: 'models/gemini-3.5-flash-lite',
     thinkingLevel: null,
     thinkingLevelsByModel: {},

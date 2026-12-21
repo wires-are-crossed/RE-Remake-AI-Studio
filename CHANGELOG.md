@@ -4,6 +4,23 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.6.1] - 2026-12-22
+
+### Fixed
+- **Drive History Vanishing & Click Redirect (`core/modules/03_rpc_engine.js`, `core/modules/09_export_import.js`)**:
+  - Preserved `mimeType: 'application/vnd.google-makersuite.prompt'` in metadata **and** set the multipart media part header to `Content-Type: application/vnd.google-makersuite.prompt` on both `POST` and `PATCH` (preventing Google Drive v3 `PATCH` from resetting `mimeType` to `application/json` and dropping files from AI Studio History).
+  - Added `findAiStudioDriveTemplateMeta()` to clone safe structural `appProperties` / `properties` (skipping per-file title/description/count keys, updating `model` when present) from the user's most recent native `.prompt` file so newly pushed prompts match AI Studio's History metadata.
+  - Added `cache: 'no-store'` on Drive `GET` helpers (`checkDriveFileAlive`, `listDrivePromptFiles`, `getDriveFileMeta`, `downloadDriveBlob`) to prevent stale reads immediately after Update.
+  - Aligned serialized `.prompt` JSON to native proto3-JSON shape (`systemInstruction: { parts: [{ text }] }`, `chunkedPrompt.pendingInputs: [{ text: '', role: 'user' }]`, valid model fallback, merged text attachments per turn) and preserved `/u/N/` prefixes in `Open in AI Studio`.
+- **Sync Race Conditions & Deduplication (`core/modules/09_export_import.js`)**: Added synchronous `withDriveSyncLock` (acquired before the first `await`) to block overlapping Push/Pull calls, committed active header titles before Push, blocked Pull during active generation, cleared stale turn-edit/find state on Pull, and updated existing `linkedDriveId` chats in place during `commitParsedChatsBatch()`.
+
+### Changed
+- **Non-Duplicate Chat Row Hover Actions & Reordered Menu (`core/modules/07_workspace_ui.js`, `core/modules/02_idb_store.js`)**: Removed the `Chat row quick actions` toggle (`showChatRowQuickActions`), standardized hover buttons to **`[✎ Rename] [🗑 Delete] [⋮ More]`**, reordered `[⋮]` cleanly (`Pin to Favorites`, `Duplicate`, `Export` -> `AI Studio Drive` -> `Move to folder`) without duplicating `Rename`/`Delete`, and retained `Rename`/`Delete` on right-click context menus.
+- **Always Open a Fresh Session on Entering RE-Remake (`core/modules/07_workspace_ui.js`)**: Added `ensureFreshSessionOnEnter()`, reusing an existing clean empty root chat to avoid empty-chat spam while still preserving active streams, unsent drafts, or draft attachments.
+- **Version & Verification**: Bumped `@version` to `0.6.1` (`1,380,940 B`, `-651,001 B` / `-32.0%` vs upstream `2,031,941 B`); expanded unit tests to `19/19` passing (including synchronous concurrency lock, `mimeType`+`appProperties` `POST`/`PATCH`, and fresh-session entry) and browser mock `S0`–`S5` (`16` PNGs, `0` errors).
+
+---
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

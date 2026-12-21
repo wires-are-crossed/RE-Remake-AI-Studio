@@ -832,7 +832,6 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
 
   const prefs = h.Z.db.store.prefs;
   assert.equal(prefs.autoOpenWorkspace, false);
-  assert.equal(prefs.showChatRowQuickActions, true);
   assert.equal(prefs.persistLastSystemPrompt, true);
   assert.equal(prefs.lastSystemPromptId, null);
   assert.equal(prefs.enableManualTurns, false);
@@ -1312,37 +1311,42 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
   await h.Z.db.markChatDirty(activeChat.id, true);
   h.Z.ui.renderChatsList();
 
-  // Default ON: chat row has 3 action buttons ([*], [delete], [more])
-  const getRowActs = () => h.documentElement.querySelectorAll('.zs-chat-nav-item .zs-nav-actions button');
-  assert.equal(getRowActs().length, 3);
+  // Hover row has 3 non-duplicate action buttons: [Rename], [Delete], [More]
+  const rowActs = h.documentElement.querySelectorAll('.zs-chat-nav-item .zs-nav-actions button');
+  assert.equal(rowActs.length, 3);
+  assert.deepEqual(rowActs.map(b => b.getAttribute('aria-label')), ['Rename chat', 'Delete chat', 'Chat actions']);
 
-  // Per-chat [...] menu includes Drive Save + Delete
-  const chatMoreBtn = h.documentElement.querySelector('.zs-chat-nav-item [aria-label="Chat actions"]');
-  chatMoreBtn.click();
+  // Per-chat [...] menu is reordered and omits duplicate Rename/Delete
+  rowActs[2].click();
   const rowMenu = h.documentElement.querySelector('.zs-move-menu');
   assert.ok(rowMenu);
-  for (const label of ['Save to AI Studio Drive', 'Rename chat', 'Duplicate chat', 'Export chat', 'Delete chat']) {
+  for (const label of ['Pin to Favorites', 'Duplicate chat', 'Export chat', 'Save to AI Studio Drive', 'Move to folder']) {
     assert.ok(rowMenu.textContent.includes(label), `missing row menu item: ${label}`);
   }
+  assert.equal(rowMenu.textContent.includes('Rename chat'), false);
+  assert.equal(rowMenu.textContent.includes('Delete chat'), false);
   const dispatchEsc = () => {
     const ev = { key: 'Escape', preventDefault() {}, stopPropagation() {} };
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
   };
   dispatchEsc();
 
-  // Toggle quick actions OFF -> only 1 button ([more])
-  store.prefs.showChatRowQuickActions = false;
-  h.Z.ui.renderChatsList();
-  assert.equal(getRowActs().length, 1);
-  store.prefs.showChatRowQuickActions = true;
-  h.Z.ui.renderChatsList();
-  assert.equal(getRowActs().length, 3);
+  // Right-click context menu keeps Rename chat & Delete chat
+  h.documentElement.querySelector('.zs-chat-nav-item').dispatchEvent({ type: 'contextmenu', clientX: 40, clientY: 60 });
+  const ctxMenu = h.documentElement.querySelector('.zs-move-menu');
+  assert.ok(ctxMenu);
+  assert.ok(ctxMenu.textContent.includes('Rename chat'));
+  assert.ok(ctxMenu.textContent.includes('Delete chat'));
+  dispatchEsc();
 
-  // Serialize check: maps safety enums, uploads local image once, skips hidden turn
+  // Serialize check: maps safety enums, uses parts[] systemInstruction, pendingInputs, merges text attachment, valid model fallback, uploads local image once
   assert.equal(h.Z.io.getCurrentNativeDrivePromptId(), 'drive_abc123');
   assert.equal(h.Z.io.getCurrentNativeDrivePromptId('/prompts/new_chat'), null);
+  h.Z.rpc.state.models = [{ id: 'models/gemini-2.5-flash' }];
+  store.prefs.modelId = 'models/nonexistent-old-model';
   const ser = await h.Z.io.serializeToNativeAiStudioPromptAsync(activeChat.id);
   assert.equal(ser.uploadedMediaCount, 1);
+  assert.equal(ser.jsonObj.runSettings.model, 'models/gemini-2.5-flash');
   assert.equal(ser.jsonObj.runSettings.temperature, 0.4);
   assert.equal(ser.jsonObj.runSettings.topP, 0.8);
   assert.equal(ser.jsonObj.runSettings.maxOutputTokens, 4096);
@@ -1352,28 +1356,44 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
     { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
     { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_LOW_AND_ABOVE' },
   ]);
-  assert.ok(ser.jsonObj.systemInstruction.text.length > 0);
+  assert.ok(Array.isArray(ser.jsonObj.systemInstruction.parts) && ser.jsonObj.systemInstruction.parts[0].text.length > 0);
+  assert.ok(Array.isArray(ser.jsonObj.chunkedPrompt.pendingInputs));
   const chunks = ser.jsonObj.chunkedPrompt.chunks;
-  assert.ok(chunks.some(c => c.text && c.text.includes('notes.txt')));
+  assert.ok(chunks.some(c => c.text && c.text.includes('notes.txt') && c.text.includes('Analyze this diagram')));
   assert.ok(chunks.some(c => c.driveImage?.id === 'drv_media_1'));
   assert.ok(chunks.some(c => c.isThought === true && c.text === 'Thinking carefully'));
   assert.equal(chunks.some(c => c.text === 'Should be skipped'), false);
 
-  // Push #1 creates linked Drive file and shows badge + header linked class
-  const p1 = await h.Z.io.pushChatToDrive(activeChat.id);
+  // Concurrency lock blocks overlapping pushChatToDrive
+  const origSave = h.Z.rpc.saveDrivePromptFile;
+  let saveCalls = 0;
+  h.Z.rpc.saveDrivePromptFile = async (args) => {
+    saveCalls++;
+    await new Promise(r => setTimeout(r, 25));
+    return origSave(args);
+  };
+  const [p1, pOverlap] = await Promise.all([
+    h.Z.io.pushChatToDrive(activeChat.id),
+    h.Z.io.pushChatToDrive(activeChat.id),
+  ]);
+  h.Z.rpc.saveDrivePromptFile = origSave;
   assert.equal(p1.ok, true);
   assert.equal(p1.updated, false);
+  assert.equal(pOverlap.ok, false);
+  assert.equal(pOverlap.busy, true);
+  assert.equal(saveCalls, 1);
   assert.equal(activeChat.linkedDriveId, 'drv_prompt_1');
   assert.equal(uploadedBlobs, 1); // reused cached driveId on second serialization!
   assert.ok(h.documentElement.querySelector('.zs-item-drive-mark'));
   assert.equal(h.Z.uiRefs.driveSyncBtn.classList.contains('is-linked'), true);
 
-  // Push #2 updates in place
+  // Push #2 updates in place & Open in AI Studio preserves /u/N/
+  h.locationObj.pathname = '/u/1/prompts/drive_abc123';
   const p2 = await h.Z.io.pushChatToDrive(activeChat.id, { openAfter: true });
   assert.equal(p2.ok, true);
   assert.equal(p2.updated, true);
   assert.equal(p2.id, 'drv_prompt_1');
-  assert.equal(h.ctx.__openedUrls[0], 'https://aistudio.google.com/prompts/drv_prompt_1');
+  assert.equal(h.ctx.__openedUrls[0], 'https://aistudio.google.com/u/1/prompts/drv_prompt_1');
 
   // Header Drive Sync popover shows linked controls + Pull Current AI Studio Chat
   h.Z.uiRefs.driveSyncBtn.click();
@@ -1384,13 +1404,23 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
   }
   dispatchEsc();
 
-  // Pull updates existing linked chat in place
+  // Pull updates existing linked chat in place & clears stale editor state
+  h.Z.uiState.editingTurnId = 'm1';
+  h.Z.uiState.activeFind = { query: 'test' };
   driveFiles.get('drv_prompt_1').jsonObj.chunkedPrompt.chunks.push({ role: 'user', text: 'Continued on native AIS' });
   const pullUpdate = await h.Z.io.pullDrivePromptById('drv_prompt_1', { targetChatId: activeChat.id, skipConfirm: true });
   assert.equal(pullUpdate.ok, true);
   assert.equal(pullUpdate.updated, true);
+  assert.equal(h.Z.uiState.editingTurnId, null);
+  assert.equal(h.Z.uiState.activeFind, null);
   const updatedMsgs = await h.Z.db.loadChatBody(activeChat.id);
   assert.ok(updatedMsgs.some(m => m.text.includes('Continued on native AIS')));
+
+  // Re-importing same linkedDriveId via importDrivePromptEntries updates in place (no duplicate chat row)
+  const countBeforeReimport = store.chats.filter(c => c.linkedDriveId === 'drv_prompt_1').length;
+  const reImp = await h.Z.io.importDrivePromptEntries([{ id: 'drv_prompt_1', name: 'Linked Session' }]);
+  assert.equal(reImp.updatedLinkedCount, 1);
+  assert.equal(store.chats.filter(c => c.linkedDriveId === 'drv_prompt_1').length, countBeforeReimport);
 
   // Pull new native Drive prompt creates linked local chat
   driveFiles.set('drive_abc123', {
@@ -1398,7 +1428,7 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
     name: 'Native AIS Chat',
     jsonObj: {
       runSettings: { model: 'models/gemini-2.5-flash' },
-      systemInstruction: { text: 'Be helpful.' },
+      systemInstruction: { parts: [{ text: 'Be helpful.' }] },
       chunkedPrompt: { chunks: [{ role: 'user', text: 'Hello from native' }] },
     },
   });
@@ -1413,4 +1443,55 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
   assert.equal(unlinked, true);
   assert.equal(activeChat.linkedDriveId, undefined);
   assert.ok((await h.Z.db.loadChatBody(activeChat.id)).length > 0);
+});
+
+test('v0.6.1: Entering RE-Remake always opens a fresh empty session, reuses existing clean empty chat, and preserves unsent drafts', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    initialPathname: '/prompts/new_chat',
+    mountNativeShell: true,
+  });
+  await h.Z.db.initDb();
+  await new Promise(r => setTimeout(r, 15));
+  const store = h.Z.db.store;
+
+  // Seed active chat with messages
+  const oldChat = h.Z.db.getActiveChat();
+  store.bodies.set(oldChat.id, [{ id: 'm1', role: 'user', text: 'Previous session turn' }]);
+  oldChat.messageCount = 1;
+  await h.Z.db.markChatDirty(oldChat.id, true);
+
+  // Entering RE-Remake switches to a fresh empty chat
+  h.Z.ui.openWorkspace();
+  await new Promise(r => setTimeout(r, 20));
+  const fresh1 = h.Z.db.getActiveChat();
+  assert.notEqual(fresh1.id, oldChat.id);
+  assert.equal(Number(fresh1.messageCount) || 0, 0);
+  const totalAfterFirst = store.chats.length;
+
+  // Closing & re-entering reuses the clean empty chat (no duplicate empty chat spam)
+  h.Z.ui.closeWorkspace();
+  h.Z.ui.openWorkspace();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(h.Z.db.getActiveChat().id, fresh1.id);
+  assert.equal(store.chats.length, totalAfterFirst);
+
+  // Switching to old chat and typing an unsent draft preserves it across toggle
+  await h.Z.db.selectChat(oldChat.id, null);
+  h.Z.uiRefs.composerTa.value = 'Keep this unsent draft';
+  h.Z.ui.closeWorkspace();
+  h.Z.ui.openWorkspace();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(h.Z.db.getActiveChat().id, oldChat.id);
+  assert.equal(h.Z.uiRefs.composerTa.value, 'Keep this unsent draft');
+
+  // Clearing draft and re-entering switches back to the clean empty session
+  h.Z.uiRefs.composerTa.value = '';
+  store.drafts.delete(oldChat.id);
+  h.Z.ui.closeWorkspace();
+  h.Z.ui.openWorkspace();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(h.Z.db.getActiveChat().id, fresh1.id);
 });

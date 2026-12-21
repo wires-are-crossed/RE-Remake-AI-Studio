@@ -1999,8 +1999,9 @@
   async function checkDriveFileAlive(driveId, tok) {
     if (!driveId) return false;
     try {
-      const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?fields=id,trashed`, {
+      const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?fields=id,trashed,mimeType`, {
         headers: { Authorization: `Bearer ${tok}` },
+        cache: 'no-store',
       });
       if (!resp.ok) return false;
       const meta = await resp.json();
@@ -2128,11 +2129,13 @@
       if (pageToken) qs.set('pageToken', pageToken);
       let resp = await fetch(`https://www.googleapis.com/drive/v3/files?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${tok}` },
+        cache: 'no-store',
       });
       if (resp.status === 401) {
         tok = await getDriveBearerToken(true);
         resp = await fetch(`https://www.googleapis.com/drive/v3/files?${qs.toString()}`, {
           headers: { Authorization: `Bearer ${tok}` },
+          cache: 'no-store',
         });
       }
       if (!resp.ok) {
@@ -2151,10 +2154,10 @@
     if (!driveId) return null;
     let tok = await getDriveBearerToken(false);
     const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?fields=id,name,mimeType,size,modifiedTime,trashed`;
-    let resp = await fetch(url, { headers: { Authorization: `Bearer ${tok}` } });
+    let resp = await fetch(url, { headers: { Authorization: `Bearer ${tok}` }, cache: 'no-store' });
     if (resp.status === 401) {
       tok = await getDriveBearerToken(true);
-      resp = await fetch(url, { headers: { Authorization: `Bearer ${tok}` } });
+      resp = await fetch(url, { headers: { Authorization: `Bearer ${tok}` }, cache: 'no-store' });
     }
     if (!resp.ok) return null;
     return resp.json().catch(() => null);
@@ -2165,11 +2168,13 @@
     let tok = await getDriveBearerToken(false);
     let resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media`, {
       headers: { Authorization: `Bearer ${tok}` },
+      cache: 'no-store',
     });
     if (resp.status === 401) {
       tok = await getDriveBearerToken(true);
       resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media`, {
         headers: { Authorization: `Bearer ${tok}` },
+        cache: 'no-store',
       });
     }
     if (!resp.ok) throw new Error(`Drive download HTTP ${resp.status}`);
@@ -2190,47 +2195,95 @@
     }
   }
 
-  async function findAiStudioDriveFolderId(tok = null) {
+  const SKIP_TEMPLATE_PROP_RE = /^(id|fileid|name|title|description|summary|preview|text|tokencount|updated|modified|created)/i;
+
+  function filterStructuralDriveProps(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const out = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(obj)) {
+      if (!k || SKIP_TEMPLATE_PROP_RE.test(k)) continue;
+      if (v === null || v === undefined) continue;
+      out[k] = String(v);
+      count++;
+    }
+    return count > 0 ? out : null;
+  }
+
+  async function findAiStudioDriveTemplateMeta(tok = null) {
     const curEmail = String(getAccountInfo()?.email || '').trim().toLowerCase();
-    if (state.aiStudioFolderId && (!curEmail || state.aiStudioFolderEmail === curEmail)) {
-      return state.aiStudioFolderId;
+    const cached = state.aiStudioDriveTemplate;
+    if (cached && (!curEmail || cached.email === curEmail)) {
+      return {
+        folderId: cached.folderId || null,
+        appProperties: cached.appProperties ? { ...cached.appProperties } : null,
+        properties: cached.properties ? { ...cached.properties } : null,
+      };
     }
     let bearer = tok || await getDriveBearerToken(false);
     const fetchWithRetry = async (url) => {
-      let resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` } });
+      let resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` }, cache: 'no-store' });
       if (resp.status === 401) {
         bearer = await getDriveBearerToken(true);
-        resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` } });
+        resp = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` }, cache: 'no-store' });
       }
       return resp;
     };
+    let folderId = state.aiStudioFolderId && (!curEmail || state.aiStudioFolderEmail === curEmail)
+      ? state.aiStudioFolderId
+      : '';
+    let appProperties = null;
+    let properties = null;
+
     const promptQ = encodeURIComponent("trashed = false and mimeType = 'application/vnd.google-makersuite.prompt'");
     try {
-      const r1 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${promptQ}&pageSize=1&fields=files(id,parents)`);
+      const r1 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${promptQ}&orderBy=modifiedTime%20desc&pageSize=10&fields=files(id,name,parents,appProperties,properties)`);
       if (r1.ok) {
         const d1 = await r1.json().catch(() => null);
-        const pId = d1?.files?.[0]?.parents?.[0] || '';
-        if (pId) {
-          state.aiStudioFolderId = String(pId);
-          state.aiStudioFolderEmail = curEmail;
-          return state.aiStudioFolderId;
+        const files = Array.isArray(d1?.files) ? d1.files : [];
+        for (const f of files) {
+          if (!folderId && f?.parents?.[0]) folderId = String(f.parents[0]);
+          if (!appProperties && f?.appProperties) {
+            appProperties = filterStructuralDriveProps(f.appProperties);
+          }
+          if (!properties && f?.properties) {
+            properties = filterStructuralDriveProps(f.properties);
+          }
+          if (folderId && appProperties && properties) break;
         }
       }
     } catch (_) {}
-    const folderQ = encodeURIComponent("trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Google AI Studio'");
-    try {
-      const r2 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${folderQ}&pageSize=1&fields=files(id)`);
-      if (r2.ok) {
-        const d2 = await r2.json().catch(() => null);
-        const fId = d2?.files?.[0]?.id || '';
-        if (fId) {
-          state.aiStudioFolderId = String(fId);
-          state.aiStudioFolderEmail = curEmail;
-          return state.aiStudioFolderId;
+
+    if (!folderId) {
+      const folderQ = encodeURIComponent("trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Google AI Studio'");
+      try {
+        const r2 = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?q=${folderQ}&pageSize=1&fields=files(id)`);
+        if (r2.ok) {
+          const d2 = await r2.json().catch(() => null);
+          const fId = d2?.files?.[0]?.id || '';
+          if (fId) folderId = String(fId);
         }
-      }
-    } catch (_) {}
-    return null;
+      } catch (_) {}
+    }
+
+    state.aiStudioFolderId = folderId || '';
+    state.aiStudioFolderEmail = curEmail;
+    state.aiStudioDriveTemplate = {
+      folderId: folderId || null,
+      appProperties,
+      properties,
+      email: curEmail,
+    };
+    return {
+      folderId: folderId || null,
+      appProperties: appProperties ? { ...appProperties } : null,
+      properties: properties ? { ...properties } : null,
+    };
+  }
+
+  async function findAiStudioDriveFolderId(tok = null) {
+    const tmpl = await findAiStudioDriveTemplateMeta(tok);
+    return tmpl?.folderId || null;
   }
 
   async function saveDrivePromptFile({ driveId = null, name = 'Untitled', jsonObj } = {}) {
@@ -2248,20 +2301,28 @@
       }
       isUpdate = Boolean(alive);
     }
-    const parentId = isUpdate ? null : await findAiStudioDriveFolderId(tok).catch(() => null);
+    const tmpl = await findAiStudioDriveTemplateMeta(tok).catch(() => ({ folderId: null, appProperties: null, properties: null }));
     const jsonBody = JSON.stringify(jsonObj, null, 2);
     const doSave = async (bearer) => {
       const crlf = '\r\n';
       const bnd = '===zero_prompt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-      const metaObj = isUpdate
-        ? { name: cleanName }
-        : {
-            name: cleanName,
-            mimeType: 'application/vnd.google-makersuite.prompt',
-            ...(parentId ? { parents: [parentId] } : {}),
-          };
+      const metaObj = {
+        name: cleanName,
+        mimeType: 'application/vnd.google-makersuite.prompt',
+        ...(!isUpdate && tmpl?.folderId ? { parents: [tmpl.folderId] } : {}),
+      };
+      if (tmpl?.appProperties && Object.keys(tmpl.appProperties).length) {
+        const appProps = { ...tmpl.appProperties };
+        if (Object.prototype.hasOwnProperty.call(appProps, 'model') && jsonObj?.runSettings?.model) {
+          appProps.model = String(jsonObj.runSettings.model);
+        }
+        metaObj.appProperties = appProps;
+      }
+      if (tmpl?.properties && Object.keys(tmpl.properties).length) {
+        metaObj.properties = { ...tmpl.properties };
+      }
       const meta = JSON.stringify(metaObj);
-      const head = `--${bnd}${crlf}Content-Type: application/json; charset=UTF-8${crlf}${crlf}${meta}${crlf}--${bnd}${crlf}Content-Type: application/json; charset=UTF-8${crlf}${crlf}`;
+      const head = `--${bnd}${crlf}Content-Type: application/json; charset=UTF-8${crlf}${crlf}${meta}${crlf}--${bnd}${crlf}Content-Type: application/vnd.google-makersuite.prompt${crlf}${crlf}`;
       const tail = `${crlf}--${bnd}--`;
       const url = isUpdate
         ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(driveId)}?uploadType=multipart&fields=id,name,mimeType,modifiedTime`
@@ -2289,6 +2350,7 @@
     return {
       id: json.id,
       name: json.name || cleanName,
+      mimeType: json.mimeType || 'application/vnd.google-makersuite.prompt',
       modifiedTime: json.modifiedTime || '',
       updated: isUpdate,
       url: 'https://aistudio.google.com/prompts/' + encodeURIComponent(json.id),
@@ -3799,6 +3861,7 @@
     deleteDriveFile,
     listDrivePromptFiles,
     getDriveFileMeta,
+    findAiStudioDriveTemplateMeta,
     findAiStudioDriveFolderId,
     saveDrivePromptFile,
     runGeneration,
