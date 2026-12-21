@@ -175,16 +175,33 @@
     const st = document.createElement('style');
     st.id = '__zero_css';
     st.textContent = `
-      html.ais-re-active app-root,
-      html.ais-re-active ms-app,
-      html.ais-re-active body > .cdk-overlay-container {
-        visibility: hidden !important;
-        pointer-events: none !important;
+      html.ais-re-active ms-chunk-editor {
+        display: flex !important;
+        flex-direction: row !important;
+        position: relative !important;
+        width: 100% !important;
+        height: 100% !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        overflow: hidden !important;
+      }
+      html.ais-re-active ms-chunk-editor > :not(#__zero_root) {
+        display: none !important;
+      }
+      html.ais-re-active.ais-re-nav-collapsed ms-navbar-v2 {
+        display: none !important;
+      }
+      html.ais-re-active ms-navbar-v2 a[href="/library"],
+      html.ais-re-active ms-navbar-v2 a[href$="/library"],
+      html.ais-re-active ms-navbar-v2 ms-playground-modality-nav > :not(.playground-link),
+      html.ais-re-active ms-navbar-v2 ms-nav-items-playground-v2 ms-nav-popover,
+      html.ais-re-active ms-navbar-v2 ms-navbar-promo-card {
+        display: none !important;
       }
       #__zero_root {
         position: fixed;
         inset: 0;
-        z-index: 2147483640;
+        z-index: 1040;
         display: flex;
         flex-direction: row;
         overflow: hidden;
@@ -206,6 +223,16 @@
         --ais-scroll-ed-w: ${Math.max(5, Math.min(25, (Number(bootSnap?.scrollbarWidthPx) || 6) + 1))}px;
         --ais-chat-max-w: ${(Number(bootSnap?.chatMaxWidthPx) || 1000) >= 1800 ? '100%' : `${Number(bootSnap?.chatMaxWidthPx) || 1000}px`};
       }
+      #__zero_root.ais-re-embedded {
+        position: relative;
+        inset: auto;
+        z-index: 1;
+        flex: 1 1 auto;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
       #__zero_right_host {
         flex: 0 0 auto;
         min-width: 0;
@@ -224,7 +251,7 @@
       #__zero_portal {
         position: fixed;
         inset: 0;
-        z-index: 2147483645;
+        z-index: 1050;
         pointer-events: none;
         font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
         font-size: 14px;
@@ -234,7 +261,7 @@
       #__zero_portal > * {
         pointer-events: auto;
       }
-      .ais-re-left-rail {
+      #__zero_nav_chats.ais-re-nav-chats {
         width: 244px;
         flex-shrink: 0;
         display: flex;
@@ -245,24 +272,40 @@
         border-right: 1px solid var(--ais-border-soft, #262626);
         overflow: hidden;
       }
-      .ais-re-left-rail.collapsed { display: none; }
-      .ais-re-left-brand-row {
-        height: 48px;
-        flex-shrink: 0;
+      #__zero_nav_chats.ais-re-nav-chats.collapsed { display: none; }
+      ms-navbar-v2 #__zero_nav_chats {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: auto !important;
+        flex: 0 0 auto;
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        padding: 0 10px 0 14px;
-      }
-      .ais-re-left-brand {
-        font-size: 13.5px;
-        font-weight: 600;
-        letter-spacing: -0.01em;
+        flex-direction: column;
+        gap: 4px;
+        margin: 4px 0 8px;
+        padding: 8px 0 6px;
+        border-right: none !important;
+        border-top: 1px solid var(--ais-border-soft, #262626);
+        border-bottom: 1px solid var(--ais-border-soft, #262626);
+        background: transparent !important;
+        box-sizing: border-box;
+        font-family: Inter, "Google Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 13px;
         color: var(--ais-text, #d4d4d4);
-        white-space: nowrap;
         overflow: hidden;
-        text-overflow: ellipsis;
+      }
+      ms-navbar-v2 #__zero_nav_chats .ais-re-left-actions-row {
+        padding: 0 2px 2px;
+      }
+      ms-navbar-v2 #__zero_nav_chats .zs-search-wrap {
+        padding: 0 2px 4px;
+      }
+      ms-navbar-v2 #__zero_nav_chats .zs-side-scroll {
+        flex: 0 1 auto;
+        min-height: 44px;
+        max-height: clamp(140px, 32vh, 340px);
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding: 2px 0;
       }
       .ais-re-left-actions-row {
         display: flex;
@@ -277,104 +320,6 @@
         height: 32px;
         padding: 0 10px;
         font-size: 12.5px;
-      }
-      .ais-re-left-native-nav {
-        flex-shrink: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        padding: 8px 10px;
-        border-top: 1px solid var(--ais-border-soft, #262626);
-      }
-      .ais-re-nav-sec-lbl {
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--ais-muted, #8c8c8c);
-        padding: 2px 10px 4px;
-      }
-      .ais-re-nav-link {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        width: 100%;
-        height: 32px;
-        padding: 0 10px;
-        border: none;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--ais-muted, #8c8c8c);
-        font: inherit;
-        font-size: 12.5px;
-        font-weight: 500;
-        cursor: pointer;
-        text-align: left;
-        transition: background-color 0.14s, color 0.14s;
-      }
-      .ais-re-nav-link:hover {
-        background: var(--ais-surface-high, #252525);
-        color: var(--ais-text, #d4d4d4);
-      }
-      .ais-re-left-acct-row {
-        flex-shrink: 0;
-        padding: 8px 10px;
-        border-top: 1px solid var(--ais-border-soft, #262626);
-      }
-      .ais-re-left-acct-btn {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        height: 34px;
-        padding: 0 8px;
-        border: none;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--ais-text, #d4d4d4);
-        font: inherit;
-        font-size: 12px;
-        font-weight: 500;
-        cursor: pointer;
-        text-align: left;
-        min-width: 0;
-        transition: background-color 0.14s;
-      }
-      .ais-re-left-acct-btn:hover {
-        background: var(--ais-surface-high, #252525);
-      }
-      .ais-re-acct-ava {
-        width: 22px;
-        height: 22px;
-        border-radius: 999px;
-        background: var(--ais-surface-highest, #2a2a2a);
-        border: 1px solid var(--ais-border, #333333);
-        color: var(--ais-text, #d4d4d4);
-        font-size: 10.5px;
-        font-weight: 600;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        overflow: hidden;
-        flex-shrink: 0;
-      }
-      .ais-re-acct-ava img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-      }
-      .ais-re-acct-lbl {
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .ais-re-acct-slot {
-        font-size: 10.5px;
-        color: var(--ais-muted, #8c8c8c);
-        flex-shrink: 0;
       }
       .ais-re-center-col {
         flex: 1 1 auto;
@@ -433,6 +378,7 @@
       }
       #__zero_root.zs-boot-pending > * { opacity: 0 !important; pointer-events: none !important; }
       #__zero_root *, #__zero_root *::before, #__zero_root *::after,
+      #__zero_nav_chats, #__zero_nav_chats *, #__zero_nav_chats *::before, #__zero_nav_chats *::after,
       #__zero_right_host *, #__zero_right_host *::before, #__zero_right_host *::after,
       #__zero_portal *, #__zero_portal *::before, #__zero_portal *::after,
       .ais-re-toolbar-group *, .ais-re-toolbar-group *::before, .ais-re-toolbar-group *::after {
@@ -1712,7 +1658,7 @@
       .ais-re-sys-backdrop {
         position: fixed;
         inset: 0;
-        z-index: 2147483644;
+        z-index: 1060;
         background: rgba(0, 0, 0, 0.52);
         backdrop-filter: blur(6px);
         display: none;
@@ -1800,8 +1746,8 @@
         gap: 8px;
       }
       @media (max-width: 1120px) {
-        .ais-re-left-rail { width: 216px; }
-        .zs-side-left { width: 216px; }
+        #__zero_root:not(.ais-re-embedded) .ais-re-nav-chats { width: 216px; }
+        #__zero_root:not(.ais-re-embedded) .zs-side-left { width: 216px; }
         .zs-side-right { width: 268px; }
         #__zero_right_host.zs-side-right { width: 268px; }
         .ais-re-header .zs-title-wrap { flex: 0 1 160px; min-width: 80px; }
@@ -1856,59 +1802,73 @@
     const isAuto = themeKey === 'auto';
     const useNativeTokens = isAuto && hasNativeCssTokens();
     const t = getEffectiveTheme(themeKey);
-    const ink = t.isDark ? '#141416' : '#ffffff';
-    const [r, g, b] = hexToRgb(t.text);
+    const buildColorVars = (themeObj, useNative) => {
+      const tInk = themeObj.isDark ? '#141416' : '#ffffff';
+      const [tr, tg, tb] = hexToRgb(themeObj.text);
+      return useNative
+        ? {
+            '--ais-scheme': themeObj.isDark ? 'dark' : 'light',
+            '--ais-bg': `var(--color-v3-surface, ${themeObj.bg})`,
+            '--ais-surface': `var(--color-v3-surface-container, ${themeObj.surface})`,
+            '--ais-surface-high': `var(--color-v3-surface-container-high, ${themeObj.surfaceHigh})`,
+            '--ais-surface-highest': `var(--color-v3-surface-container-highest, ${themeObj.surfaceHighest})`,
+            '--ais-sidebar': `var(--color-v3-surface, ${themeObj.sidebar || themeObj.bg})`,
+            '--ais-composer-bg': `var(--v4-composer-bg-primary, ${themeObj.composerBg || themeObj.surfaceHigh})`,
+            '--ais-user-bubble': `var(--color-v3-surface-container-high, ${themeObj.userBubble})`,
+            '--ais-text': `var(--color-v3-text, ${themeObj.text})`,
+            '--ais-muted': `var(--color-v3-text-var, ${themeObj.muted})`,
+            '--ais-accent': themeObj.accent,
+            '--ais-ink': tInk,
+            '--ais-run-bg': `var(--v4-composer-send-bg, ${themeObj.runBg})`,
+            '--ais-run-fg': `var(--v4-composer-send-fg, ${themeObj.runFg})`,
+            '--ais-accent-dim': hexToRgba(themeObj.accent, 0.16),
+            '--ais-accent-border': hexToRgba(themeObj.accent, 0.38),
+            '--ais-border': `var(--color-v3-outline, ${themeObj.border})`,
+            '--ais-border-soft': `var(--color-v3-outline-var, ${themeObj.borderSoft})`,
+            '--ais-hover': `rgba(${tr}, ${tg}, ${tb}, ${themeObj.isDark ? 0.08 : 0.06})`,
+          }
+        : {
+            '--ais-scheme': themeObj.isDark ? 'dark' : 'light',
+            '--ais-bg': themeObj.bg,
+            '--ais-surface': themeObj.surface,
+            '--ais-surface-high': themeObj.surfaceHigh || themeObj.surface,
+            '--ais-surface-highest': themeObj.surfaceHighest || themeObj.surfaceHigh || themeObj.surface,
+            '--ais-sidebar': themeObj.sidebar || themeObj.bg,
+            '--ais-composer-bg': themeObj.composerBg || themeObj.surfaceHigh || themeObj.surface,
+            '--ais-user-bubble': themeObj.userBubble,
+            '--ais-text': themeObj.text,
+            '--ais-muted': themeObj.muted,
+            '--ais-accent': themeObj.accent,
+            '--ais-ink': tInk,
+            '--ais-run-bg': themeObj.runBg || (themeObj.isDark ? '#f1f3f5' : '#1c1c1c'),
+            '--ais-run-fg': themeObj.runFg || (themeObj.isDark ? '#141416' : '#ffffff'),
+            '--ais-accent-dim': hexToRgba(themeObj.accent, 0.16),
+            '--ais-accent-border': hexToRgba(themeObj.accent, 0.38),
+            '--ais-border': themeObj.border,
+            '--ais-border-soft': themeObj.borderSoft || themeObj.border,
+            '--ais-hover': `rgba(${tr}, ${tg}, ${tb}, ${themeObj.isDark ? 0.08 : 0.06})`,
+          };
+    };
 
-    const colorVars = useNativeTokens
-      ? {
-          '--ais-scheme': t.isDark ? 'dark' : 'light',
-          '--ais-bg': `var(--color-v3-surface, ${t.bg})`,
-          '--ais-surface': `var(--color-v3-surface-container, ${t.surface})`,
-          '--ais-surface-high': `var(--color-v3-surface-container-high, ${t.surfaceHigh})`,
-          '--ais-surface-highest': `var(--color-v3-surface-container-highest, ${t.surfaceHighest})`,
-          '--ais-sidebar': `var(--color-v3-surface, ${t.sidebar || t.bg})`,
-          '--ais-composer-bg': `var(--v4-composer-bg-primary, ${t.composerBg || t.surfaceHigh})`,
-          '--ais-user-bubble': `var(--color-v3-surface-container-high, ${t.userBubble})`,
-          '--ais-text': `var(--color-v3-text, ${t.text})`,
-          '--ais-muted': `var(--color-v3-text-var, ${t.muted})`,
-          '--ais-accent': t.accent,
-          '--ais-ink': ink,
-          '--ais-run-bg': `var(--v4-composer-send-bg, ${t.runBg})`,
-          '--ais-run-fg': `var(--v4-composer-send-fg, ${t.runFg})`,
-          '--ais-accent-dim': hexToRgba(t.accent, 0.16),
-          '--ais-accent-border': hexToRgba(t.accent, 0.38),
-          '--ais-border': `var(--color-v3-outline, ${t.border})`,
-          '--ais-border-soft': `var(--color-v3-outline-var, ${t.borderSoft})`,
-          '--ais-hover': `rgba(${r}, ${g}, ${b}, ${t.isDark ? 0.08 : 0.06})`,
-        }
-      : {
-          '--ais-scheme': t.isDark ? 'dark' : 'light',
-          '--ais-bg': t.bg,
-          '--ais-surface': t.surface,
-          '--ais-surface-high': t.surfaceHigh || t.surface,
-          '--ais-surface-highest': t.surfaceHighest || t.surfaceHigh || t.surface,
-          '--ais-sidebar': t.sidebar || t.bg,
-          '--ais-composer-bg': t.composerBg || t.surfaceHigh || t.surface,
-          '--ais-user-bubble': t.userBubble,
-          '--ais-text': t.text,
-          '--ais-muted': t.muted,
-          '--ais-accent': t.accent,
-          '--ais-ink': ink,
-          '--ais-run-bg': t.runBg || (t.isDark ? '#f1f3f5' : '#1c1c1c'),
-          '--ais-run-fg': t.runFg || (t.isDark ? '#141416' : '#ffffff'),
-          '--ais-accent-dim': hexToRgba(t.accent, 0.16),
-          '--ais-accent-border': hexToRgba(t.accent, 0.38),
-          '--ais-border': t.border,
-          '--ais-border-soft': t.borderSoft || t.border,
-          '--ais-hover': `rgba(${r}, ${g}, ${b}, ${t.isDark ? 0.08 : 0.06})`,
-        };
-
-    const hosts = [
+    const colorVars = buildColorVars(t, useNativeTokens);
+    const navChatsEl = document.getElementById('__zero_nav_chats');
+    const mainHosts = [
       rootEl,
       document.getElementById('__zero_right_host'),
       document.getElementById('__zero_portal'),
     ];
-    for (const host of hosts) applyVarsToHost(host, colorVars, !t.isDark);
+    for (const host of mainHosts) applyVarsToHost(host, colorVars, !t.isDark);
+    if (navChatsEl) {
+      const inNativeNav = Boolean(navChatsEl.closest?.('ms-navbar-v2'));
+      if (inNativeNav) {
+        const navLight = detectNativeLightMode();
+        const navTheme = navLight ? TM_PRESETS.light : TM_PRESETS.default;
+        applyVarsToHost(navChatsEl, buildColorVars(navTheme, hasNativeCssTokens()), navLight);
+      } else {
+        applyVarsToHost(navChatsEl, colorVars, !t.isDark);
+      }
+    }
+    const hosts = [...mainHosts, navChatsEl];
 
     if (colorsOnly) return;
 

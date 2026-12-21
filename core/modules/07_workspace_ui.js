@@ -28,7 +28,8 @@
   let uiMountedEmitted = false;
   let cachedRootEl = null;
   let cachedPortalEl = null;
-  let cachedToolbarGroupEl = null;
+  let cachedNavChatsEl = null;
+  let cachedCenterColEl = null;
   let routeSyncScheduled = false;
 
   function isPlaygroundRoute(pathname) {
@@ -42,42 +43,58 @@
     return Boolean(document.querySelector('app-root, ms-app, ms-chunk-editor'));
   }
 
-  function navigateNativeRoute(targetPath, selectorList = []) {
-    try { flushActiveDraft?.(); } catch (_) {}
-    try { Z.db?.flushPendingSaves?.(); } catch (_) {}
-    const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
-    const uMatch = rawPath.match(/^(\/u\/\d+)(?:\/|$)/);
-    const prefix = uMatch ? uMatch[1] : '';
-    const fullTarget = targetPath.startsWith('http') ? targetPath : `${prefix}${targetPath}`;
-    const navScope = document.querySelector('ms-navbar-v2') || document.querySelector('app-root') || document;
-    let matchedEl = null;
-    for (const sel of selectorList || []) {
-      try {
-        const hit = navScope.querySelector(sel);
-        if (hit) { matchedEl = hit; break; }
-      } catch (_) {}
+  function findNativeNavChatsHost() {
+    const pgNav = document.querySelector('ms-navbar-v2 ms-nav-items-playground-v2');
+    if (pgNav) return { parent: pgNav, before: null };
+    const mainNav = document.querySelector('ms-navbar-v2 ms-nav-items-main-v2');
+    if (mainNav) return { parent: mainNav, before: mainNav.querySelector('ms-nav-items-build-v2') || null };
+    const navEl = document.querySelector('ms-navbar-v2 nav');
+    if (navEl) return { parent: navEl, before: navEl.querySelector('.empty-space, .bottom-actions') || null };
+    const navbar = document.querySelector('ms-navbar-v2');
+    if (navbar) return { parent: navbar, before: null };
+    return null;
+  }
+
+  function isNativeNavCollapsed() {
+    if (document.documentElement?.classList?.contains('ais-re-nav-collapsed')) return true;
+    const navContent = document.querySelector('ms-navbar-v2 .nav-content');
+    return Boolean(navContent?.classList?.contains('collapsed'));
+  }
+
+  function setNativeNavCollapsed(wantCollapsed) {
+    const htmlEl = document.documentElement;
+    const navContent = document.querySelector('ms-navbar-v2 .nav-content');
+    if (!navContent) {
+      htmlEl?.classList?.toggle('ais-re-nav-collapsed', Boolean(wantCollapsed));
+      return;
     }
-    if (matchedEl && typeof matchedEl.click === 'function') {
-      const targetAttr = typeof matchedEl.getAttribute === 'function' ? matchedEl.getAttribute('target') : null;
-      matchedEl.click();
-      if (targetAttr !== '_blank') {
-        setTimeout(() => {
-          try {
-            if (isPlaygroundRoute(location.pathname) && typeof location.assign === 'function') {
-              location.assign(fullTarget);
-            }
-          } catch (_) {}
-        }, 280);
+    const currentlyCollapsed = Boolean(navContent.classList?.contains('collapsed'));
+    if (wantCollapsed) {
+      if (!currentlyCollapsed) {
+        const collapseBtn = document.querySelector('ms-navbar-v2 button.navbar-toggle-button');
+        if (collapseBtn && typeof collapseBtn.click === 'function') {
+          htmlEl?.classList?.remove('ais-re-nav-collapsed');
+          collapseBtn.click();
+          if (!navContent.classList?.contains('collapsed')) {
+            htmlEl?.classList?.add('ais-re-nav-collapsed');
+          }
+        } else {
+          htmlEl?.classList?.add('ais-re-nav-collapsed');
+        }
       }
-      return true;
+      return;
     }
-    try {
-      if (typeof location !== 'undefined' && typeof location.assign === 'function') {
-        location.assign(fullTarget);
-        return true;
+    htmlEl?.classList?.remove('ais-re-nav-collapsed');
+    if (currentlyCollapsed) {
+      const openBtn = document.querySelector(
+        'ms-playground-toolbar button[aria-label*="Open navigation" i], ms-navbar-v2 button.navbar-toggle-button'
+      );
+      if (openBtn && typeof openBtn.click === 'function') {
+        openBtn.click();
+      } else {
+        navContent.classList?.remove('collapsed');
       }
-    } catch (_) {}
-    return false;
+    }
   }
 
   function isMountedInExpectedHosts() {
@@ -85,13 +102,28 @@
     const htmlEl = document.documentElement;
     const nativeShell = hasNativeShellContainer();
     const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
-    const shouldMount = (!nativeShell && !rawPath.startsWith('/')) || isPlaygroundRoute(rawPath);
+    const chunkEditor = nativeShell ? document.querySelector('ms-chunk-editor') : null;
+    const shouldMount = nativeShell
+      ? (isPlaygroundRoute(rawPath) && Boolean(chunkEditor))
+      : (!rawPath.startsWith('/') || isPlaygroundRoute(rawPath));
     if (!shouldMount) {
       return !htmlEl?.classList?.contains('ais-re-active')
         && !cachedRootEl.parentNode
+        && (!cachedNavChatsEl || !cachedNavChatsEl.parentNode)
         && (!cachedPortalEl || !cachedPortalEl.parentNode);
     }
+    if (nativeShell) {
+      const navHost = findNativeNavChatsHost();
+      const navOk = !cachedNavChatsEl || (navHost ? cachedNavChatsEl.parentNode === navHost.parent : !cachedNavChatsEl.parentNode);
+      return cachedRootEl.parentNode === chunkEditor
+        && cachedRootEl.classList.contains('ais-re-embedded')
+        && (!cachedPortalEl || cachedPortalEl.parentNode === document.body)
+        && navOk
+        && Boolean(htmlEl?.classList?.contains('ais-re-active'));
+    }
     return cachedRootEl.parentNode === document.body
+      && !cachedRootEl.classList.contains('ais-re-embedded')
+      && (!cachedNavChatsEl || cachedNavChatsEl.parentNode === cachedRootEl)
       && (!cachedPortalEl || cachedPortalEl.parentNode === document.body)
       && Boolean(htmlEl?.classList?.contains('ais-re-active'));
   }
@@ -6244,10 +6276,13 @@
   function renderAll() {
     if (!uiRefs) return;
     const prefs = Z.db.store.prefs;
-    uiRefs.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+    if (!document.querySelector('ms-navbar-v2')) {
+      uiRefs.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+    } else {
+      uiRefs.leftSide?.classList?.remove('collapsed');
+    }
     uiRefs.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
     uiRefs.syncPanelReopenBtns?.();
-    uiRefs.syncAccountChip?.();
 
     renderChatsList();
     renderChatMessages();
@@ -6710,74 +6745,27 @@
         e.stopPropagation();
         store.prefs.leftCollapsed = false;
         Z.db.markPrefsDirty(true);
-        uiRefs?.leftSide?.classList?.remove('collapsed');
+        if (document.querySelector('ms-navbar-v2')) {
+          setNativeNavCollapsed(false);
+        } else {
+          uiRefs?.leftSide?.classList?.remove('collapsed');
+        }
         syncPanelReopenBtns();
       },
     }, makeSvg(ICONS.menu, 18));
     const syncPanelReopenBtns = () => {
       reopenRightBtn.style.display = store.prefs.rightCollapsed ? '' : 'none';
-      reopenNavBtn.style.display = store.prefs.leftCollapsed ? '' : 'none';
+      const navCollapsed = document.querySelector('ms-navbar-v2')
+        ? isNativeNavCollapsed()
+        : Boolean(store.prefs.leftCollapsed);
+      reopenNavBtn.style.display = navCollapsed ? '' : 'none';
     };
 
-    const makeNativeNavLink = (label, iconPath, targetPath, selectors) => h('button', {
-      type: 'button',
-      className: 'ais-re-nav-link',
-      'data-native-route': targetPath,
-      onClick: () => navigateNativeRoute(targetPath, selectors),
-    }, makeSvg(iconPath, 16), h('span', { textContent: label }));
-
-    const acctAvaEl = h('span', { className: 'ais-re-acct-ava', textContent: 'A' });
-    const acctLblEl = h('span', { className: 'ais-re-acct-lbl', textContent: 'Account' });
-    const acctSlotEl = h('span', { className: 'ais-re-acct-slot', textContent: '/u/0' });
-    const syncAccountChip = () => {
-      const info = Z.rpc?.getAccountInfo?.() || {};
-      const email = String(info.email || '').trim();
-      const idx = String(info.uIndex ?? '0');
-      const shortLbl = email ? email.split('@')[0] : 'Google Account';
-      const letter = (email || 'A').charAt(0).toUpperCase() || 'A';
-      acctLblEl.textContent = shortLbl;
-      acctSlotEl.textContent = `/u/${idx}`;
-      if (info.avatarUrl) acctAvaEl.replaceChildren(h('img', { src: info.avatarUrl, alt: letter }));
-      else acctAvaEl.textContent = letter;
-    };
-    const acctFooterBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-left-acct-btn',
-      title: 'Switch Google account',
-      onClick: async () => {
-        const url = Z.rpc?.buildSwitchAccountUrl?.()
-          || `https://accounts.google.com/v3/signin/accountchooser?continue=${encodeURIComponent(`${location.origin}/prompts/new_chat`)}&faa=1&flowName=GlifWebSignIn&flowEntry=AccountChooser`;
-        try {
-          flushActiveDraft();
-          await Z.db?.flushPendingSaves?.();
-          await Z.db?.releaseActiveChatLock?.();
-        } catch (_) {}
-        try { if (typeof location !== 'undefined' && typeof location.assign === 'function') location.assign(url); } catch (_) {}
-      },
-    }, acctAvaEl, acctLblEl, acctSlotEl);
-    syncAccountChip();
-    Z.on('account:updated', syncAccountChip);
-    Z.on('rpc:status', syncAccountChip);
-
-    const leftSide = h('aside', {
-      className: 'ais-re-left-rail zs-side-left',
-      'aria-label': 'Local chats and AI Studio navigation',
+    const leftSide = h('div', {
+      id: '__zero_nav_chats',
+      className: 'ais-re-nav-chats zs-side-left',
+      'aria-label': 'Local chats',
     },
-      h('div', { className: 'ais-re-left-brand-row' },
-        h('span', { className: 'ais-re-left-brand', textContent: 'Google AI Studio' }),
-        h('button', {
-          type: 'button',
-          className: 'ais-re-tb-btn',
-          title: 'Collapse navigation',
-          'aria-label': 'Collapse navigation',
-          onClick: () => {
-            store.prefs.leftCollapsed = true;
-            Z.db.markPrefsDirty(true);
-            leftSide.classList.add('collapsed');
-            syncPanelReopenBtns();
-          },
-        }, makeSvg(ICONS.menu, 18))
-      ),
       h('div', { className: 'ais-re-left-actions-row' },
         h('button', {
           type: 'button',
@@ -6787,16 +6775,7 @@
         leftMenuBtn
       ),
       searchWrapEl,
-      chatsListBox,
-      h('nav', { className: 'ais-re-left-native-nav', 'aria-label': 'AI Studio' },
-        h('div', { className: 'ais-re-nav-sec-lbl', textContent: 'AI Studio' }),
-        makeNativeNavLink('Build', ICONS.split, '/apps', ['a[href*="/apps"]', 'button[data-nav-path="/apps"]']),
-        makeNativeNavLink('Drive History', ICONS.folderOpen, '/library', ['a[href*="/library"]', 'button[data-nav-path="/library"]']),
-        makeNativeNavLink('Dashboard', ICONS.db, '/billing', ['a[href*="/billing"]', 'button[data-nav-path="/billing"]']),
-        makeNativeNavLink('API keys', ICONS.link, '/apikey', ['a[href*="/apikey"]', 'a[href*="/api-keys"]', 'button[aria-label*="API key" i]', 'button[data-nav-path="/apikey"]']),
-        makeNativeNavLink('Documentation', ICONS.openExt, '/docs', ['a[href*="/docs"]', 'a[href*="ai.google.dev"]', 'button[data-nav-path="/docs"]'])
-      ),
-      h('div', { className: 'ais-re-left-acct-row' }, acctFooterBtn)
+      chatsListBox
     );
 
     const chatCol = h('div', { className: 'zs-chat-column' });
@@ -8267,7 +8246,9 @@
 
     const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
     if (bootSnap) {
-      leftSide.classList.toggle('collapsed', Boolean(bootSnap.leftCollapsed));
+      if (!document.querySelector('ms-navbar-v2')) {
+        leftSide.classList.toggle('collapsed', Boolean(bootSnap.leftCollapsed));
+      }
       rightSide.classList.toggle('collapsed', Boolean(bootSnap.rightCollapsed));
     }
 
@@ -8303,14 +8284,14 @@
     const centerColEl = h('div', { className: 'ais-re-center-col' }, headerEl, centerMain);
     const portalEl = h('div', { id: '__zero_portal' }, sysDrawerBackdrop, sidePreview);
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending' },
-      leftSide,
       centerColEl,
       rightSide
     );
 
     cachedRootEl = root;
     cachedPortalEl = portalEl;
-    cachedToolbarGroupEl = toolbarGroupEl;
+    cachedNavChatsEl = leftSide;
+    cachedCenterColEl = centerColEl;
     uiBuilt = true;
     syncPanelReopenBtns();
 
@@ -8381,7 +8362,7 @@
 
     uiRefs = {
       leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
-      openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop, syncAccountChip,
+      openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
       modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
       titleInput, syncTopTitleUi, modelSelect, thinkLevelSelect,
       searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams,
@@ -8401,10 +8382,16 @@
     syncFeatureVisibility();
 
     const toggleBothSidebars = () => {
-      const nextCollapsed = !(Boolean(store.prefs.leftCollapsed) && Boolean(store.prefs.rightCollapsed));
+      const hasNativeNav = Boolean(document.querySelector('ms-navbar-v2'));
+      const curLeftCollapsed = hasNativeNav ? isNativeNavCollapsed() : Boolean(store.prefs.leftCollapsed);
+      const nextCollapsed = !(curLeftCollapsed && Boolean(store.prefs.rightCollapsed));
       store.prefs.leftCollapsed = nextCollapsed;
       store.prefs.rightCollapsed = nextCollapsed;
-      leftSide.classList.toggle('collapsed', nextCollapsed);
+      if (hasNativeNav) {
+        setNativeNavCollapsed(nextCollapsed);
+      } else {
+        leftSide.classList.toggle('collapsed', nextCollapsed);
+      }
       rightSide.classList.toggle('collapsed', nextCollapsed);
       syncPanelReopenBtns();
       Z.db.markPrefsDirty(true);
@@ -8509,18 +8496,47 @@
     const htmlEl = document.documentElement;
     const nativeShell = hasNativeShellContainer();
     const rawPath = (typeof location !== 'undefined' && typeof location.pathname === 'string') ? location.pathname : '';
-    const shouldMount = (!nativeShell && !rawPath.startsWith('/')) || isPlaygroundRoute(rawPath);
+    const chunkEditor = nativeShell ? document.querySelector('ms-chunk-editor') : null;
+    const shouldMount = nativeShell
+      ? (isPlaygroundRoute(rawPath) && Boolean(chunkEditor))
+      : (!rawPath.startsWith('/') || isPlaygroundRoute(rawPath));
 
     if (shouldMount) {
       const root = ensureUiBuilt();
       if (!root) return false;
       const wasDetached = !root.parentNode;
-      if (root.parentNode !== document.body) document.body.appendChild(root);
+      if (nativeShell) {
+        root.classList.add('ais-re-embedded');
+        if (root.parentNode !== chunkEditor) chunkEditor.appendChild(root);
+        const navHost = findNativeNavChatsHost();
+        if (cachedNavChatsEl && navHost) {
+          cachedNavChatsEl.classList.remove('collapsed');
+          if (cachedNavChatsEl.parentNode !== navHost.parent) {
+            if (navHost.before && navHost.before.parentNode === navHost.parent) {
+              navHost.parent.insertBefore(cachedNavChatsEl, navHost.before);
+            } else {
+              navHost.parent.appendChild(cachedNavChatsEl);
+            }
+          }
+        }
+      } else {
+        root.classList.remove('ais-re-embedded');
+        if (root.parentNode !== document.body) document.body.appendChild(root);
+        if (cachedNavChatsEl && cachedNavChatsEl.parentNode !== root) {
+          if (cachedCenterColEl && cachedCenterColEl.parentNode === root) {
+            root.insertBefore(cachedNavChatsEl, cachedCenterColEl);
+          } else {
+            root.appendChild(cachedNavChatsEl);
+          }
+        }
+      }
       if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
       htmlEl?.classList?.add('ais-re-active');
       const prefs = Z.db?.store?.prefs;
       if (prefs) {
-        uiRefs?.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+        if (!nativeShell) {
+          uiRefs?.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
+        }
         uiRefs?.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
         uiRefs?.syncPanelReopenBtns?.();
       }
@@ -8533,13 +8549,16 @@
         Z.themes?.applyThemeAndLayout?.();
         Z.minimap?.updateLayout?.(false);
         Z.perf?.scheduleSyncWindows?.();
+        uiRefs?.syncPanelReopenBtns?.();
       }
       return true;
     }
 
     htmlEl?.classList?.remove('ais-re-active');
+    htmlEl?.classList?.remove('ais-re-nav-collapsed');
     if (uiBuilt) {
       closeTransientPopovers();
+      if (cachedNavChatsEl?.parentNode) cachedNavChatsEl.remove();
       if (cachedRootEl?.parentNode) cachedRootEl.remove();
       if (cachedPortalEl?.parentNode) cachedPortalEl.remove();
     }
@@ -8583,11 +8602,30 @@
     } catch (_) {}
     try {
       if (typeof MutationObserver === 'function' && document.documentElement) {
-        const spaMo = new MutationObserver(() => {
-          if (isMountedInExpectedHosts()) return;
+        const spaMo = new MutationObserver((mutations) => {
+          let hasChildList = false;
+          let navClassChanged = false;
+          for (let i = 0; i < mutations.length; i++) {
+            const m = mutations[i];
+            if (m.type === 'childList') {
+              hasChildList = true;
+            } else if (
+              m.type === 'attributes' &&
+              (m.target === document.documentElement || m.target?.classList?.contains?.('nav-content'))
+            ) {
+              navClassChanged = true;
+            }
+          }
+          if (navClassChanged) uiRefs?.syncPanelReopenBtns?.();
+          if (!hasChildList || isMountedInExpectedHosts()) return;
           scheduleRouteSync();
         });
-        spaMo.observe(document.documentElement, { childList: true, subtree: true });
+        spaMo.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class'],
+        });
       }
     } catch (_) {}
   }
@@ -8692,7 +8730,6 @@
     mountUi,
     syncRouteAndMount,
     isPlaygroundRoute,
-    navigateNativeRoute,
     createNewChatHelper,
     renderAll,
     renderStatus,

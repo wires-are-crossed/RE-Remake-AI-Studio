@@ -372,10 +372,21 @@ class MockElement {
   querySelectorAll(selector) {
     const out = [];
     const parts = String(selector || '').split(',').map(s => s.trim()).filter(Boolean);
+    const matchChain = (el, chain) => {
+      const tokens = (chain.match(/(?:[^\s\[]+|\[[^\]]*\])+/g) || []).filter(Boolean);
+      if (!tokens.length || !matchesSimpleSelector(el, tokens[tokens.length - 1])) return false;
+      let idx = tokens.length - 2;
+      let anc = el.parentNode;
+      while (idx >= 0 && anc) {
+        if (matchesSimpleSelector(anc, tokens[idx])) idx--;
+        anc = anc.parentNode;
+      }
+      return idx < 0;
+    };
     const walk = (node) => {
       for (const c of node.children || []) {
         for (const sel of parts) {
-          if (matchesSimpleSelector(c, sel)) { out.push(c); break; }
+          if (matchChain(c, sel)) { out.push(c); break; }
         }
         walk(c);
       }
@@ -484,14 +495,91 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   if (mountNativeShell) {
     const appRoot = new MockElement('app-root');
     const msApp = new MockElement('ms-app');
+    const layout = new MockElement('div');
+    layout.className = 'makersuite-layout';
     const navbar = new MockElement('ms-navbar-v2');
+    const navContent = new MockElement('div');
+    navContent.className = 'nav-content v3-left-nav expanded';
+    const navHeader = new MockElement('div');
+    navHeader.className = 'navbar-header v3-design';
+    const logoLink = new MockElement('a');
+    logoLink.className = 'logo-link';
+    logoLink.setAttribute('href', '/prompts/new_chat');
+    const toggleBtn = new MockElement('button');
+    toggleBtn.className = 'navbar-toggle-button';
+    toggleBtn.setAttribute('aria-label', 'Collapse navigation menu');
+    toggleBtn.addEventListener('click', () => {
+      navContent.classList.toggle('collapsed');
+      navContent.classList.toggle('expanded');
+    });
+    navHeader.appendChild(logoLink);
+    navHeader.appendChild(toggleBtn);
+    const navEl = new MockElement('nav');
+    const navItems = new MockElement('ms-nav-items-v2');
+    const mainItems = new MockElement('ms-nav-items-main-v2');
+    const pgItems = new MockElement('ms-nav-items-playground-v2');
+    const modalityNav = new MockElement('ms-playground-modality-nav');
+    const pgLink = new MockElement('button');
+    pgLink.className = 'playground-link';
+    pgLink.textContent = 'Playground';
+    const imgBtn = new MockElement('button');
+    imgBtn.textContent = 'Images';
+    modalityNav.appendChild(pgLink);
+    modalityNav.appendChild(imgBtn);
+    const historyLink = new MockElement('a');
+    historyLink.setAttribute('href', '/library');
+    historyLink.textContent = 'History';
+    pgItems.appendChild(modalityNav);
+    pgItems.appendChild(historyLink);
+    const buildItems = new MockElement('ms-nav-items-build-v2');
+    const appsLink = new MockElement('a');
+    appsLink.setAttribute('href', '/apps');
+    appsLink.textContent = 'New app';
+    buildItems.appendChild(appsLink);
+    const dashLink = new MockElement('a');
+    dashLink.setAttribute('href', '/billing');
+    dashLink.textContent = 'Dashboard';
+    const docsLink = new MockElement('a');
+    docsLink.setAttribute('href', '/docs');
+    docsLink.textContent = 'Documentation';
+    mainItems.appendChild(pgItems);
+    mainItems.appendChild(buildItems);
+    mainItems.appendChild(dashLink);
+    mainItems.appendChild(docsLink);
+    navItems.appendChild(mainItems);
+    const bottomActions = new MockElement('div');
+    bottomActions.className = 'bottom-actions';
+    bottomActions.appendChild(new MockElement('ms-navbar-promo-card'));
+    bottomActions.appendChild(new MockElement('ms-navbar-footer'));
+    navEl.appendChild(navItems);
+    navEl.appendChild(bottomActions);
+    navContent.appendChild(navHeader);
+    navContent.appendChild(navEl);
+    navbar.appendChild(navContent);
+
     const layoutWrap = new MockElement('div');
     layoutWrap.className = 'layout-wrapper';
     const routerOutlet = new MockElement('span');
     routerOutlet.className = 'router-outlet-wrapper';
+    if (/^(\/u\/\d+)?\/prompts\/new_chat\/?$/.test(initialPathname || '')) {
+      const renderer = new MockElement('ms-prompt-renderer');
+      const chunkEditor = new MockElement('ms-chunk-editor');
+      const mainSec = new MockElement('section');
+      mainSec.className = 'chunk-editor-main';
+      const rightPanel = new MockElement('ms-right-side-panel');
+      const contentWrap = new MockElement('div');
+      contentWrap.className = 'content-container';
+      contentWrap.appendChild(new MockElement('ms-run-settings'));
+      rightPanel.appendChild(contentWrap);
+      chunkEditor.appendChild(mainSec);
+      chunkEditor.appendChild(rightPanel);
+      renderer.appendChild(chunkEditor);
+      routerOutlet.appendChild(renderer);
+    }
     layoutWrap.appendChild(routerOutlet);
-    msApp.appendChild(navbar);
-    msApp.appendChild(layoutWrap);
+    layout.appendChild(navbar);
+    layout.appendChild(layoutWrap);
+    msApp.appendChild(layout);
     appRoot.appendChild(msApp);
     body.appendChild(appRoot);
   }
@@ -855,7 +943,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace options, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic/Remake branding', async () => {
+test('CP 4-6: Bare-DOM fallback has #__zero_nav_chats (no fake left rail / Drive History / API keys), System instructions drawer, Workspace options, Alt+Shift+S / Alt+Shift+F, and zero Cyrillic/Remake branding', async () => {
   const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 10));
@@ -865,11 +953,13 @@ test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace op
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
   };
 
-  // Header & entire DOM have zero VIBE / Remake branding; Bookmarks hidden while enableBookmarks=false
+  // Header & entire DOM have zero VIBE / Remake / fake-nav branding; Bookmarks hidden while enableBookmarks=false
   const header = h.documentElement.querySelector('.ais-re-header');
   assert.ok(header);
   assert.equal(/vibe/i.test(header.textContent), false);
-  assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram/i.test(h.documentElement.textContent), false);
+  assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram|drive history/i.test(h.documentElement.textContent), false);
+  assert.equal(h.documentElement.querySelector('.ais-re-left-rail'), null);
+  assert.equal(h.Z.ui.navigateNativeRoute, undefined);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
   h.Z.setFeatureEnabled('enableBookmarks', true);
@@ -877,15 +967,11 @@ test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace op
   h.Z.setFeatureEnabled('enableBookmarks', false);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
-  // Unified left rail has [+ New chat], overflow 4-action menu, and 5 native AI Studio links
-  const leftSide = h.documentElement.querySelector('.ais-re-left-rail');
-  assert.ok(leftSide);
-  const nativeLinks = leftSide.querySelectorAll('.ais-re-nav-link');
-  assert.deepEqual(
-    nativeLinks.map(b => b.textContent),
-    ['Build', 'Drive History', 'Dashboard', 'API keys', 'Documentation']
-  );
-  const overflowBtn = leftSide.querySelector('[aria-label="More chat actions"]');
+  // Compact local-chats container has [+ New chat] and 4-action overflow menu (zero fake native nav links)
+  const navChats = h.documentElement.querySelector('#__zero_nav_chats');
+  assert.ok(navChats);
+  assert.equal(navChats.querySelectorAll('.ais-re-nav-link').length, 0);
+  const overflowBtn = navChats.querySelector('[aria-label="More chat actions"]');
   assert.ok(overflowBtn);
   overflowBtn.click();
   const leftMenu = h.documentElement.querySelector('.zs-move-menu');
@@ -939,14 +1025,14 @@ test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace op
   assert.equal(h.Z.uiState.settingsOpen, false);
   assert.equal(wsSection.classList.contains('is-collapsed'), true);
 
-  // Alt+Shift+F toggles BOTH left rail and right panel together and reveals reopen buttons
+  // Alt+Shift+F toggles BOTH #__zero_nav_chats and right panel together and reveals reopen buttons
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
 
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, true);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, true);
-  assert.equal(leftSide.classList.contains('collapsed'), true);
+  assert.equal(navChats.classList.contains('collapsed'), true);
   assert.equal(rightSide.classList.contains('collapsed'), true);
   assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, '');
   assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, '');
@@ -954,7 +1040,7 @@ test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace op
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
   assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
   assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
-  assert.equal(leftSide.classList.contains('collapsed'), false);
+  assert.equal(navChats.classList.contains('collapsed'), false);
   assert.equal(rightSide.classList.contains('collapsed'), false);
   assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, 'none');
   assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, 'none');
@@ -965,7 +1051,7 @@ test('CP 4-5: Unified AIS-styled shell, System instructions drawer, Workspace op
   assert.equal(h.Z.themes.getEffectiveTheme('light').bg, '#fcfcfc');
 });
 
-test('CP 4-5: Route guard matches ONLY /prompts/new_chat, keeps Drive chats /prompts/<id> native, and routes Dashboard SPA link cleanly', async () => {
+test('CP 4-6: Native ms-navbar-v2 preserved intact, #__zero_root embedded in ms-chunk-editor, #__zero_nav_chats in Playground nav, and Dashboard/Drive chats detach cleanly', async () => {
   const h = createIdbHarness({
     initialDbs: {},
     supportDatabasesApi: true,
@@ -977,13 +1063,21 @@ test('CP 4-5: Route guard matches ONLY /prompts/new_chat, keeps Drive chats /pro
   await new Promise(r => setTimeout(r, 10));
 
   const navbar = h.body.querySelector('ms-navbar-v2');
-  const billingLink = h.ctx.document.createElement('a');
-  billingLink.setAttribute('href', '/billing');
-  billingLink.textContent = 'Dashboard';
+  const pgNav = navbar.querySelector('ms-nav-items-playground-v2');
+  const routerOutlet = h.body.querySelector('span.router-outlet-wrapper');
+  const chunkEditor = h.body.querySelector('ms-chunk-editor');
+  const billingLink = navbar.querySelector('a[href="/billing"]');
+  assert.ok(navbar);
+  assert.ok(pgNav);
+  assert.ok(chunkEditor);
+  assert.ok(billingLink);
+  assert.ok(navbar.querySelector('a[href="/docs"]'));
+  assert.ok(navbar.querySelector('ms-navbar-footer'));
+
   billingLink.addEventListener('click', () => {
     h.historyObj.pushState({}, '', '/billing');
+    chunkEditor.remove();
   });
-  navbar.appendChild(billingLink);
 
   let mountedCount = 0;
   h.Z.on('ui:mounted', () => { mountedCount++; });
@@ -1003,38 +1097,42 @@ test('CP 4-5: Route guard matches ONLY /prompts/new_chat, keeps Drive chats /pro
   assert.equal(h.Z.ui.isPlaygroundRoute('/'), false);
 
   assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
+  assert.equal(h.Z.ui.navigateNativeRoute, undefined);
   const zeroRoot = h.body.querySelector('#__zero_root');
+  const navChats = h.body.querySelector('#__zero_nav_chats');
   const portalEl = h.body.querySelector('#__zero_portal');
-  assert.equal(zeroRoot?.parentNode, h.body);
+  assert.equal(zeroRoot?.parentNode, chunkEditor);
+  assert.equal(zeroRoot?.classList.contains('ais-re-embedded'), true);
+  assert.equal(navChats?.parentNode, pgNav);
   assert.equal(portalEl?.parentNode, h.body);
-  assert.ok(h.body.querySelector('#__zero_right_host'));
-  assert.ok(h.body.querySelector('ms-app'));
+  assert.ok(chunkEditor.querySelector('#__zero_right_host'));
   assert.equal(mountedCount, 0);
 
-  // Clicking Dashboard in our left rail triggers native ms-navbar-v2 link via SPA pushState
-  const dashBtn = zeroRoot.querySelector('.ais-re-nav-link[data-native-route="/billing"]');
-  assert.ok(dashBtn);
-  dashBtn.click();
+  // Clicking real native Dashboard link navigates via SPA pushState and cleanly detaches everything
+  billingLink.click();
   await new Promise(r => setTimeout(r, 15));
   assert.equal(h.locationObj.pathname, '/billing');
   assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
   assert.equal(h.body.querySelector('#__zero_root'), null);
+  assert.equal(h.body.querySelector('#__zero_nav_chats'), null);
   assert.equal(h.body.querySelector('#__zero_portal'), null);
+  assert.ok(h.body.querySelector('ms-navbar-v2'));
   assert.ok(h.body.querySelector('ms-app'));
 
-  // Opening Drive chat /prompts/drive_file_123 from History stays native (never hijacked!)
-  h.historyObj.pushState({}, '', '/library');
-  await new Promise(r => setTimeout(r, 15));
-  assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
+  // Opening Drive chat /prompts/drive_file_123 stays native (never hijacked!)
   h.historyObj.pushState({}, '', '/prompts/drive_file_123');
   await new Promise(r => setTimeout(r, 15));
   assert.equal(h.documentElement.classList.contains('ais-re-active'), false);
   assert.equal(h.body.querySelector('#__zero_root'), null);
+  assert.equal(h.body.querySelector('#__zero_nav_chats'), null);
 
-  // Returning to /prompts/new_chat re-attaches cleanly without re-emitting ui:mounted
+  // Returning to /prompts/new_chat re-attaches cleanly inside ms-chunk-editor & ms-nav-items-playground-v2
+  routerOutlet.appendChild(chunkEditor);
   h.historyObj.pushState({}, '', '/prompts/new_chat');
   await new Promise(r => setTimeout(r, 15));
   assert.equal(h.documentElement.classList.contains('ais-re-active'), true);
   assert.equal(h.body.querySelector('#__zero_root'), zeroRoot);
+  assert.equal(zeroRoot.parentNode, chunkEditor);
+  assert.equal(navChats.parentNode, pgNav);
   assert.equal(mountedCount, 0);
 });
