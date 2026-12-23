@@ -14,7 +14,8 @@ const SRC_01 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '01_css_th
 const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_store.js'), 'utf8');
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
-const SRC_07 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07_workspace_ui.js'), 'utf8');
+const SRC_07A = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07a_workspace_controller.js'), 'utf8');
+const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_cli_shell_ui.js'), 'utf8');
 const SRC_09 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '09_export_import.js'), 'utf8');
 
 function cloneIdbVal(v) {
@@ -660,7 +661,8 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   if (withUi) {
     vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
     vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
-    vm.runInContext(SRC_07, ctx, { filename: '07_workspace_ui.js' });
+    vm.runInContext(SRC_07A, ctx, { filename: '07a_workspace_controller.js' });
+    vm.runInContext(SRC_07B, ctx, { filename: '07b_cli_shell_ui.js' });
   }
   if (withIo) {
     vm.runInContext(SRC_09, ctx, { filename: '09_export_import.js' });
