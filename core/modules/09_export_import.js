@@ -2223,12 +2223,17 @@
       threshold: NATIVE_SAFETY_THRESHOLDS[Number(sMap[cat]) || 5] || 'OFF',
     }));
 
+    const stopSeqs = Z.rpc?.normalizeStopSequences
+      ? Z.rpc.normalizeStopSequences(prefs.stopSequences)
+      : (Array.isArray(prefs.stopSequences) ? prefs.stopSequences.map(s => String(s || '').trim()).filter(Boolean).slice(0, 5) : []);
+
     const runSettings = {
       temperature: numOr(prefs.temperature, numOr(meta?.defaultTemp, 1)),
       model,
       topP: numOr(prefs.topP, numOr(meta?.defaultTopP, 0.95)),
       topK: 64,
       maxOutputTokens: numOr(prefs.maxOutputTokens, numOr(meta?.maxOutTokens, 65536)),
+      ...(stopSeqs.length ? { stopSequences: stopSeqs } : {}),
       safetySettings,
       enableCodeExecution: false,
       enableSearchAsATool: Boolean(prefs.useGoogleSearch),
@@ -2332,6 +2337,14 @@
     }
   }
 
+  function getCurrentAccountOwnerKey() {
+    const info = Z.rpc?.getAccountInfo?.();
+    if (!info) return '';
+    if (info.email) return String(info.email).trim().toLowerCase();
+    if (info.uIndex !== undefined && info.uIndex !== null && info.uIndex !== '') return `u:${String(info.uIndex).trim()}`;
+    return '';
+  }
+
   async function pushChatToDrive(chatId = null, opts = {}) {
     const preStore = Z.db?.store;
     const preId = chatId || preStore?.prefs?.activeChatId || '';
@@ -2355,6 +2368,24 @@
           showToast('Google Drive save helper unavailable');
           return { ok: false, error: 'Google Drive save helper unavailable' };
         }
+        const currentOwner = getCurrentAccountOwnerKey();
+        if (
+          !opts.forceNew &&
+          !opts.skipAccountGuard &&
+          chat.linkedDriveId &&
+          chat.linkedDriveOwner &&
+          currentOwner &&
+          chat.linkedDriveOwner !== currentOwner &&
+          typeof Z.confirm === 'function'
+        ) {
+          const proceed = await Z.confirm({
+            title: 'Different Google Account',
+            message: `This session was last synced with "${chat.linkedDriveOwner}", but the active account is "${currentOwner}".\nContinue pushing to the active account's Drive?`,
+            confirmLabel: 'Push Anyway',
+            danger: true,
+          });
+          if (!proceed) return { ok: false, cancelled: true, accountMismatch: true };
+        }
         if (chat.id === store.prefs?.activeChatId && Z.ui?.commitActiveTitle) {
           await Z.ui.commitActiveTitle(true);
         }
@@ -2365,6 +2396,7 @@
           jsonObj,
         });
         chat.linkedDriveId = String(res.id);
+        if (currentOwner) chat.linkedDriveOwner = currentOwner;
         chat.linkedDriveSyncedAt = Date.now();
         await Z.db.markChatDirty(chat.id, true);
         Z.ui?.renderChatsList?.();
@@ -2448,7 +2480,9 @@
           if (nat.title) target.title = nat.title;
           target.messageCount = cleanMsgs.length;
           target.updatedAt = now;
+          const currentOwner = getCurrentAccountOwnerKey();
           target.linkedDriveId = cleanId;
+          if (currentOwner) target.linkedDriveOwner = currentOwner;
           target.linkedDriveSyncedAt = now;
           store.bodies.set(target.id, cleanMsgs);
           Z.uiState.editingTurnId = null;
@@ -2466,7 +2500,9 @@
           return { ok: true, updated: true, chatId: target.id, driveId: cleanId };
         }
 
+        const currentOwner = getCurrentAccountOwnerKey();
         nat.linkedDriveId = cleanId;
+        if (currentOwner) nat.linkedDriveOwner = currentOwner;
         nat.linkedDriveSyncedAt = Date.now();
         const res = await commitParsedChatsBatch([nat]);
         Z.ui?.syncDriveSyncBtn?.();
@@ -2486,6 +2522,7 @@
     const chat = store.chats.find(c => c.id === targetId);
     if (!chat) return false;
     delete chat.linkedDriveId;
+    delete chat.linkedDriveOwner;
     delete chat.linkedDriveSyncedAt;
     await Z.db.markChatDirty(chat.id, true);
     Z.ui?.renderChatsList?.();

@@ -721,6 +721,7 @@
     const rpc = Z.rpc?.state;
     Z.uiRefs.errLine.textContent = rpc?.errorText ? `Error: ${rpc.errorText}` : '';
     Z.uiRefs?.syncDriveSyncBtn?.();
+    Z.uiRefs?.syncCliFooter?.();
   }
 
   function updateComposerButtons() {
@@ -882,6 +883,7 @@
     renderThinkingLevelSelect();
     syncToolsUi();
     syncRunSettingsUi();
+    Z.uiRefs?.syncCliFooter?.();
   }
 
   function buildChatPreviewNodes(c, cnt, q, match) {
@@ -2083,6 +2085,7 @@
       try { revealHitListEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
     }
     Z.uiRefs?.syncDriveSyncBtn?.();
+    if (Z.uiState.activeTab === 'sessions') Z.uiRefs?.syncSessionsTab?.();
     if (renameFocusTarget) {
       requestAnimationFrame(() => {
         if (!renameFocusTarget.isConnected) return;
@@ -4631,6 +4634,8 @@
     for (const e of buckets.normalRoot) { listNodes.push(buildPromptItemNode(e)); hasTreeContent = true; }
 
     Z.uiRefs?.syncSystemBar?.();
+    Z.uiRefs?.syncCliFooter?.();
+    Z.uiRefs?.syncPromptsEditor?.();
     if (!noneRow && !hasTreeContent) {
       Z.uiRefs.promptsListBox?.replaceChildren(
         h('div', { style: 'padding:12px 10px; font-size:12px; color:var(--ais-muted, #9aa0a6);', textContent: 'No prompts match search' })
@@ -4699,10 +4704,22 @@
       const activeModelName = Z.rpc?.getModelMeta?.(activeModelId)?.name
         || String(activeModelId || '').replace(/^models\//, '')
         || 'Playground';
+      const activeSys = Z.db?.getActiveSystemPrompt?.();
       Z.uiRefs.chatCol.replaceChildren(
-        h('div', { className: 'zs-empty-state' },
+        h('div', { className: 'zs-empty-state cli-boot-box' },
           h('h2', { textContent: activeModelName }),
-          h('p', { textContent: 'Start typing a prompt below.' })
+          h('p', { textContent: `Local session ready${activeSys?.title ? ` · Sys: ${activeSys.title}` : ''}. Type a prompt or / for commands.` }),
+          h('div', { className: 'cli-boot-hints' },
+            ...[['/model', 'Change model'], ['/think', 'Thinking level'], ['/drive', 'Drive sync'], ['/help', 'All commands']].map(([cmd, tip]) =>
+              h('button', {
+                type: 'button',
+                className: 'cli-boot-chip',
+                title: tip,
+                textContent: cmd,
+                onClick: () => Z.uiRefs?.runSlashCommand?.(cmd),
+              })
+            )
+          )
         )
       );
       renderChatsList();
@@ -5831,16 +5848,29 @@
 
   function closeSettingsModal() {
     Z.uiState.settingsOpen = false;
+    if (Z.uiRefs?.switchTab) {
+      if (Z.uiState.activeTab === 'settings') Z.uiRefs.switchTab('current');
+      return true;
+    }
     wsOptsCtrl?.setExpanded?.(false);
     return true;
   }
 
   function renderStudioPopover() {
+    if (Z.uiRefs?.syncSettingsTab) {
+      Z.uiRefs.syncSettingsTab();
+      return;
+    }
     wsOptsCtrl?.sync?.();
   }
 
   function openSettingsModal(_initialTab = null) {
     if (!Z.uiRefs) return;
+    if (Z.uiRefs?.switchTab) {
+      Z.uiState.settingsOpen = true;
+      Z.uiRefs.switchTab('settings');
+      return;
+    }
     const store = Z.db?.store;
     if (store?.prefs?.rightCollapsed) {
       store.prefs.rightCollapsed = false;
@@ -6322,12 +6352,9 @@
   function renderAll() {
     if (!Z.uiRefs) return;
     const prefs = Z.db.store.prefs;
-    if (!document.querySelector('ms-navbar-v2')) {
-      Z.uiRefs.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
-    } else {
-      Z.uiRefs.leftSide?.classList?.remove('collapsed');
-    }
-    Z.uiRefs.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
+    const sbOpen = Boolean(prefs.cliSidebarOpen);
+    Z.uiState.sidebarOpen = sbOpen;
+    Z.uiRefs.leftSide?.classList?.toggle('collapsed', !sbOpen);
     Z.uiRefs.syncPanelReopenBtns?.();
 
     renderChatsList();

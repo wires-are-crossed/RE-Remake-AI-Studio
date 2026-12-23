@@ -1451,6 +1451,17 @@
     return state.accountInfo;
   }
 
+  function buildAccountSlotUrl(uIndex) {
+    const idx = String(uIndex ?? '').replace(/\D+/g, '') || '0';
+    let origin = 'https://aistudio.google.com';
+    try {
+      if (typeof location !== 'undefined' && /^https:\/\/aistudio\.google\.com$/i.test(String(location.origin || ''))) {
+        origin = location.origin;
+      }
+    } catch (_) {}
+    return `${origin}/u/${idx}/prompts/new_chat`;
+  }
+
   function buildSwitchAccountUrl() {
     const info = getAccountInfo();
     const idx = info?.uIndex || '0';
@@ -2440,6 +2451,21 @@
     return null;
   }
 
+  function normalizeStopSequences(raw) {
+    let items = [];
+    if (Array.isArray(raw)) items = raw;
+    else if (typeof raw === 'string') items = raw.split(/\r?\n|,/);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < items.length && out.length < 5; i++) {
+      const s = String(items[i] ?? '').trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+    return out;
+  }
+
   function buildGenerationConfig(modelId = null) {
     const prefs = Z.db?.store?.prefs || {};
     const targetModelId = modelId || prefs.modelId;
@@ -2472,7 +2498,8 @@
     }
     const lvl = getEffectiveThinkingLevel(targetModelId);
     const mr = getEffectiveMediaResolution(targetModelId);
-    const cfg = [null, [], null, maxTok, temp, topP, 64];
+    const stops = normalizeStopSequences(prefs.stopSequences);
+    const cfg = [null, stops, null, maxTok, temp, topP, 64];
     if (lvl && lvl !== 6) {
       while (cfg.length < 16) cfg.push(null);
       cfg[16] = [true, null, null, lvl];
@@ -3843,6 +3870,7 @@
     getDefaultMediaResolutionForModel,
     getEffectiveMediaResolution,
     buildSafetySettings,
+    normalizeStopSequences,
     buildGenerationConfig,
     isChatGenerating,
     isAnyGenerating,
@@ -3874,6 +3902,7 @@
     base64ToBlob,
     wipeOriginalSite,
     getAccountInfo,
+    buildAccountSlotUrl,
     buildSwitchAccountUrl,
     fetchModels,
     ensureListModelsFallback,

@@ -1919,6 +1919,7 @@
 
     card.appendChild(h('div', { className: 'zs-author-row' },
       abPillEl,
+      h('span', { className: 'cli-turn-glyph ' + (isUser ? 'is-user' : 'is-model'), textContent: isUser ? '\u203a' : '\u25cf' }),
       h('span', {
         className: 'zs-author-name',
         title: m.abGroupId ? 'Dual comparison variant' : 'Click to switch User / Model',
@@ -2115,12 +2116,14 @@
             syncTurnContextStates();
           },
         }, makeSvg(isThExcl ? ICONS.eyeOff : ICONS.eye, 14));
+        const thChevron = h('span', { className: 'cli-th-chev', textContent: isExp ? '\u25be' : '\u25b8' });
         const thHead = h('div', {
           className: 'zs-thought-head',
           title: 'Click to expand / collapse thoughts',
           onClick: () => {
             const next = !thCard.classList.contains('expanded');
             thCard.classList.toggle('expanded', next);
+            thChevron.textContent = next ? '\u25be' : '\u25b8';
             if (next) Z.uiState.expandedThoughts.add(m.id);
             else Z.uiState.expandedThoughts.delete(m.id);
             if (next && thBody) {
@@ -2139,8 +2142,9 @@
             schedulePinnedSubheads();
           },
         },
-          h('span', { className: 'zs-thought-spark' + (m.isStreaming && !m.text ? ' spinning' : '') }, makeSvg(ICONS.spark, 15)),
-          h('span', { textContent: 'Thoughts' }),
+          thChevron,
+          h('span', { className: 'zs-thought-spark' + (m.isStreaming && !m.text ? ' spinning' : '') }, makeSvg(ICONS.spark, 13)),
+          h('span', { textContent: 'Thought' }),
           h('span', { className: 'zs-th-tok-badge' }),
           thEyeBtn
         );

@@ -1,15 +1,16 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 07b_cli_shell_ui.js >>>>>>>>>>>>>>>>>>>>
 
-/* === MODULE 07B: CLI SHELL UI & MODE SWITCHER === */
+/* === MODULE 07B: OPTION 4 COPILOT CLI-STYLE 4-TAB SHELL UI === */
 (() => {
   'use strict';
 
   const Z = window.__aisZero;
   const C = Z?.uiCtrl;
-  if (!Z || !C || !Z.registerModule('07b_cli_shell_ui', { name: 'CLI Shell UI & Mode Switcher' })) return;
+  if (!Z || !C || !Z.registerModule('07b_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
 
   const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
   const {
+    WIDTH_PRESETS,
     isPlaygroundRoute,
     hasNativeShellContainer,
     appendMarkedSnippet,
@@ -32,6 +33,7 @@
     closeMoveMenu,
     createNewChatHelper,
     createNewPromptHelper,
+    deleteChatInteractive,
     bindListRootDropHandlers,
     renderChatsList,
     openSnippetEditorModal,
@@ -55,7 +57,6 @@
     closeSettingsModal,
     renderStudioPopover,
     openSettingsModal,
-    buildWorkspaceOptionsSection,
     syncBottomToggles,
     saveActiveDraft,
     flushActiveDraft,
@@ -67,6 +68,39 @@
     renderAll,
   } = C;
 
+  const CLI_TABS = ['current', 'sessions', 'prompts', 'settings'];
+  const CLI_TAB_LABELS = {
+    current: 'Current',
+    sessions: 'Sessions',
+    prompts: 'Prompts',
+    settings: 'Settings',
+  };
+  const CLI_SOURCES = ['all', 'local', 'linked', 'drive', 'pinned'];
+  const CLI_SOURCE_LABELS = {
+    all: 'All',
+    local: 'Local',
+    linked: 'Linked',
+    drive: 'Drive',
+    pinned: 'Pinned',
+  };
+  const CLI_VERSION = 'v0.7.0-exp.1';
+
+  const SLASH_COMMANDS = [
+    { cmd: '/new', arg: '', desc: 'Start a new local session' },
+    { cmd: '/sessions', arg: '[source]', desc: 'Open Sessions tab (all, local, linked, drive, pinned)' },
+    { cmd: '/model', arg: '[query]', desc: 'Open model picker or switch model' },
+    { cmd: '/think', arg: '[off|min|low|med|high|xhigh]', desc: 'Set thinking level for active model' },
+    { cmd: '/temp', arg: '<0..2|auto>', desc: 'Set temperature or reset to model default' },
+    { cmd: '/sys', arg: '[name|none]', desc: 'Open Prompts tab or select system prompt' },
+    { cmd: '/drive', arg: '[push|pull|open|browse]', desc: 'Sync active session with AI Studio Drive' },
+    { cmd: '/export', arg: '[md|zip|pdf]', desc: 'Export active chat or open Chat-to-PDF' },
+    { cmd: '/tools', arg: '[search|url|drive]', desc: 'Jump to Tools or toggle a tool' },
+    { cmd: '/settings', arg: '', desc: 'Open Settings tab' },
+    { cmd: '/u', arg: '[0..4]', desc: 'Switch Google account slot (requires extension)' },
+    { cmd: '/ais', arg: '', desc: 'Return to native Google AI Studio' },
+    { cmd: '/help', arg: '', desc: 'Show shortcuts and slash commands' },
+  ];
+
   let uiRefs = null;
   let navKeyBound = false;
   let uiBuilt = false;
@@ -77,30 +111,157 @@
   let launcherSyncScheduled = false;
   let userToggledWorkspace = false;
   let launcherObserverInstalled = false;
+  let freshSessionBootChecked = false;
+  let activePickerBackdrop = null;
 
-  function mountUi() {
-    if (!document.body) return;
-    const root = ensureUiBuilt();
-    if (root && root.parentNode !== document.body) document.body.appendChild(root);
-    if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
-    if (!uiMountedEmitted) {
-      uiMountedEmitted = true;
-      Z.themes?.applyThemeAndLayout?.();
-      renderAll();
-      Z.emit('ui:mounted');
+  function formatRelativeTime(ts) {
+    const t = Number(ts) || 0;
+    if (!t) return '-';
+    const diff = Math.max(0, Date.now() - t);
+    const sec = Math.floor(diff / 1000);
+    if (sec < 60) return 'just now';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    const day = Math.floor(hr / 24);
+    if (day === 1) return 'yesterday';
+    if (day < 7) return `${day}d ago`;
+    const wk = Math.floor(day / 7);
+    if (wk < 5) return `${wk}w ago`;
+    const mo = Math.floor(day / 30);
+    return `${mo}mo ago`;
+  }
+
+  function isFeatEnabled(key) {
+    const prefs = Z.db?.store?.prefs || {};
+    if (typeof Z.isFeatureEnabled === 'function') return Z.isFeatureEnabled(key);
+    if (key === 'enableBookmarkSelectionPopup') {
+      return Boolean(prefs.enableBookmarks && prefs.enableBookmarkSelectionPopup);
     }
-    ensureLauncherMounted();
-    installLauncherObserver();
-    const nativeShell = hasNativeShellContainer();
-    const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
-    if (!nativeShell || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
-      openWorkspace({ fromAuto: true });
-    } else {
-      Z.uiState.workspaceOpen = false;
-      cachedRootEl?.classList?.add('ais-re-hidden');
-      cachedPortalEl?.classList?.add('ais-re-hidden');
-      cachedLauncherEl?.classList?.remove('ais-re-hidden');
+    return Boolean(prefs[key]);
+  }
+
+  function closeActivePicker() {
+    if (!activePickerBackdrop) return false;
+    const el = activePickerBackdrop;
+    activePickerBackdrop = null;
+    el._cleanup?.();
+    el.remove();
+    return true;
+  }
+
+  function openCliPicker({ title, placeholder = 'Filter...', note = '', items = [], initialFilter = '', onSelect }) {
+    closeActivePicker();
+    const host = cachedPortalEl || document.getElementById('__zero_portal') || document.getElementById('__zero_root') || document.body;
+    if (!host) return null;
+
+    let selectedIdx = 0;
+    let filtered = [...items];
+
+    const filterInput = placeholder !== null ? h('input', {
+      type: 'text',
+      className: 'cli-picker-input',
+      placeholder,
+      value: initialFilter,
+    }) : null;
+    const listEl = h('div', { className: 'cli-picker-list' });
+
+    const renderList = () => {
+      const q = (filterInput?.value || '').trim().toLowerCase();
+      filtered = q
+        ? items.filter((it) => `${it.label} ${it.sub || ''} ${it.search || ''}`.toLowerCase().includes(q))
+        : [...items];
+      if (!filtered.length) {
+        listEl.replaceChildren(h('div', { className: 'cli-s-empty', style: 'margin:6px;', textContent: 'No matching items.' }));
+        return;
+      }
+      if (selectedIdx >= filtered.length) selectedIdx = 0;
+      if (selectedIdx < 0) selectedIdx = filtered.length - 1;
+      const rows = filtered.map((it, idx) => h('button', {
+        type: 'button',
+        className: 'cli-picker-item' + (idx === selectedIdx ? ' is-active' : ''),
+        onMouseenter: () => {
+          selectedIdx = idx;
+          Array.from(listEl.children).forEach((ch, ci) => ch.classList.toggle('is-active', ci === idx));
+        },
+        onClick: async () => {
+          closeActivePicker();
+          await (it.run ? it.run() : onSelect?.(it));
+        },
+      },
+        h('span', { textContent: it.label }),
+        it.sub ? h('span', { className: 'cli-picker-item-sub', textContent: it.sub }) : null
+      ));
+      listEl.replaceChildren(...rows);
+      try { listEl.children[selectedIdx]?.scrollIntoView?.({ block: 'nearest' }); } catch (_) {}
+    };
+
+    const onKey = async (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeActivePicker();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (filtered.length) {
+          selectedIdx = (selectedIdx + 1) % filtered.length;
+          renderList();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (filtered.length) {
+          selectedIdx = (selectedIdx - 1 + filtered.length) % filtered.length;
+          renderList();
+        }
+      } else if (e.key === 'Enter' && filtered[selectedIdx]) {
+        e.preventDefault();
+        e.stopPropagation();
+        const chosen = filtered[selectedIdx];
+        closeActivePicker();
+        await (chosen.run ? chosen.run() : onSelect?.(chosen));
+      }
+    };
+
+    if (filterInput) {
+      filterInput.addEventListener('input', () => {
+        selectedIdx = 0;
+        renderList();
+      });
     }
+
+    const box = h('div', { className: 'cli-picker-box', onClick: (e) => e.stopPropagation() },
+      h('div', { className: 'cli-picker-head' },
+        h('span', { textContent: title }),
+        h('button', {
+          type: 'button',
+          className: 'cli-btn',
+          textContent: 'Esc',
+          onClick: () => closeActivePicker(),
+        })
+      ),
+      note ? h('div', { className: 'cli-picker-note', textContent: note }) : null,
+      filterInput,
+      listEl
+    );
+
+    const backdrop = h('div', {
+      className: 'cli-picker-backdrop',
+      onClick: () => closeActivePicker(),
+    }, box);
+    backdrop._cleanup = () => {
+      document.removeEventListener('keydown', onKey, true);
+    };
+    document.addEventListener('keydown', onKey, true);
+    host.appendChild(backdrop);
+    activePickerBackdrop = backdrop;
+    renderList();
+    requestAnimationFrame(() => {
+      if (filterInput) filterInput.focus?.();
+    });
+    return backdrop;
   }
 
   function ensureUiBuilt() {
@@ -110,14 +271,22 @@
 
     const store = Z.db.store;
 
+    // ── Shared Top-level Elements ──
     let cancelTopEsc = false;
     let titleWrap = null;
+    let pmPathEl = null;
     const syncTopTitleUi = () => {
-      if (!titleWrap) return;
       const c = Z.db.getActiveChat();
-      const dirty = Boolean(c && titleInput.value.trim() !== (c.title || ''));
-      titleWrap.classList.toggle('is-dirty', dirty);
-      titleInput.title = c?.title || titleInput.value || '';
+      const titleText = c?.title || 'Untitled';
+      if (titleWrap) {
+        const dirty = Boolean(c && titleInput.value.trim() !== (c.title || ''));
+        titleWrap.classList.toggle('is-dirty', dirty);
+        titleInput.title = titleText;
+      }
+      if (pmPathEl) {
+        pmPathEl.textContent = `~/${titleText}`;
+        pmPathEl.title = titleText;
+      }
     };
     const commitTopTitle = async (silent = false) => {
       const c = Z.db.getActiveChat();
@@ -139,7 +308,7 @@
     };
     const titleInput = h('input', {
       className: 'zs-title-input',
-      placeholder: 'Chat title...',
+      placeholder: 'Session title...',
       onFocus: () => { cancelTopEsc = false; syncTopTitleUi(); },
       onInput: () => syncTopTitleUi(),
       onKeydown: async (e) => {
@@ -163,13 +332,13 @@
     const titleSaveBtn = h('button', {
       type: 'button',
       className: 'zs-title-save',
-      title: 'Save chat name',
+      title: 'Save session name',
       onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); },
       onClick: async (e) => {
         e.stopPropagation();
         await commitTopTitle(false);
       },
-    }, makeSvg(ICONS.check, 15));
+    }, makeSvg(ICONS.check, 14));
     titleWrap = h('div', { className: 'zs-title-wrap' }, titleInput, titleSaveBtn);
 
     const hdrTokBtn = h('button', {
@@ -180,10 +349,11 @@
       onClick: () => openContextManagerModal(false),
     });
 
-    let bmScope = 'all'; // 'all' | 'chat'
+    // ── Bookmarks Popover (opt-in) ──
+    let bmScope = 'all';
     let bmFilterQuery = '';
     const bmBadgeEl = h('span', { className: 'zs-bm-badge' });
-    const bmIconEl = makeSvg(ICONS.bookmarkOutline, 18);
+    const bmIconEl = makeSvg(ICONS.bookmarkOutline, 16);
     let bookmarksPop = null;
     let bmSearchInput = null;
     let bmListBox = null;
@@ -212,20 +382,17 @@
       const activeChatId = Z.db?.getActiveChat?.()?.id || '';
       const qRaw = bmFilterQuery.trim();
       const qLow = qRaw.toLowerCase();
-
       if (bmHeadTitleEl) bmHeadTitleEl.textContent = `Bookmarks (${all.length})`;
       if (bmScopeAllBtn) bmScopeAllBtn.classList.toggle('active', bmScope === 'all');
       if (bmScopeChatBtn) bmScopeChatBtn.classList.toggle('active', bmScope === 'chat');
-
       const filtered = all.filter((bm) => {
         if (bmScope === 'chat' && bm.chatId !== activeChatId) return false;
         if (!qLow) return true;
-        const cTitle = store.chats.find(c => c.id === bm.chatId)?.title || bm.chatTitle || '';
+        const cTitle = store.chats.find((c) => c.id === bm.chatId)?.title || bm.chatTitle || '';
         return cTitle.toLowerCase().includes(qLow)
           || String(bm.quote || '').toLowerCase().includes(qLow)
           || String(bm.snippet || '').toLowerCase().includes(qLow);
       });
-
       if (!filtered.length) {
         bmListBox.replaceChildren(h('div', {
           className: 'zs-bm-empty',
@@ -235,24 +402,21 @@
         }));
         return;
       }
-
       const cards = filtered.map((bm) => {
-        const liveChat = store.chats.find(c => c.id === bm.chatId);
+        const liveChat = store.chats.find((c) => c.id === bm.chatId);
         const liveTitle = liveChat?.title || bm.chatTitle || 'Deleted chat';
-        const roleLabel = bm.turnRole === 'user'
-          ? 'User'
-          : `Model${bm.abSide ? ' ' + bm.abSide : ''}`;
+        const roleLabel = bm.turnRole === 'user' ? 'User' : `Model${bm.abSide ? ' ' + bm.abSide : ''}`;
         const sideMeta = bm.inThought ? `${roleLabel} · Thoughts` : roleLabel;
         const quoteEl = h('div', { className: 'zs-bm-quote' });
         const displayTxt = bm.quote || bm.snippet || '(empty)';
         if (qRaw) appendMarkedRegex(quoteEl, displayTxt, qRaw, false, false);
         else quoteEl.textContent = displayTxt;
-
         return h('div', {
           className: 'zs-bm-card',
           title: 'Open chat & jump to bookmark',
           onClick: async () => {
             closeBookmarksPop();
+            switchTab('current');
             await jumpToBookmark(bm);
           },
         },
@@ -279,7 +443,7 @@
 
     const bookmarksBtn = h('button', {
       type: 'button',
-      className: 'zs-icon-btn zs-bm-btn',
+      className: 'cli-btn zs-bm-btn',
       title: 'Bookmarks — saved quotes & messages',
       'aria-label': 'Bookmarks',
       onClick: (e) => {
@@ -289,7 +453,6 @@
         const nextOpen = !Z.uiState.bookmarksOpen;
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'bookmarks');
-          closeSettingsModal();
           Z.uiState.bookmarksOpen = true;
           bookmarksBtn.classList.add('is-active');
           renderBookmarksPopover();
@@ -307,56 +470,227 @@
     }, bmIconEl, bmBadgeEl);
 
     bmHeadTitleEl = h('span', { className: 'zs-bm-head-title' }, makeSvg(ICONS.bookmark, 15), 'Bookmarks (0)');
-    bmScopeAllBtn = h('button', {
-      type: 'button',
-      className: 'zs-bm-scope-btn active',
-      textContent: 'All chats',
-      onClick: () => { bmScope = 'all'; renderBookmarksPopover(); },
-    });
-    bmScopeChatBtn = h('button', {
-      type: 'button',
-      className: 'zs-bm-scope-btn',
-      textContent: 'This chat',
-      onClick: () => { bmScope = 'chat'; renderBookmarksPopover(); },
-    });
+    bmScopeAllBtn = h('button', { type: 'button', className: 'zs-bm-scope-btn active', textContent: 'All chats', onClick: () => { bmScope = 'all'; renderBookmarksPopover(); } });
+    bmScopeChatBtn = h('button', { type: 'button', className: 'zs-bm-scope-btn', textContent: 'This chat', onClick: () => { bmScope = 'chat'; renderBookmarksPopover(); } });
     bmSearchInput = h('input', {
       className: 'zs-input',
       placeholder: 'Search bookmarks...',
-      onInput: (e) => {
-        bmFilterQuery = e.target.value || '';
-        renderBookmarksPopover();
-      },
-      onKeydown: (e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          closeBookmarksPop();
-        }
-      },
+      onInput: (e) => { bmFilterQuery = e.target.value || ''; renderBookmarksPopover(); },
+      onKeydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeBookmarksPop(); } },
     });
     bmListBox = h('div', { className: 'zs-bm-list' });
     bookmarksPop = h('div', { className: 'zs-bm-pop', onClick: (e) => e.stopPropagation() },
-      h('div', { className: 'zs-bm-head' },
-        bmHeadTitleEl,
-        h('div', { className: 'zs-bm-scope-tabs' }, bmScopeAllBtn, bmScopeChatBtn)
-      ),
+      h('div', { className: 'zs-bm-head' }, bmHeadTitleEl, h('div', { className: 'zs-bm-scope-tabs' }, bmScopeAllBtn, bmScopeChatBtn)),
       bmSearchInput,
       bmListBox
     );
     syncBookmarkBadgeUi();
 
-    const refreshActiveFindAfterOptChange = () => {
-      const qCur = Z.uiState.chatFilter.trim();
-      if (qCur.length < 2) {
-        clearActiveFind(true);
+    // ── Account Switcher Button (opt-in) ──
+    const openAccountSwitcherModal = () => {
+      const info = Z.rpc?.getAccountInfo?.() || {};
+      const curIdx = String(info.uIndex ?? '0');
+      const acctLabel = info.email || `/u/${curIdx}`;
+      const items = [0, 1, 2, 3, 4].map((idx) => {
+        const sIdx = String(idx);
+        const url = Z.rpc?.buildAccountSlotUrl
+          ? Z.rpc.buildAccountSlotUrl(idx)
+          : `https://aistudio.google.com/u/${idx}/prompts/new_chat`;
+        return {
+          label: `/u/${idx}  ${sIdx === curIdx ? '(active)' : ''}`.trim(),
+          sub: sIdx === curIdx ? acctLabel : url,
+          run: () => {
+            if (sIdx === curIdx) {
+              Z.io?.showToast?.(`Already on /u/${idx}`);
+              return;
+            }
+            location.href = url;
+          },
+        };
+      });
+      items.push({
+        label: 'Google Account Chooser...',
+        sub: 'accounts.google.com',
+        run: () => {
+          const chooser = Z.rpc?.buildSwitchAccountUrl?.();
+          if (chooser) window.open(chooser, '_blank', 'noopener');
+        },
+      });
+      openCliPicker({
+        title: `Switch Google Account (Active: ${acctLabel})`,
+        placeholder: null,
+        note: 'Local IndexedDB (ais_reremake_db_v1) is shared across /u/N/ accounts. Google Drive sync and model quotas follow the active account.',
+        items,
+      });
+    };
+
+    const accountBtn = h('button', {
+      type: 'button',
+      className: 'cli-acct-pill',
+      title: 'Switch Google AI Studio account slot (/u/N/)',
+      'aria-label': 'Switch Google account',
+      onClick: (e) => {
+        e.stopPropagation();
+        openAccountSwitcherModal();
+      },
+    });
+    const syncAccountBtn = () => {
+      const info = Z.rpc?.getAccountInfo?.() || {};
+      const label = info.email
+        ? `${info.email}`
+        : `/u/${String(info.uIndex ?? '0')}`;
+      accountBtn.textContent = label;
+    };
+    syncAccountBtn();
+
+    // ── Exit Button ──
+    const exitBtn = h('button', {
+      type: 'button',
+      className: 'ais-re-exit-btn',
+      title: 'Return to Google AI Studio (Alt+Shift+R)',
+      'aria-label': 'Back to AI Studio',
+      textContent: '\u2190 AI Studio',
+      onClick: (e) => {
+        e.stopPropagation();
+        closeWorkspace();
+      },
+    });
+
+    // ── Top 4-Tab Bar ──
+    const tabBtns = {};
+    const tabsLeftEl = h('nav', { className: 'cli-tabs-left', role: 'tablist', 'aria-label': 'Workspace views' },
+      ...CLI_TABS.map((id) => {
+        const btn = h('button', {
+          type: 'button',
+          role: 'tab',
+          className: 'cli-tab' + (id === 'current' ? ' is-active' : ''),
+          'data-tab': id,
+          'aria-selected': id === 'current' ? 'true' : 'false',
+          textContent: CLI_TAB_LABELS[id],
+          onClick: () => switchTab(id),
+        });
+        tabBtns[id] = btn;
+        return btn;
+      })
+    );
+    const tabsRightEl = h('div', { className: 'cli-tabs-right' }, exitBtn);
+    const tabsBarEl = h('header', { className: 'cli-tabs-bar ais-re-header' }, tabsLeftEl, tabsRightEl);
+
+    // ── Drive Sync Popover (shared across Session Box, Bottom Meta, and Sessions tab) ──
+    let driveSyncMenuEl = null;
+    const closeDriveSyncMenu = () => {
+      if (driveSyncMenuEl) {
+        driveSyncMenuEl.remove();
+        driveSyncMenuEl = null;
+      }
+    };
+    const openDriveSyncMenuFrom = (anchorEl) => {
+      if (driveSyncMenuEl) {
+        closeDriveSyncMenu();
         return;
       }
+      Z.emit('popovers:closeOthers', 'driveSync');
+      const activeChat = Z.db.getActiveChat();
+      const linkedId = activeChat?.linkedDriveId || '';
+      const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
+      const makeItem = (icon, label, fn, extraStyle = '') => h('button', {
+        type: 'button',
+        className: 'zs-move-item',
+        style: extraStyle,
+        onClick: async (ev) => {
+          ev.stopPropagation();
+          closeDriveSyncMenu();
+          await fn();
+        },
+      }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
+
+      const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() },
+        h('div', { className: 'zs-move-lbl', textContent: linkedId ? 'Linked to AI Studio Drive' : 'Local-only session' })
+      );
+      if (activeChat) {
+        if (linkedId) {
+          menu.append(
+            makeItem(ICONS.upload, 'Update on AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id)),
+            makeItem(ICONS.download, 'Pull Latest from Drive', () => Z.io?.pullDrivePromptById?.(linkedId, { targetChatId: activeChat.id })),
+            makeItem(ICONS.copy, 'Save as New Drive Copy', () => Z.io?.pushChatToDrive?.(activeChat.id, { forceNew: true })),
+            makeItem(ICONS.openExt, 'Open in AI Studio', () => Z.io?.openLinkedInNativeAiStudio?.(linkedId)),
+            makeItem(ICONS.close, 'Unlink Drive ID', () => Z.io?.unlinkChatDrive?.(activeChat.id), 'color:var(--ais-muted,#68729c);')
+          );
+        } else {
+          menu.append(makeItem(ICONS.drive, 'Save to AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id)));
+        }
+        menu.append(h('div', { className: 'zs-move-sep' }));
+      }
+      if (nativeDriveId) {
+        menu.append(makeItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
+      }
+      menu.append(makeItem(ICONS.folderOpen, 'Browse Drive in Sessions...', () => {
+        setSessionsSource('drive');
+        switchTab('sessions');
+      }));
+
+      const rect = anchorEl.getBoundingClientRect();
+      const mw = 236;
+      menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, Math.round(rect.left)))}px`;
+      if (rect.top > window.innerHeight * 0.6) {
+        menu.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`;
+      } else {
+        menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+      }
+      (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
+      driveSyncMenuEl = menu;
+    };
+
+    const sbSyncDotEl = h('span', { className: 'cli-dot-l' });
+    const sbSyncLblEl = h('span', { textContent: 'local' });
+    const sbSyncBtn = h('button', {
+      type: 'button',
+      className: 'cli-sync-chip',
+      title: 'Session Drive sync status',
+      onClick: (e) => {
+        e.stopPropagation();
+        openDriveSyncMenuFrom(sbSyncBtn);
+      },
+    }, sbSyncDotEl, sbSyncLblEl);
+
+    const metaSyncDotEl = h('span', { className: 'cli-dot-l' });
+    const metaSyncLblEl = h('span', { textContent: 'local' });
+    const driveSyncBtn = h('button', {
+      type: 'button',
+      className: 'cli-sync-chip',
+      title: 'Sync session with Google AI Studio Drive',
+      'aria-label': 'AI Studio Drive sync',
+      onClick: (e) => {
+        e.stopPropagation();
+        openDriveSyncMenuFrom(driveSyncBtn);
+      },
+    }, metaSyncDotEl, metaSyncLblEl);
+
+    const syncDriveSyncBtn = () => {
+      const linked = Boolean(Z.db.getActiveChat()?.linkedDriveId);
+      for (const [btn, dot, lbl, linkedText] of [
+        [sbSyncBtn, sbSyncDotEl, sbSyncLblEl, 'synced'],
+        [driveSyncBtn, metaSyncDotEl, metaSyncLblEl, 'Drive synced'],
+      ]) {
+        btn.classList.toggle('is-linked', linked);
+        dot.className = linked ? 'cli-dot-g' : 'cli-dot-l';
+        lbl.textContent = linked ? linkedText : 'local';
+      }
+      driveSyncBtn.title = linked
+        ? 'Linked to Google AI Studio Drive (click to sync)'
+        : 'Sync session with Google AI Studio Drive';
+    };
+
+    // ── Optional Quick Sidebar on Current Tab (default closed) ──
+    const refreshActiveFindAfterOptChange = () => {
+      const qCur = Z.uiState.chatFilter.trim();
+      if (qCur.length < 2) { clearActiveFind(true); return; }
       const af = Z.uiState.activeFind;
       const activeId = store.prefs.activeChatId;
       if (af && activeId && af.chatId === activeId) {
         openSearchResult(activeId, af.flatHits?.[af.currentIdx]?.msgId || null, 0, Boolean(af.flatHits?.[af.currentIdx]?.inThought));
       }
     };
-
     const searchMinHint = h('span', { className: 'zs-search-min-hint', textContent: '2+ chars' });
     const searchClearBtn = h('button', {
       type: 'button',
@@ -399,20 +733,15 @@
     const chatsSearch = h('input', {
       className: 'zs-input',
       placeholder: 'Search chats (2+ chars)...',
-      onFocus: () => {
-        if ((Z.uiState.chatFilter || '').trim().length >= 2) Z.db.warmAllChatBodies?.();
-      },
+      onFocus: () => { if ((Z.uiState.chatFilter || '').trim().length >= 2) Z.db.warmAllChatBodies?.(); },
       onInput: (e) => {
         const val = e.target.value;
         const qTrim = val.trim();
         Z.uiState.chatFilter = val;
         searchClearBtn.classList.toggle('visible', Boolean(val));
         searchMinHint.classList.toggle('visible', qTrim.length === 1);
-        if (qTrim.length < 2) {
-          clearActiveFind(true);
-        } else {
-          Z.db.warmAllChatBodies?.();
-        }
+        if (qTrim.length < 2) clearActiveFind(true);
+        else Z.db.warmAllChatBodies?.();
         renderChatsList();
       },
       onKeydown: (e) => {
@@ -424,14 +753,13 @@
           if (Z.uiState.activeFind?.chatId === activeId && Z.uiState.activeFind?.query === qCur && Z.uiState.activeFind.flatHits?.length) {
             stepToActiveFindHit(Z.uiState.activeFind.currentIdx + (e.shiftKey ? -1 : 1));
           } else if (activeId) {
-            const activeChat = store.chats.find(c => c.id === activeId);
+            const activeChat = store.chats.find((c) => c.id === activeId);
             const ex = store.prefs?.chatSearchExact !== false;
             const cs = Boolean(store.prefs?.chatSearchCase);
             const mActive = activeChat ? Z.db.findChatMatch(activeChat, qCur, { exact: ex, caseSensitive: cs }) : null;
-            if (mActive?.hits?.length) {
-              openSearchResult(activeId, mActive.hits[0].msgId, 0, Boolean(mActive.hits[0].inThought));
-            } else {
-              const firstMatched = store.chats.find(c => Z.db.findChatMatch(c, qCur, { exact: ex, caseSensitive: cs }).matched);
+            if (mActive?.hits?.length) openSearchResult(activeId, mActive.hits[0].msgId, 0, Boolean(mActive.hits[0].inThought));
+            else {
+              const firstMatched = store.chats.find((c) => Z.db.findChatMatch(c, qCur, { exact: ex, caseSensitive: cs }).matched);
               if (firstMatched) openSearchResult(firstMatched.id, null, 0, false);
             }
           }
@@ -458,31 +786,21 @@
 
     let leftOverflowMenuEl = null;
     const closeLeftOverflowMenu = () => {
-      if (leftOverflowMenuEl) {
-        leftOverflowMenuEl.remove();
-        leftOverflowMenuEl = null;
-      }
+      if (leftOverflowMenuEl) { leftOverflowMenuEl.remove(); leftOverflowMenuEl = null; }
     };
     const leftMenuBtn = h('button', {
       type: 'button',
-      className: 'zs-icon-sm-btn',
+      className: 'cli-btn',
       title: 'More chat actions',
       'aria-label': 'More chat actions',
       onClick: (e) => {
         e.stopPropagation();
-        if (leftOverflowMenuEl) {
-          closeLeftOverflowMenu();
-          return;
-        }
+        if (leftOverflowMenuEl) { closeLeftOverflowMenu(); return; }
         Z.emit('popovers:closeOthers', 'leftMenu');
         const makeMenuItem = (icon, label, fn) => h('button', {
           type: 'button',
           className: 'zs-move-item',
-          onClick: async (ev) => {
-            ev.stopPropagation();
-            closeLeftOverflowMenu();
-            await fn();
-          },
+          onClick: async (ev) => { ev.stopPropagation(); closeLeftOverflowMenu(); await fn(); },
         }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
         const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() });
         const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
@@ -498,184 +816,82 @@
             C.state.confirmingDeleteFolderKey = null;
             renderChatsList();
           }),
-          makeMenuItem(ICONS.upload, 'Import Chats', () => {
-            if (Z.io?.openChatImportModal) Z.io.openChatImportModal();
-            else Z.io?.pickChatImportFiles?.();
-          }),
+          makeMenuItem(ICONS.upload, 'Import Chats', () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.())),
           makeMenuItem(ICONS.download, 'Export All ZIP', () => Z.io?.exportAllChatsZip?.()),
           makeMenuItem(ICONS.pdf, 'Optical Chat-to-PDF', () => openOpticalPdfModal(null))
         );
         const rect = leftMenuBtn.getBoundingClientRect();
-        menu.style.left = `${Math.max(8, Math.round(rect.left - 140))}px`;
+        menu.style.left = `${Math.max(8, Math.round(rect.left - 120))}px`;
         menu.style.top = `${Math.round(rect.bottom + 4)}px`;
         (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
         leftOverflowMenuEl = menu;
       },
-    }, makeSvg(ICONS.moreVert, 16));
-
-    let driveSyncMenuEl = null;
-    const closeDriveSyncMenu = () => {
-      if (driveSyncMenuEl) {
-        driveSyncMenuEl.remove();
-        driveSyncMenuEl = null;
-      }
-    };
-    const driveSyncBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-tb-btn',
-      title: 'Sync session with Google AI Studio Drive',
-      'aria-label': 'AI Studio Drive sync',
-      onClick: (e) => {
-        e.stopPropagation();
-        if (driveSyncMenuEl) {
-          closeDriveSyncMenu();
-          return;
-        }
-        Z.emit('popovers:closeOthers', 'driveSync');
-        const activeChat = Z.db.getActiveChat();
-        const linkedId = activeChat?.linkedDriveId || '';
-        const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
-        const makeItem = (icon, label, fn, extraStyle = '') => h('button', {
-          type: 'button',
-          className: 'zs-move-item',
-          style: extraStyle,
-          onClick: async (ev) => {
-            ev.stopPropagation();
-            closeDriveSyncMenu();
-            await fn();
-          },
-        }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
-
-        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() },
-          h('div', { className: 'zs-move-lbl', textContent: linkedId ? 'Linked to AI Studio Drive' : 'Local-only session' })
-        );
-        if (activeChat) {
-          if (linkedId) {
-            menu.append(
-              makeItem(ICONS.upload, 'Update on AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id)),
-              makeItem(ICONS.download, 'Pull Latest from Drive', () => Z.io?.pullDrivePromptById?.(linkedId, { targetChatId: activeChat.id })),
-              makeItem(ICONS.copy, 'Save as New Drive Copy', () => Z.io?.pushChatToDrive?.(activeChat.id, { forceNew: true })),
-              makeItem(ICONS.openExt, 'Open in AI Studio', () => Z.io?.openLinkedInNativeAiStudio?.(linkedId)),
-              makeItem(ICONS.close, 'Unlink Drive ID', () => Z.io?.unlinkChatDrive?.(activeChat.id), 'color:var(--ais-muted,#8c8c8c);')
-            );
-          } else {
-            menu.append(
-              makeItem(ICONS.drive, 'Save to AI Studio Drive', () => Z.io?.pushChatToDrive?.(activeChat.id))
-            );
-          }
-          menu.append(h('div', { className: 'zs-move-sep' }));
-        }
-        if (nativeDriveId) {
-          menu.append(makeItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
-        }
-        menu.append(makeItem(ICONS.folderOpen, 'Browse Google Drive Chats...', () => Z.io?.openChatImportModal?.()));
-
-        const rect = driveSyncBtn.getBoundingClientRect();
-        const mw = 232;
-        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, Math.round(rect.right - mw)))}px`;
-        menu.style.top = `${Math.round(rect.bottom + 6)}px`;
-        (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
-        driveSyncMenuEl = menu;
-      },
-    }, makeSvg(ICONS.drive, 17));
-    const syncDriveSyncBtn = () => {
-      const linked = Boolean(Z.db.getActiveChat()?.linkedDriveId);
-      driveSyncBtn.classList.toggle('is-linked', linked);
-      driveSyncBtn.title = linked
-        ? 'Linked to Google AI Studio Drive (click to sync)'
-        : 'Sync session with Google AI Studio Drive';
-    };
-
-    const newLocalChatBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-tb-btn',
-      title: 'New local chat',
-      'aria-label': 'New local chat',
-      onClick: (e) => {
-        e.stopPropagation();
-        createNewChatHelper(null);
-      },
-    }, makeSvg(ICONS.add, 18));
-    const reopenRightBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-tb-btn',
-      title: 'Open Run settings',
-      'aria-label': 'Open Run settings',
-      style: 'display:none;',
-      onClick: (e) => {
-        e.stopPropagation();
-        store.prefs.rightCollapsed = false;
-        Z.db.markPrefsDirty(true);
-        uiRefs?.rightSide?.classList?.remove('collapsed');
-        syncPanelReopenBtns();
-      },
-    }, makeSvg(ICONS.tune, 18));
-    const reopenNavBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-tb-btn',
-      title: 'Show sidebar',
-      'aria-label': 'Show sidebar',
-      style: 'display:none;',
-      onClick: (e) => {
-        e.stopPropagation();
-        store.prefs.leftCollapsed = false;
-        Z.db.markPrefsDirty(true);
-        uiRefs?.leftSide?.classList?.remove('collapsed');
-        syncPanelReopenBtns();
-      },
-    }, makeSvg(ICONS.menu, 18));
-    const syncPanelReopenBtns = () => {
-      reopenRightBtn.style.display = store.prefs.rightCollapsed ? '' : 'none';
-      reopenNavBtn.style.display = store.prefs.leftCollapsed ? '' : 'none';
-    };
-
-    const exitBarEl = h('div', { className: 'ais-re-exit-bar' },
-      h('button', {
-        type: 'button',
-        className: 'ais-re-exit-btn',
-        title: 'Return to Google AI Studio (Alt+Shift+R)',
-        'aria-label': 'Back to AI Studio',
-        textContent: '\u2190 AI Studio',
-        onClick: (e) => {
-          e.stopPropagation();
-          closeWorkspace();
-        },
-      }),
-      h('button', {
-        type: 'button',
-        className: 'ais-re-tb-btn',
-        title: 'Hide sidebar',
-        'aria-label': 'Hide sidebar',
-        onClick: (e) => {
-          e.stopPropagation();
-          store.prefs.leftCollapsed = true;
-          Z.db.markPrefsDirty(true);
-          leftSide.classList.add('collapsed');
-          syncPanelReopenBtns();
-        },
-      }, makeSvg(ICONS.menu, 16))
-    );
+    }, makeSvg(ICONS.moreVert, 14));
 
     const leftSide = h('aside', {
       id: '__zero_left_rail',
-      className: 'ais-re-left-rail zs-side-left',
-      'aria-label': 'Local chats',
+      className: 'cli-sidebar zs-side-left collapsed',
+      'aria-label': 'Quick sessions sidebar',
     },
-      exitBarEl,
+      h('div', { className: 'cli-sidebar-head' },
+        h('span', { className: 'cli-sidebar-title', textContent: 'Sessions' }),
+        h('button', {
+          type: 'button',
+          className: 'cli-btn',
+          title: 'Hide sidebar (Ctrl+B)',
+          'aria-label': 'Hide sidebar',
+          textContent: '\u00d7',
+          onClick: () => setSidebarOpen(false),
+        })
+      ),
       h('div', { className: 'ais-re-left-actions-row' },
         h('button', {
           type: 'button',
-          className: 'zs-pill-btn ais-re-left-new-btn',
+          className: 'cli-btn primary ais-re-left-new-btn',
           onClick: () => createNewChatHelper(null),
-        }, makeSvg(ICONS.add, 15), 'New chat'),
+        }, makeSvg(ICONS.add, 14), 'New chat'),
         leftMenuBtn
       ),
       searchWrapEl,
       chatsListBox
     );
 
+    const setSidebarOpen = (open) => {
+      const next = Boolean(open);
+      Z.uiState.sidebarOpen = next;
+      store.prefs.cliSidebarOpen = next;
+      leftSide.classList.toggle('collapsed', !next);
+      fbSidebarBtn.textContent = next ? '\u2192 hide sidebar' : '\u2190 open sidebar';
+      Z.db.markPrefsDirty?.(true);
+    };
+
+    // ── Session Box (sibling BEFORE chatCol inside scroller) ──
+    const sessionBoxEl = h('div', { className: 'cli-session-box' },
+      h('div', { className: 'cli-sb-left' },
+        h('span', { className: 'cli-sb-logo' }, makeSvg(ICONS.terminal, 16)),
+        h('span', { className: 'cli-sb-name', textContent: `RE-Remake ${CLI_VERSION}` }),
+        h('span', { className: 'cli-sb-sub', textContent: 'local workspace' })
+      ),
+      h('div', { className: 'cli-sb-div' }),
+      h('div', { className: 'cli-sb-right' },
+        h('div', { className: 'cli-sb-session-group' }, titleWrap, sbSyncBtn),
+        h('div', { className: 'cli-sb-cmds' },
+          ...[['/model', '/model'], ['/think', '/think'], ['/drive', '/drive'], ['/help', '/help']].flatMap(([label, cmd], idx) => [
+            idx > 0 ? h('span', { textContent: '\u00b7' }) : null,
+            h('button', {
+              type: 'button',
+              className: 'cli-cmd-link',
+              textContent: label,
+              onClick: () => runSlashCommand(cmd),
+            }),
+          ])
+        )
+      )
+    );
+
+    // ── Stream Scroller & Minimap ──
     const chatCol = h('div', { className: 'zs-chat-column' });
-    const scroller = h('div', { className: 'zs-scroller' }, chatCol);
+    const scroller = h('div', { className: 'zs-scroller' }, sessionBoxEl, chatCol);
     const mmCanvas = h('canvas');
     const mmVisor = h('div', { className: 'zs-mm-visor' });
     const mmRoot = h('div', { className: 'zs-minimap' }, mmCanvas, mmVisor);
@@ -696,23 +912,421 @@
     scroller.addEventListener('touchstart', stopJumpBottomAnim, { passive: true });
     scroller.addEventListener('mousedown', stopJumpBottomAnim, { passive: true });
 
+    // ── Find Bar & Jump-to-bottom ──
+    const findBarQueryEl = h('span', { className: 'zs-chat-find-q' });
+    const findBarCntEl = h('span', { className: 'zs-chat-find-cnt' });
+    const findBarPrevBtn = h('button', { type: 'button', className: 'zs-chat-find-btn', title: 'Previous match', textContent: '▲', onClick: () => { if (Z.uiState.activeFind) stepToActiveFindHit(Z.uiState.activeFind.currentIdx - 1); } });
+    const findBarNextBtn = h('button', { type: 'button', className: 'zs-chat-find-btn', title: 'Next match', textContent: '▼', onClick: () => { if (Z.uiState.activeFind) stepToActiveFindHit(Z.uiState.activeFind.currentIdx + 1); } });
+    const findBarCloseBtn = h('button', { type: 'button', className: 'zs-chat-find-btn', title: 'Close highlight bar', textContent: '×', onClick: () => clearActiveFind(true) });
+    const findBarEl = h('div', { className: 'zs-chat-find-bar' }, makeSvg(ICONS.search, 13), findBarQueryEl, findBarCntEl, findBarPrevBtn, findBarNextBtn, findBarCloseBtn);
+
+    const jumpBottomBtn = h('button', {
+      type: 'button',
+      className: 'zs-jump-bottom-btn',
+      title: 'Jump to bottom (Ctrl+Down / Up between turns)',
+      'aria-label': 'Jump to bottom',
+      onMousedown: (e) => e.preventDefault(),
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); jumpToBottom(); },
+    }, makeSvg(ICONS.arrowDown, 16));
+
+    // ── Slash Command Autocomplete & Executor ──
+    const cliSlashPop = h('div', { className: 'cli-slash-pop', role: 'listbox', 'aria-label': 'Slash commands' });
+    let slashMatches = [];
+    let slashIdx = 0;
+
+    const closeSlashPop = () => {
+      cliSlashPop.classList.remove('open');
+      slashMatches = [];
+      slashIdx = 0;
+    };
+
+    const renderSlashPop = () => {
+      const val = String(composerTa.value || '');
+      if (!val.startsWith('/') || val.startsWith('//') || val.includes('\n')) {
+        closeSlashPop();
+        return;
+      }
+      const token = val.split(/\s+/)[0].toLowerCase();
+      if (val.includes(' ')) {
+        closeSlashPop();
+        return;
+      }
+      slashMatches = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(token));
+      if (!slashMatches.length) {
+        closeSlashPop();
+        return;
+      }
+      if (slashIdx >= slashMatches.length) slashIdx = 0;
+      cliSlashPop.replaceChildren(...slashMatches.map((it, idx) => h('button', {
+        type: 'button',
+        className: 'cli-slash-item' + (idx === slashIdx ? ' is-active' : ''),
+        onMousedown: (e) => e.preventDefault(),
+        onClick: () => {
+          composerTa.value = '';
+          saveActiveDraft('', true);
+          closeSlashPop();
+          if (it.arg && (it.cmd === '/temp' || it.cmd === '/think')) {
+            composerTa.value = `${it.cmd} `;
+            composerTa.focus?.();
+            return;
+          }
+          runSlashCommand(it.cmd);
+        },
+      },
+        h('span', { className: 'cli-slash-cmd', textContent: it.cmd }),
+        h('span', { className: 'cli-slash-desc', textContent: it.desc }),
+        h('span', { className: 'cli-slash-arg', textContent: it.arg || '' })
+      )));
+      cliSlashPop.classList.add('open');
+    };
+
+    const openModelPicker = (initialFilter = '') => {
+      const models = Z.rpc?.state?.models?.length
+        ? Z.rpc.state.models
+        : [{ id: store.prefs.modelId, name: String(store.prefs.modelId || '').replace(/^models\//, '') }];
+      const items = models.map((m) => ({
+        label: m.name || m.id.replace(/^models\//, ''),
+        sub: m.id === store.prefs.modelId ? `${m.id} (active)` : m.id,
+        search: m.id,
+        run: () => {
+          store.prefs.modelId = m.id;
+          Z.db.markPrefsDirty(true);
+          renderModelSelect();
+          Z.tokens?.scheduleTokenRefresh?.(true);
+          Z.io?.showToast?.(`Model: ${m.name || m.id}`);
+        },
+      }));
+      openCliPicker({
+        title: 'Select Model (Ctrl+M)',
+        placeholder: 'Filter models...',
+        initialFilter,
+        items,
+      });
+    };
+
+    const openHelpModal = () => {
+      const items = [
+        ...SLASH_COMMANDS.map((c) => ({
+          label: `${c.cmd}${c.arg ? ' ' + c.arg : ''}`,
+          sub: c.desc,
+          run: () => {
+            if (c.arg && (c.cmd === '/temp' || c.cmd === '/think')) {
+              composerTa.value = `${c.cmd} `;
+              switchTab('current');
+              composerTa.focus?.();
+            } else {
+              runSlashCommand(c.cmd);
+            }
+          },
+        })),
+        { label: 'Alt+1..4', sub: 'Jump to Current / Sessions / Prompts / Settings', run: () => {} },
+        { label: 'Tab / Shift+Tab', sub: 'Cycle tabs (outside text inputs)', run: () => {} },
+        { label: 'Ctrl+M', sub: 'Open Model Picker', run: () => openModelPicker() },
+        { label: 'Ctrl+B / Alt+Shift+F', sub: 'Toggle quick sidebar on Current', run: () => setSidebarOpen(!Z.uiState.sidebarOpen) },
+        { label: 'Alt+Shift+R', sub: 'Toggle RE-Remake / Google AI Studio', run: () => closeWorkspace() },
+      ];
+      openCliPicker({
+        title: 'Commands & Shortcuts',
+        placeholder: 'Filter help...',
+        items,
+      });
+    };
+
+    const openCommandPalette = () => {
+      if (!isFeatEnabled('enableCommandPalette')) return;
+      const items = [
+        ...CLI_TABS.map((t) => ({ label: `Tab: ${CLI_TAB_LABELS[t]}`, sub: `Alt+${CLI_TABS.indexOf(t) + 1}`, run: () => switchTab(t) })),
+        ...SLASH_COMMANDS.map((c) => ({ label: c.cmd, sub: c.desc, run: () => runSlashCommand(c.cmd) })),
+        ...(store.chats || []).slice(0, 12).map((c) => ({
+          label: `Session: ${c.title || 'Untitled'}`,
+          sub: formatRelativeTime(c.updatedAt),
+          run: async () => {
+            await Z.db.selectChat(c.id, null);
+            switchTab('current');
+          },
+        })),
+      ];
+      openCliPicker({
+        title: 'Command Palette (Ctrl+K)',
+        placeholder: 'Type a command or session...',
+        items,
+      });
+    };
+
+    const runSlashCommand = async (rawLine) => {
+      const line = String(rawLine || '').trim();
+      if (!line.startsWith('/')) return false;
+      const parts = line.split(/\s+/);
+      const cmd = parts[0].toLowerCase();
+      const arg = parts.slice(1).join(' ').trim();
+      const argLow = arg.toLowerCase();
+
+      if (cmd === '/new') {
+        await createNewChatHelper(null);
+        switchTab('current');
+        Z.io?.showToast?.('Started new session');
+        return true;
+      }
+      if (cmd === '/sessions') {
+        if (CLI_SOURCES.includes(argLow)) setSessionsSource(argLow);
+        switchTab('sessions');
+        return true;
+      }
+      if (cmd === '/model') {
+        if (arg) {
+          const models = Z.rpc?.state?.models || [];
+          const hit = models.find((m) => m.id.toLowerCase() === argLow || m.id.toLowerCase().includes(argLow) || String(m.name || '').toLowerCase().includes(argLow));
+          if (hit) {
+            store.prefs.modelId = hit.id;
+            Z.db.markPrefsDirty(true);
+            renderModelSelect();
+            Z.tokens?.scheduleTokenRefresh?.(true);
+            Z.io?.showToast?.(`Model: ${hit.name || hit.id}`);
+            return true;
+          }
+        }
+        openModelPicker(arg);
+        return true;
+      }
+      if (cmd === '/think') {
+        const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
+        const levels = Array.isArray(meta?.thinkingLevels) ? meta.thinkingLevels : [];
+        const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+        const map = { off: 6, none: 6, '6': 6, min: 4, minimal: 4, '4': 4, low: 1, '1': 1, med: 2, medium: 2, '2': 2, high: 3, '3': 3, xhigh: 5, 'extra': 5, '5': 5 };
+        if (argLow && map[argLow] !== undefined) {
+          const target = map[argLow];
+          Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, target);
+          renderThinkingLevelSelect();
+          syncCliFooter();
+          Z.io?.showToast?.(`Thinking: ${labels[target] || target}`);
+          return true;
+        }
+        const items = levels.length
+          ? levels.map((lvl) => ({
+              label: labels[lvl] || `Level ${lvl}`,
+              sub: String(lvl),
+              run: () => {
+                Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, lvl);
+                renderThinkingLevelSelect();
+                syncCliFooter();
+                Z.io?.showToast?.(`Thinking: ${labels[lvl] || lvl}`);
+              },
+            }))
+          : [{ label: 'Default (fixed)', sub: 'This model does not expose thinking levels', run: () => {} }];
+        openCliPicker({ title: 'Thinking Level', placeholder: null, items });
+        return true;
+      }
+      if (cmd === '/temp') {
+        if (!argLow) {
+          Z.io?.showToast?.(`Temperature: ${store.prefs.temperature ?? 'Auto'}`);
+          return true;
+        }
+        if (argLow === 'auto' || argLow === 'default' || argLow === 'reset') {
+          store.prefs.temperature = null;
+          Z.db.markPrefsDirty(true);
+          syncRunSettingsParams();
+          syncCliFooter();
+          Z.io?.showToast?.('Temperature reset to model default');
+          return true;
+        }
+        const n = Number(arg);
+        if (!Number.isFinite(n) || n < 0 || n > 2) {
+          Z.io?.showToast?.('Usage: /temp <0..2|auto>');
+          return true;
+        }
+        store.prefs.temperature = Math.round(n * 1000) / 1000;
+        Z.db.markPrefsDirty(true);
+        syncRunSettingsParams();
+        syncCliFooter();
+        Z.io?.showToast?.(`Temperature: ${store.prefs.temperature}`);
+        return true;
+      }
+      if (cmd === '/sys') {
+        if (!arg) {
+          switchTab('prompts');
+          return true;
+        }
+        if (argLow === 'none' || argLow === 'off' || argLow === 'clear') {
+          Z.db.setChatSystemPrompt?.(null);
+          renderPromptsList();
+          syncCliFooter();
+          Z.io?.showToast?.('System instruction cleared');
+          return true;
+        }
+        const pHit = (store.prompts || []).find((p) => String(p.title || '').toLowerCase().includes(argLow));
+        if (pHit) {
+          Z.db.setChatSystemPrompt?.(pHit.id);
+          renderPromptsList();
+          syncCliFooter();
+          Z.io?.showToast?.(`System: ${pHit.title}`);
+          return true;
+        }
+        switchTab('prompts');
+        return true;
+      }
+      if (cmd === '/drive') {
+        const activeChat = Z.db.getActiveChat();
+        if (argLow === 'pull' && activeChat?.linkedDriveId) {
+          await Z.io?.pullDrivePromptById?.(activeChat.linkedDriveId, { targetChatId: activeChat.id });
+          return true;
+        }
+        if (argLow === 'open' && activeChat?.linkedDriveId) {
+          Z.io?.openLinkedInNativeAiStudio?.(activeChat.linkedDriveId);
+          return true;
+        }
+        if (argLow === 'push' && activeChat) {
+          await Z.io?.pushChatToDrive?.(activeChat.id);
+          return true;
+        }
+        setSessionsSource('drive');
+        switchTab('sessions');
+        return true;
+      }
+      if (cmd === '/export') {
+        const activeChat = Z.db.getActiveChat();
+        if (argLow === 'pdf') { openOpticalPdfModal(activeChat?.id || null); return true; }
+        if (argLow === 'zip') { await Z.io?.exportAllChatsZip?.(); return true; }
+        if (activeChat) { await Z.io?.exportChatMarkdown?.(activeChat.id); return true; }
+        Z.io?.showToast?.('No active session to export');
+        return true;
+      }
+      if (cmd === '/tools') {
+        if (argLow === 'search') {
+          store.prefs.useGoogleSearch = !Boolean(store.prefs.useGoogleSearch);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+          Z.io?.showToast?.(`Google Search: ${store.prefs.useGoogleSearch ? 'ON' : 'OFF'}`);
+          return true;
+        }
+        if (argLow === 'url') {
+          store.prefs.useUrlContext = !Boolean(store.prefs.useUrlContext);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+          Z.io?.showToast?.(`URL Context: ${store.prefs.useUrlContext ? 'ON' : 'OFF'}`);
+          return true;
+        }
+        if (argLow === 'drive') {
+          store.prefs.uploadMediaToDrive = !Boolean(store.prefs.uploadMediaToDrive);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+          Z.io?.showToast?.(`Upload to Drive: ${store.prefs.uploadMediaToDrive ? 'ON' : 'OFF'}`);
+          return true;
+        }
+        switchTab('settings');
+        requestAnimationFrame(() => settingsToolsCard?.scrollIntoView?.({ block: 'start' }));
+        return true;
+      }
+      if (cmd === '/settings') {
+        switchTab('settings');
+        return true;
+      }
+      if (cmd === '/u') {
+        if (!isFeatEnabled('enableAccountSwitcher')) {
+          Z.io?.showToast?.('Enable "Google Multi-Account Switcher (/u/N/)" in Settings > Extensions');
+          return true;
+        }
+        if (/^[0-9]+$/.test(arg)) {
+          const url = Z.rpc?.buildAccountSlotUrl
+            ? Z.rpc.buildAccountSlotUrl(arg)
+            : `https://aistudio.google.com/u/${arg}/prompts/new_chat`;
+          location.href = url;
+          return true;
+        }
+        openAccountSwitcherModal();
+        return true;
+      }
+      if (cmd === '/ais') {
+        closeWorkspace();
+        return true;
+      }
+      if (cmd === '/help') {
+        openHelpModal();
+        return true;
+      }
+      Z.io?.showToast?.(`Unknown command: ${cmd} (type /help)`);
+      return true;
+    };
+
+    // ── Composer & 3-Tier Prompt Dock ──
     const composerTa = h('textarea', {
       id: '__zero_composer_ta',
       className: 'zs-composer-ta',
       rows: 1,
-      placeholder: 'Type a message (Enter — send, Shift+Enter — newline)...',
+      placeholder: 'Ask Gemini... (/ commands, drop files)',
       onInput: (e) => {
         autoResize(e.target, 18, 210);
         saveActiveDraft(e.target.value, false);
         Z.tokens?.scheduleDraftTokenRefresh?.();
+        renderSlashPop();
       },
       onKeydown: (e) => {
+        if (cliSlashPop.classList.contains('open') && slashMatches.length) {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            slashIdx = (slashIdx + 1) % slashMatches.length;
+            renderSlashPop();
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            slashIdx = (slashIdx - 1 + slashMatches.length) % slashMatches.length;
+            renderSlashPop();
+            return;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            const chosen = slashMatches[slashIdx] || slashMatches[0];
+            composerTa.value = chosen.arg ? `${chosen.cmd} ` : chosen.cmd;
+            closeSlashPop();
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeSlashPop();
+            return;
+          }
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            const chosen = slashMatches[slashIdx] || slashMatches[0];
+            const raw = composerTa.value.trim();
+            composerTa.value = '';
+            saveActiveDraft('', true);
+            closeSlashPop();
+            if (raw.includes(' ') || raw === chosen.cmd) runSlashCommand(raw);
+            else if (chosen.arg && (chosen.cmd === '/temp' || chosen.cmd === '/think')) {
+              composerTa.value = `${chosen.cmd} `;
+              composerTa.focus?.();
+            } else {
+              runSlashCommand(chosen.cmd);
+            }
+            return;
+          }
+        }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          const val = String(composerTa.value || '');
+          if (val.startsWith('//')) {
+            e.preventDefault();
+            composerTa.value = val.slice(1);
+            saveActiveDraft(composerTa.value, true);
+            Z.rpc?.runGeneration?.(null);
+            return;
+          }
+          if (/^\/[a-z]/i.test(val.trim())) {
+            e.preventDefault();
+            const cmdLine = val.trim();
+            composerTa.value = '';
+            saveActiveDraft('', true);
+            closeSlashPop();
+            runSlashCommand(cmdLine);
+            return;
+          }
           e.preventDefault();
           Z.rpc?.runGeneration?.(null);
         }
       },
     });
+
     let savedComposerSel = null;
     const captureComposerSelection = () => {
       if (!composerTa) return;
@@ -721,14 +1335,10 @@
       const en = typeof composerTa.selectionEnd === 'number' ? composerTa.selectionEnd : s;
       savedComposerSel = { start: s, end: en };
     };
-
     const insertSnippetIntoComposer = (sn) => {
       if (!sn || !composerTa) return false;
       const rawText = String(sn.text ?? '');
-      if (!rawText) {
-        Z.io?.showToast?.('Snippet is empty');
-        return false;
-      }
+      if (!rawText) { Z.io?.showToast?.('Snippet is empty'); return false; }
       const s = savedComposerSel ? savedComposerSel.start : null;
       const en = savedComposerSel ? savedComposerSel.end : null;
       const res = Z.perf?.insertTextareaText
@@ -745,25 +1355,22 @@
             composerTa.dispatchEvent(new Event('input', { bubbles: true }));
             return { value: nextVal, caret };
           })();
-      if (res && Number.isFinite(res.caret)) {
-        savedComposerSel = { start: res.caret, end: res.caret };
-      }
+      if (res && Number.isFinite(res.caret)) savedComposerSel = { start: res.caret, end: res.caret };
       if (composerTa.dataset?.zsVcActive !== '1') autoResize(composerTa, 18, 210);
       return true;
     };
 
+    // Quick Snippets Popover (opt-in)
     const snipBadgeEl = h('span', { className: 'zs-snip-badge' });
     let snippetsPop = null;
     let snipListBox = null;
     let snipSearchInput = null;
     let snipHeadTitleEl = null;
-
     const syncSnippetsBadgeUi = () => {
       const cnt = (Z.db?.getSnippets?.() || []).length;
       snipBadgeEl.textContent = cnt > 99 ? '99+' : String(cnt);
       snipBadgeEl.classList.toggle('visible', cnt > 0);
     };
-
     const closeSnippetsPop = (refocusComposer = false) => {
       const wasOpen = Boolean(Z.uiState.snippetsOpen || snippetsPop?.classList?.contains('open'));
       if (!wasOpen) return;
@@ -771,64 +1378,41 @@
       C.state.confirmingDeleteSnippetId = null;
       snippetsBtn.classList.remove('is-active');
       snippetsPop?.classList?.remove('open');
-      if (refocusComposer) {
-        try { composerTa?.focus?.({ preventScroll: true }); } catch (_) {}
-      }
+      if (refocusComposer) try { composerTa?.focus?.({ preventScroll: true }); } catch (_) {}
     };
-
     const renderSnippetsPopover = () => {
       if (!snippetsPop || !snipListBox) return;
       const all = Z.db?.getSnippets?.() || [];
       const q = (Z.uiState.snippetFilter || '').trim();
-      const qLow = q.toLowerCase();
       if (snipHeadTitleEl) snipHeadTitleEl.textContent = `Quick snippets (${all.length})`;
-
       const matched = [];
       for (const sn of all) {
         const m = findPromptMatch(sn, q);
         if (m.matched) matched.push({ sn, m });
       }
-
       if (!matched.length) {
         snipListBox.replaceChildren(h('div', {
           className: 'zs-bm-empty',
-          textContent: all.length
-            ? 'No snippets match your search.'
-            : 'No saved snippets yet.\nClick "+ New" to save a reusable idea or template for instant insertion.',
+          textContent: all.length ? 'No snippets match your search.' : 'No saved snippets yet.\nClick "+ New" to save a reusable idea or template.',
         }));
         return;
       }
-
       const cards = matched.map(({ sn, m }) => {
         const isConfirmDel = C.state.confirmingDeleteSnippetId === sn.id;
         const len = String(sn.text || '').length;
         const lenLabel = len >= 10000 ? `${(len / 1000).toFixed(1)}K ch` : `${len} ch`;
         const titleEl = h('span', { className: 'zs-snip-title' });
         appendMarkedInline(titleEl, sn.title || 'Untitled', q);
-
         const prevEl = h('div', { className: 'zs-snip-preview' });
-        if (q && m.bodyStart >= 0) {
-          appendMarkedSnippet(prevEl, m.rawText, m.bodyStart, m.bodyLen, 26);
-        } else {
-          const cleanPrev = String(sn.text || '').replace(/\s+/g, ' ').trim();
-          prevEl.textContent = cleanPrev ? cleanPrev.slice(0, 220) : '(empty)';
-        }
-
+        if (q && m.bodyStart >= 0) appendMarkedSnippet(prevEl, m.rawText, m.bodyStart, m.bodyLen, 26);
+        else prevEl.textContent = String(sn.text || '').replace(/\s+/g, ' ').trim().slice(0, 220) || '(empty)';
         return h('div', {
           className: 'zs-snip-card' + (isConfirmDel ? ' confirming-del' : ''),
-          title: 'Click — insert at cursor · Shift+Click — insert and keep menu open',
-          onMousedown: (e) => {
-            if (!e.target?.closest?.('.zs-nav-act')) e.preventDefault();
-          },
+          onMousedown: (e) => { if (!e.target?.closest?.('.zs-nav-act')) e.preventDefault(); },
           onClick: (e) => {
-            if (C.state.confirmingDeleteSnippetId === sn.id) {
-              C.state.confirmingDeleteSnippetId = null;
-              renderSnippetsPopover();
-              return;
-            }
-            const keepOpen = e.shiftKey;
+            if (C.state.confirmingDeleteSnippetId === sn.id) { C.state.confirmingDeleteSnippetId = null; renderSnippetsPopover(); return; }
             insertSnippetIntoComposer(sn);
-            if (!keepOpen) closeSnippetsPop(true);
+            if (!e.shiftKey) closeSnippetsPop(true);
           },
         },
           h('div', { className: 'zs-snip-card-top' },
@@ -837,66 +1421,12 @@
               h('span', { className: 'zs-snip-len', textContent: lenLabel }),
               isConfirmDel
                 ? h('div', { className: 'zs-nav-actions is-confirming' },
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act confirm-del',
-                      title: 'Confirm delete snippet',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        C.state.confirmingDeleteSnippetId = null;
-                        Z.db?.deleteSnippet?.(sn.id);
-                      },
-                    }, makeSvg(ICONS.trash, 14)),
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act cancel-del',
-                      title: 'Cancel',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        C.state.confirmingDeleteSnippetId = null;
-                        renderSnippetsPopover();
-                      },
-                    }, makeSvg(ICONS.close, 14))
+                    h('button', { type: 'button', className: 'zs-nav-act confirm-del', title: 'Confirm delete snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; Z.db?.deleteSnippet?.(sn.id); } }, makeSvg(ICONS.trash, 14)),
+                    h('button', { type: 'button', className: 'zs-nav-act cancel-del', title: 'Cancel', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; renderSnippetsPopover(); } }, makeSvg(ICONS.close, 14))
                   )
                 : h('div', { className: 'zs-nav-actions' },
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act',
-                      title: 'Duplicate snippet',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        Z.io?.duplicateSnippet?.(sn.id);
-                      },
-                    }, makeSvg(ICONS.copy, 14)),
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act',
-                      title: 'Edit snippet',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        C.state.confirmingDeleteSnippetId = null;
-                        openSnippetEditorModal(sn, false);
-                      },
-                    }, makeSvg(ICONS.edit, 14)),
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act',
-                      title: 'Export snippet (.md)',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        Z.io?.exportSnippetMarkdown?.(sn.id);
-                      },
-                    }, makeSvg(ICONS.download, 14)),
-                    h('button', {
-                      type: 'button',
-                      className: 'zs-nav-act danger',
-                      title: 'Delete snippet',
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        C.state.confirmingDeleteSnippetId = sn.id;
-                        renderSnippetsPopover();
-                      },
-                    }, makeSvg(ICONS.trash, 14))
+                    h('button', { type: 'button', className: 'zs-nav-act', title: 'Edit snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; openSnippetEditorModal(sn, false); } }, makeSvg(ICONS.edit, 14)),
+                    h('button', { type: 'button', className: 'zs-nav-act danger', title: 'Delete snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = sn.id; renderSnippetsPopover(); } }, makeSvg(ICONS.trash, 14))
                   )
             )
           ),
@@ -905,33 +1435,24 @@
       });
       snipListBox.replaceChildren(...cards);
     };
-
     const snippetsBtn = h('button', {
       type: 'button',
       className: 'zs-composer-circle-btn zs-snip-btn',
-      title: 'Quick snippets & saved ideas — insert at cursor',
+      title: 'Quick snippets — insert at cursor',
       'aria-label': 'Quick snippets',
-      onMousedown: (e) => {
-        e.preventDefault();
-        captureComposerSelection();
-      },
+      onMousedown: (e) => { e.preventDefault(); captureComposerSelection(); },
       onClick: (e) => {
         e.stopPropagation();
-        hidePreviewNow();
-        document.querySelector('.zs-mm-tip')?.classList.remove('visible');
         const nextOpen = !Z.uiState.snippetsOpen;
         if (nextOpen) {
           Z.emit('popovers:closeOthers', 'snippets');
-          closeSettingsModal();
           Z.uiState.snippetsOpen = true;
           snippetsBtn.classList.add('is-active');
           renderSnippetsPopover();
           if (snippetsPop) {
             const rect = snippetsBtn.getBoundingClientRect();
-            const rightPx = Math.max(12, Math.round(window.innerWidth - rect.right));
-            const bottomPx = Math.max(58, Math.round(window.innerHeight - rect.top + 8));
-            snippetsPop.style.right = `${rightPx}px`;
-            snippetsPop.style.bottom = `${bottomPx}px`;
+            snippetsPop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+            snippetsPop.style.bottom = `${Math.max(58, Math.round(window.innerHeight - rect.top + 8))}px`;
             snippetsPop.classList.add('open');
             requestAnimationFrame(() => snipSearchInput?.focus?.());
           }
@@ -939,58 +1460,25 @@
           closeSnippetsPop(true);
         }
       },
-    }, makeSvg(ICONS.bolt, 17), snipBadgeEl);
-
+    }, makeSvg(ICONS.bolt, 16), snipBadgeEl);
     snipHeadTitleEl = h('span', { className: 'zs-bm-head-title' }, makeSvg(ICONS.bolt, 15), 'Quick snippets (0)');
     snipSearchInput = h('input', {
       className: 'zs-input',
-      placeholder: 'Search snippets & text...',
+      placeholder: 'Search snippets...',
       value: Z.uiState.snippetFilter || '',
-      onInput: (e) => {
-        Z.uiState.snippetFilter = e.target.value || '';
-        renderSnippetsPopover();
-      },
-      onKeydown: (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          closeSnippetsPop(true);
-        }
-      },
+      onInput: (e) => { Z.uiState.snippetFilter = e.target.value || ''; renderSnippetsPopover(); },
+      onKeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSnippetsPop(true); } },
     });
     snipListBox = h('div', { className: 'zs-snip-list' });
     snippetsPop = h('div', { className: 'zs-snip-pop', onClick: (e) => e.stopPropagation() },
       h('div', { className: 'zs-snip-head' },
         snipHeadTitleEl,
         h('div', { className: 'zs-snip-head-acts' },
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Import snippets (.md / .txt / .zip / .json)',
-            onClick: () => (Z.io?.openSnippetImportModal ? Z.io.openSnippetImportModal() : Z.io?.pickSnippetImportFiles?.()),
-          }, makeSvg(ICONS.upload, 14)),
-          h('button', {
-            type: 'button',
-            className: 'zs-icon-sm-btn',
-            title: 'Export all quick snippets (.zip)',
-            onClick: () => Z.io?.exportAllSnippetsZip?.(),
-          }, makeSvg(ICONS.download, 14)),
-          h('button', {
-            type: 'button',
-            className: 'zs-pill-btn',
-            onClick: async () => {
-              await Z.db.initDb();
-              openSnippetEditorModal(null, true);
-            },
-          }, makeSvg(ICONS.add, 14), 'New')
+          h('button', { type: 'button', className: 'zs-pill-btn', onClick: async () => { await Z.db.initDb(); openSnippetEditorModal(null, true); } }, makeSvg(ICONS.add, 14), 'New')
         )
       ),
       snipSearchInput,
-      snipListBox,
-      h('div', { className: 'zs-snip-foot' },
-        h('span', { textContent: 'Click — insert at cursor (Undo: Ctrl+Z)' }),
-        h('span', { textContent: 'Shift+Click — keep open' })
-      )
+      snipListBox
     );
     syncSnippetsBadgeUi();
 
@@ -999,19 +1487,19 @@
       className: 'zs-pill-btn zs-dual-run-btn',
       title: 'Generate 2 parallel responses side-by-side (A | B)',
       onClick: () => Z.rpc?.runDualGeneration?.(null),
-    }, makeSvg(ICONS.split, 15), 'x2');
+    }, makeSvg(ICONS.split, 14), 'x2');
     const sendBtn = h('button', {
       type: 'button',
       className: 'zs-pill-btn primary',
       title: 'Run single response (Enter)',
       onClick: () => Z.rpc?.runGeneration?.(null),
-    }, makeSvg(ICONS.send, 15), 'Run');
+    }, makeSvg(ICONS.send, 14), 'Run');
     const stopBtn = h('button', {
       type: 'button',
       className: 'zs-pill-btn',
-      style: 'display:none; color:#f28b82; border-color:rgba(242,139,130,0.45);',
+      style: 'display:none; color:#ff7a93; border-color:rgba(255,122,147,0.45);',
       onClick: () => Z.rpc?.stopGeneration?.(),
-    }, makeSvg(ICONS.stop, 15), 'Stop');
+    }, makeSvg(ICONS.stop, 14), 'Stop');
     const errLine = h('span', { className: 'zs-err-line' });
 
     const collapseCodeBtn = h('button', {
@@ -1020,15 +1508,14 @@
       title: 'Collapse or expand all code blocks in this chat',
       'aria-label': 'Toggle collapse all code blocks',
       onClick: () => Z.tokens?.applyCollapseAllCode?.(!store.prefs.collapseAllCode),
-    }, makeSvg(ICONS.codeCollapse, 16));
-
+    }, makeSvg(ICONS.codeCollapse, 15));
     const hideThoughtsBtn = h('button', {
       type: 'button',
       className: 'zs-composer-circle-btn zs-hthoughts-btn',
       title: 'Exclude all unprotected model thoughts from AI context',
       'aria-label': 'Toggle exclude model thoughts from context',
       onClick: () => Z.tokens?.applyHideThoughtsToggle?.(!store.prefs.hideThoughtsCtx),
-    }, makeSvg(ICONS.eye, 16));
+    }, makeSvg(ICONS.eye, 15));
 
     let addingTurnBusy = false;
     const addTurnHelper = async (role) => {
@@ -1039,88 +1526,28 @@
         const c = Z.db.getActiveChat();
         if (!c) return;
         const msgs = Z.db.getActiveMessages();
-        const draftAtts = Z.db.getDraftAttachments?.(c.id) || [];
-        const draftVal = composerTa ? composerTa.value : '';
-        const hasPayload = Boolean(draftVal.trim() || draftAtts.length > 0);
-
-        if (hasPayload) {
-          if (draftAtts.some(a => a?._uploadPromise)) {
-            Z.io?.showToast?.('Finishing Drive upload before adding turn...', 2500);
-            for (const a of draftAtts) {
-              if (a?._uploadPromise) {
-                try { await a._uploadPromise; } catch (_) {}
-              }
-            }
-          }
-          const latestVal = composerTa ? composerTa.value : draftVal;
-          const latestAtts = (Z.db.getDraftAttachments?.(c.id) || draftAtts).map(a => Z.db.serializeAttachment(a)).filter(Boolean);
-          const nm = {
-            id: uid('msg'),
-            role,
-            text: latestVal,
-            timestamp: Date.now(),
-          };
-          if (latestAtts.length) nm.attachments = latestAtts;
-          msgs.push(nm);
-          c.messageCount = msgs.length;
-          c.updatedAt = Date.now();
-          Z.db.markChatDirty(c.id);
-
-          if (composerTa) {
-            composerTa.value = '';
-            if (composerTa.dataset?.zsVcActive === '1' && Z.perf?.setTextareaValue) {
-              Z.perf.setTextareaValue(composerTa, '');
-            } else {
-              Z.dom.autoResize(composerTa, 18, 210);
-            }
-          }
-          Z.db.setChatDraft?.(c.id, '', false);
-          Z.db.setDraftAttachments?.(c.id, [], true);
-          renderComposerAttachments();
-          Z.tokens?.scheduleDraftTokenRefresh?.();
-          Z.tokens?.scheduleTokenRefresh?.(true);
-
-          if (Z.turns?.appendTurnCard && uiRefs?.chatCol?.querySelector('.zs-turn')) {
-            Z.turns.appendTurnCard(nm);
-            renderChatsList();
-          } else {
-            renderChatMessages();
-          }
-          requestAnimationFrame(() => {
-            if (uiRefs?.scroller) uiRefs.scroller.scrollTop = uiRefs.scroller.scrollHeight;
-          });
-          return;
-        }
-
-        const nm = { id: uid('msg'), role, text: '', timestamp: Date.now() };
+        const draftVal = composerTa.value || '';
+        const draftAtts = (Z.db.getDraftAttachments?.(c.id) || []).map((a) => Z.db.serializeAttachment(a)).filter(Boolean);
+        const nm = { id: uid('msg'), role, text: draftVal, timestamp: Date.now() };
+        if (draftAtts.length) nm.attachments = draftAtts;
         msgs.push(nm);
         c.messageCount = msgs.length;
         c.updatedAt = Date.now();
-        Z.uiState.editingTurnId = nm.id;
+        if (!draftVal.trim() && !draftAtts.length) Z.uiState.editingTurnId = nm.id;
+        composerTa.value = '';
+        Z.db.setChatDraft?.(c.id, '', false);
+        Z.db.setDraftAttachments?.(c.id, [], true);
+        renderComposerAttachments();
         Z.db.markChatDirty(c.id);
-        if (Z.turns?.appendTurnCard && uiRefs?.chatCol?.querySelector('.zs-turn')) {
-          Z.turns.appendTurnCard(nm);
-          renderChatsList();
-        } else {
-          renderChatMessages();
-        }
+        renderChatMessages();
       } finally {
         addingTurnBusy = false;
       }
     };
-
-    const jumpBottomBtn = h('button', {
-      type: 'button',
-      className: 'zs-jump-bottom-btn',
-      title: 'Jump to bottom (Ctrl+Down / Up between turns)',
-      'aria-label': 'Jump to bottom',
-      onMousedown: (e) => e.preventDefault(),
-      onClick: (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        jumpToBottom();
-      },
-    }, makeSvg(ICONS.arrowDown, 18));
+    const manualTurnsStack = h('div', { className: 'zs-role-add-stack' },
+      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ User', onClick: () => addTurnHelper('user') }),
+      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ Model', onClick: () => addTurnHelper('model') })
+    );
 
     const attTray = h('div', { className: 'zs-att-tray', style: 'display:none;' });
     const attachInput = h('input', {
@@ -1137,8 +1564,8 @@
       const on = store.prefs.autoFileLargePaste !== false;
       largePasteBtn.classList.toggle('is-active', on);
       largePasteBtn.title = on
-        ? 'Large paste (>25K chars): auto-convert to local .txt file (click to paste as plain text)'
-        : 'Large paste (>25K chars): paste as plain text (click to auto-convert to .txt file)';
+        ? 'Large paste (>25K chars): auto-convert to local .txt file'
+        : 'Large paste (>25K chars): paste as plain text';
     };
     const largePasteBtn = h('button', {
       type: 'button',
@@ -1146,31 +1573,25 @@
       textContent: '>25K',
       'aria-label': 'Toggle auto-convert >25K paste to local text file',
       onClick: () => {
-        const nextOn = !(store.prefs.autoFileLargePaste !== false);
-        store.prefs.autoFileLargePaste = nextOn;
+        store.prefs.autoFileLargePaste = !(store.prefs.autoFileLargePaste !== false);
         syncLargePasteBtn();
         Z.db.markPrefsDirty(true);
-        Z.io?.showToast?.(nextOn ? 'Paste >25K chars → local .txt file' : 'Paste >25K chars → plain text');
+        Z.io?.showToast?.(store.prefs.autoFileLargePaste ? 'Paste >25K chars → local .txt file' : 'Paste >25K chars → plain text');
       },
     });
     syncLargePasteBtn();
-
     const attachBtn = h('button', {
       type: 'button',
       className: 'zs-composer-circle-btn',
-      title: 'Attach text files, images, PDFs, audio (.mp3/.flac/.wav), or videos (or drag & drop)',
+      title: 'Attach files (or drag & drop)',
       'aria-label': 'Attach files',
       onClick: () => attachInput.click(),
-    }, makeSvg(ICONS.add, 18));
+    }, makeSvg(ICONS.add, 16));
 
-    const manualTurnsStack = h('div', { className: 'zs-role-add-stack' },
-      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ User', onClick: () => addTurnHelper('user') }),
-      h('button', { type: 'button', className: 'zs-small-btn', textContent: '+ Model', onClick: () => addTurnHelper('model') })
-    );
-
-    const composerBarEl = h('div', { className: 'zs-composer-bar' },
+    const composerBarEl = h('div', { className: 'zs-composer-bar cli-prompt-bar' },
       errLine,
       h('span', { className: 'zs-grow' }),
+      h('span', { className: 'cli-prompt-hint', textContent: 'enter send \u00b7 shift+enter newline' }),
       collapseCodeBtn,
       hideThoughtsBtn,
       largePasteBtn,
@@ -1194,7 +1615,8 @@
     for (const provider of Z.getComposerActionProviders?.() || []) mountComposerProvider(provider);
     Z.on('composerActions:added', mountComposerProvider);
 
-    const composerBox = h('div', { className: 'zs-composer-box' },
+    const composerBox = h('div', { className: 'zs-composer-box cli-prompt-box' },
+      cliSlashPop,
       attTray,
       composerTa,
       attachInput,
@@ -1204,221 +1626,503 @@
     let compDragDepth = 0;
     composerBox.addEventListener('dragenter', (e) => {
       if (!e.dataTransfer?.types?.includes('Files')) return;
-      e.preventDefault();
-      compDragDepth++;
-      composerBox.classList.add('is-file-drag-over');
+      e.preventDefault(); compDragDepth++; composerBox.classList.add('is-file-drag-over');
     });
     composerBox.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types?.includes('Files')) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-      composerBox.classList.add('is-file-drag-over');
+      e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; composerBox.classList.add('is-file-drag-over');
     });
     composerBox.addEventListener('dragleave', (e) => {
       compDragDepth = Math.max(0, compDragDepth - 1);
-      if (compDragDepth === 0 || !composerBox.contains(e.relatedTarget)) {
-        compDragDepth = 0;
-        composerBox.classList.remove('is-file-drag-over');
-      }
+      if (compDragDepth === 0 || !composerBox.contains(e.relatedTarget)) { compDragDepth = 0; composerBox.classList.remove('is-file-drag-over'); }
     });
     composerBox.addEventListener('drop', async (e) => {
-      compDragDepth = 0;
-      composerBox.classList.remove('is-file-drag-over');
+      compDragDepth = 0; composerBox.classList.remove('is-file-drag-over');
       const files = e.dataTransfer?.files;
       if (!files?.length) return;
-      e.preventDefault();
-      e.stopPropagation();
+      e.preventDefault(); e.stopPropagation();
       await handleComposerFiles(files);
     });
     composerTa.addEventListener('paste', async (e) => {
       const dt = e.clipboardData;
       if (!dt) return;
-      const files = [];
-      for (const f of Array.from(dt.files || [])) {
-        if (f) files.push(f);
-      }
+      const files = Array.from(dt.files || []).filter(Boolean);
       if (!files.length && dt.items) {
         for (const it of Array.from(dt.items)) {
-          if (it.kind === 'file') {
-            const f = it.getAsFile?.();
-            if (f) files.push(f);
-          }
+          if (it.kind === 'file') { const f = it.getAsFile?.(); if (f) files.push(f); }
         }
       }
-      if (files.length) {
-        e.preventDefault();
-        e.stopPropagation();
-        await handleComposerFiles(files);
-        return;
-      }
+      if (files.length) { e.preventDefault(); e.stopPropagation(); await handleComposerFiles(files); return; }
       const clip = dt.getData('text/plain');
-      if (typeof clip === 'string' && maybeHandleLargeComposerPaste(clip)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
+      if (typeof clip === 'string' && maybeHandleLargeComposerPaste(clip)) { e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
 
-    const findBarQueryEl = h('span', { className: 'zs-chat-find-q' });
-    const findBarCntEl = h('span', { className: 'zs-chat-find-cnt' });
-    const findBarPrevBtn = h('button', {
+    pmPathEl = h('span', { className: 'cli-pm-path', textContent: '~/New chat' });
+    const pmModelBtn = h('button', {
       type: 'button',
-      className: 'zs-chat-find-btn',
-      title: 'Previous match',
-      textContent: '▲',
-      onClick: () => {
-        if (Z.uiState.activeFind) stepToActiveFindHit(Z.uiState.activeFind.currentIdx - 1);
-      },
+      className: 'cli-pm-model-btn',
+      textContent: 'Model',
+      title: 'Change model (Ctrl+M)',
+      onClick: () => openModelPicker(),
     });
-    const findBarNextBtn = h('button', {
-      type: 'button',
-      className: 'zs-chat-find-btn',
-      title: 'Next match',
-      textContent: '▼',
-      onClick: () => {
-        if (Z.uiState.activeFind) stepToActiveFindHit(Z.uiState.activeFind.currentIdx + 1);
-      },
-    });
-    const findBarCloseBtn = h('button', {
-      type: 'button',
-      className: 'zs-chat-find-btn',
-      title: 'Close highlight bar',
-      textContent: '×',
-      onClick: () => clearActiveFind(true),
-    });
-    const findBarEl = h('div', { className: 'zs-chat-find-bar' },
-      makeSvg(ICONS.search, 13),
-      findBarQueryEl,
-      findBarCntEl,
-      findBarPrevBtn,
-      findBarNextBtn,
-      findBarCloseBtn
+    const promptMetaEl = h('div', { className: 'cli-prompt-meta' },
+      h('div', { className: 'cli-pm-left' }, pmPathEl, driveSyncBtn),
+      h('div', { className: 'cli-pm-right' },
+        h('span', { textContent: 'Model:' }),
+        pmModelBtn,
+        h('span', { className: 'cli-hk', textContent: 'ctrl+m' }),
+        h('span', { textContent: 'change model' })
+      )
     );
 
-    const composerWrap = h('div', { className: 'zs-composer-wrap' }, composerBox);
+    const fbSidebarBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip',
+      textContent: '\u2190 open sidebar',
+      title: 'Toggle quick sessions sidebar (Ctrl+B)',
+      onClick: () => setSidebarOpen(!Z.uiState.sidebarOpen),
+    });
+    const fbThinkBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip is-strong',
+      textContent: 'Think: Default',
+      title: 'Change thinking level (/think)',
+      onClick: () => runSlashCommand('/think'),
+    });
+    const fbTempBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip is-strong',
+      textContent: 'Temp: Auto',
+      title: 'Adjust temperature in Settings',
+      onClick: () => switchTab('settings'),
+    });
+    const fbSysBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip is-strong',
+      textContent: 'Sys: None',
+      title: 'Edit system instructions (Prompts tab)',
+      onClick: () => switchTab('prompts'),
+    });
+    const fbModelRightBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip',
+      textContent: 'Model',
+      title: 'Change model (Ctrl+M)',
+      onClick: () => openModelPicker(),
+    });
+    const footerBarEl = h('div', { className: 'cli-footer-bar' },
+      h('div', { className: 'cli-fb-left' },
+        fbSidebarBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        fbThinkBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        fbTempBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        fbSysBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        h('button', { type: 'button', className: 'cli-fb-chip', textContent: '/ commands', onClick: () => { composerTa.value = '/'; switchTab('current'); composerTa.focus?.(); renderSlashPop(); } }),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        h('button', { type: 'button', className: 'cli-fb-chip', textContent: '? help', onClick: () => openHelpModal() }),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        h('button', { type: 'button', className: 'cli-fb-chip', title: 'Next tab (Tab outside text input / Alt+1..4)', onClick: () => cycleTab(1) }, h('span', { className: 'cli-hk', textContent: 'tab' }), ' next tab')
+      ),
+      h('div', { className: 'cli-fb-right' },
+        hdrTokBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        fbModelRightBtn
+      )
+    );
+
+    const syncCliFooter = () => {
+      const mId = store.prefs.modelId || '';
+      const meta = Z.rpc?.getModelMeta?.(mId);
+      const mName = meta?.name || String(mId).replace(/^models\//, '') || 'Model';
+      pmModelBtn.textContent = mName;
+      fbModelRightBtn.textContent = mName;
+      const lvl = Z.rpc?.getEffectiveThinkingLevel?.(mId);
+      const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+      fbThinkBtn.textContent = `Think: ${lvl !== null && lvl !== undefined ? (labels[lvl] || `L${lvl}`) : 'Default'}`;
+      const tVal = store.prefs.temperature;
+      const hasT = tVal !== null && tVal !== undefined && tVal !== '' && Number.isFinite(Number(tVal));
+      fbTempBtn.textContent = `Temp: ${hasT ? tVal : 'Auto'}`;
+      const sysP = Z.db.getActiveSystemPrompt?.();
+      fbSysBtn.textContent = `Sys: ${sysP?.title || 'None'}`;
+      fbSidebarBtn.textContent = Z.uiState.sidebarOpen ? '\u2192 hide sidebar' : '\u2190 open sidebar';
+      syncTopTitleUi();
+    };
+
+    const bottomDockEl = h('footer', { className: 'cli-bottom-dock' }, promptMetaEl, composerBox, footerBarEl);
     const centerStage = h('div', { className: 'zs-chat-stage' }, scroller, findBarEl, jumpBottomBtn);
-    const centerMain = h('main', { className: 'zs-main' },
-      centerStage,
-      composerWrap
+    const currentMainEl = h('main', { className: 'cli-current-main zs-main' }, centerStage, bottomDockEl);
+    const panelCurrent = h('section', { className: 'cli-tab-panel cli-view-current is-active', 'data-panel': 'current' }, leftSide, currentMainEl);
+
+    // ── Tab 2: Sessions ──
+    let sessionsSource = Z.uiState.sessionsSource || 'all';
+    let sessionsSelectedIdx = 0;
+    let sessionsQuery = '';
+    let sessionsRenamingId = null;
+    let driveRemoteItems = [];
+    let driveRemoteLoading = false;
+    let driveRemoteError = '';
+    let driveRemoteLoadedOnce = false;
+    let sessionsVisibleRows = [];
+
+    const sFilterChips = {};
+    const sFilterLeft = h('div', { className: 'cli-filter-left' },
+      h('span', { className: 'cli-filter-lbl', textContent: 'Source:' }),
+      ...CLI_SOURCES.map((src) => {
+        const chip = h('button', {
+          type: 'button',
+          className: 'cli-src-chip' + (src === sessionsSource ? ' is-active' : ''),
+          'data-source': src,
+          textContent: CLI_SOURCE_LABELS[src],
+          onClick: () => setSessionsSource(src),
+        });
+        sFilterChips[src] = chip;
+        return chip;
+      })
     );
-    let lastComposerH = 0;
-    const syncComposerHeightVar = () => {
-      const hPx = Math.round(composerWrap.getBoundingClientRect().height || 0);
-      if (hPx > 0 && hPx !== lastComposerH) {
-        lastComposerH = hPx;
-        centerMain.style.setProperty('--ais-composer-h', `${hPx}px`);
-        return true;
-      }
-      return false;
-    };
-    if (typeof ResizeObserver === 'function') {
-      new ResizeObserver(() => {
-        if (syncComposerHeightVar()) Z.minimap?.updateLayout?.(false);
-      }).observe(composerWrap);
-    }
-    requestAnimationFrame(syncComposerHeightVar);
-
-    const modelSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        store.prefs.modelId = e.target.value;
-        Z.db.markPrefsDirty(true);
-        renderThinkingLevelSelect();
-        syncToolsUi();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const thinkLevelSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, e.target.value);
-      },
-    });
-
-    const wrapSelect = (sel) => h('div', { className: 'zs-select-wrap' },
-      sel,
-      h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 15))
-    );
-
-    const makeToolToggle = ({ icon, name, sub, title, prefKey, extraBtn }) => {
-      const input = h('input', {
-        type: 'checkbox',
-        checked: Boolean(store.prefs[prefKey]),
-        onChange: (e) => {
-          store.prefs[prefKey] = Boolean(e.target.checked);
-          Z.db.markPrefsDirty(true);
-          syncToolsUi();
-        },
-      });
-      const subEl = h('span', { className: 'zs-tool-sub', textContent: sub });
-      const switchWrap = h('label', {
-        className: 'zs-switch',
-        onClick: (e) => e.stopPropagation(),
-      },
-        input,
-        h('span', { className: 'zs-switch-track' })
-      );
-      const rightSide = h('span', { style: 'display:inline-flex; align-items:center; gap:6px; flex-shrink:0;' });
-      if (extraBtn) rightSide.appendChild(extraBtn);
-      rightSide.appendChild(switchWrap);
-      const row = h('div', {
-        className: 'zs-tool-row',
-        title,
-        onClick: (e) => {
-          if (extraBtn && (e.target === extraBtn || extraBtn.contains(e.target))) return;
-          if (input.disabled) return;
-          input.checked = !input.checked;
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        },
-      },
-        h('span', { className: 'zs-tool-left' },
-          h('span', { className: 'zs-tool-ic' }, makeSvg(icon, 16)),
-          h('span', { className: 'zs-tool-meta' },
-            h('span', { className: 'zs-tool-name', textContent: name }),
-            subEl
-          )
-        ),
-        rightSide
-      );
-      return { row, input, subEl };
-    };
-
-    const searchToolCtrl = makeToolToggle({
-      icon: ICONS.globe,
-      name: 'Google Search',
-      sub: 'Web grounding & citations',
-      title: 'Grounding with Google Search',
-      prefKey: 'useGoogleSearch',
-    });
-    const urlToolCtrl = makeToolToggle({
-      icon: ICONS.link,
-      name: 'URL Context',
-      sub: 'Fetch links pasted in chat',
-      title: 'Allow model to read URLs mentioned in conversation',
-      prefKey: 'useUrlContext',
-    });
-    const driveGearBtn = h('button', {
+    const sStatsEl = h('div', { className: 'cli-filter-right' });
+    const sRefreshBtn = h('button', {
       type: 'button',
-      className: 'zs-tool-gear',
-      title: 'Configure max part size / tokens / pages for Drive uploads',
-      'aria-label': 'Configure Drive PDF split settings',
-      onClick: (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        openDriveSplitSettingsModal();
-      },
-    }, makeSvg(ICONS.settings, 14));
-    const driveToolCtrl = makeToolToggle({
-      icon: ICONS.drive,
-      name: 'Upload to Drive',
-      sub: 'Off · local IndexedDB',
-      title: 'Upload images & PDFs once to Google Drive (SHA-256 deduplicated) for fast multi-turn requests',
-      prefKey: 'uploadMediaToDrive',
-      extraBtn: driveGearBtn,
+      className: 'cli-btn',
+      textContent: 'Refresh',
+      style: 'display:none;',
+      onClick: () => loadDriveSessions(true),
     });
+    const sSearchRow = h('div', { className: 'cli-inline-search-row' });
+    const sSearchInput = h('input', {
+      type: 'text',
+      className: 'zs-input',
+      placeholder: 'Filter sessions... (Esc to close)',
+      onInput: (e) => {
+        sessionsQuery = e.target.value || '';
+        sessionsSelectedIdx = 0;
+        renderSessionsTable();
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          sSearchRow.classList.remove('open');
+          sSearchInput.blur?.();
+          panelSessions.focus?.();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          activateSelectedSession();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (sessionsVisibleRows.length) {
+            sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length;
+            renderSessionsTable();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (sessionsVisibleRows.length) {
+            sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length;
+            renderSessionsTable();
+          }
+        }
+      },
+    });
+    sSearchRow.append(
+      sSearchInput,
+      h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        textContent: 'Clear',
+        onClick: () => {
+          sessionsQuery = '';
+          sSearchInput.value = '';
+          sessionsSelectedIdx = 0;
+          sSearchRow.classList.remove('open');
+          renderSessionsTable();
+        },
+      })
+    );
 
+    const sTableBody = h('div', { className: 'cli-s-body' });
+    const sTableHead = h('div', { className: 'cli-s-head' },
+      h('span', {}),
+      h('span', {}),
+      h('span', { textContent: 'Session' }),
+      h('span', { className: 'cli-col-model', textContent: 'Model' }),
+      h('span', { className: 'cli-s-num cli-col-turns', textContent: 'Turns' }),
+      h('span', { className: 'cli-s-num cli-col-tokens', textContent: 'Tokens' }),
+      h('span', { className: 'is-sort', textContent: 'Last updated' }),
+      h('span', { textContent: 'Sync' })
+    );
+
+    const setSessionsSource = (src) => {
+      if (!CLI_SOURCES.includes(src)) return;
+      sessionsSource = src;
+      Z.uiState.sessionsSource = src;
+      sessionsSelectedIdx = 0;
+      for (const k of CLI_SOURCES) {
+        sFilterChips[k]?.classList?.toggle('is-active', k === src);
+      }
+      sRefreshBtn.style.display = src === 'drive' ? '' : 'none';
+      if (src === 'drive' && !driveRemoteLoadedOnce && !driveRemoteLoading) {
+        loadDriveSessions(false);
+      } else {
+        renderSessionsTable();
+      }
+    };
+
+    const loadDriveSessions = async (force = false) => {
+      if (driveRemoteLoading) return;
+      if (driveRemoteLoadedOnce && !force) { renderSessionsTable(); return; }
+      if (!Z.rpc?.listDrivePromptFiles) {
+        driveRemoteError = 'Google Drive API helper unavailable.';
+        renderSessionsTable();
+        return;
+      }
+      driveRemoteLoading = true;
+      driveRemoteError = '';
+      renderSessionsTable();
+      try {
+        driveRemoteItems = await Z.rpc.listDrivePromptFiles(200);
+        driveRemoteLoadedOnce = true;
+      } catch (err) {
+        driveRemoteError = String(err?.message || err);
+      } finally {
+        driveRemoteLoading = false;
+        renderSessionsTable();
+      }
+    };
+
+    const activateSelectedSession = async () => {
+      const row = sessionsVisibleRows[sessionsSelectedIdx];
+      if (!row) return;
+      if (row.kind === 'drive') {
+        const res = await Z.io?.pullDrivePromptById?.(row.item.id);
+        if (res?.ok) switchTab('current');
+      } else {
+        await Z.db.selectChat(row.item.id, null);
+        switchTab('current');
+      }
+    };
+
+    const renderSessionsTable = () => {
+      const allChats = store.chats || [];
+      const linkedCount = allChats.filter((c) => Boolean(c?.linkedDriveId)).length;
+      const pinnedCount = allChats.filter((c) => Boolean(c?.starred)).length;
+      sStatsEl.replaceChildren(
+        h('span', { textContent: `${allChats.length} sessions` }),
+        h('span', { textContent: '\u00b7' }),
+        h('strong', { textContent: `${linkedCount} drive linked` }),
+        h('span', { textContent: '\u00b7' }),
+        h('span', { textContent: `${pinnedCount} pinned` }),
+        sRefreshBtn
+      );
+
+      const q = sessionsQuery.trim().toLowerCase();
+      if (sessionsSource === 'drive') {
+        if (driveRemoteLoading) {
+          sessionsVisibleRows = [];
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: 'Loading Google AI Studio Drive prompts...' }));
+          return;
+        }
+        if (driveRemoteError) {
+          sessionsVisibleRows = [];
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: `Drive list error: ${driveRemoteError}` }));
+          return;
+        }
+        const linkedMap = new Map();
+        for (const c of allChats) if (c?.linkedDriveId) linkedMap.set(c.linkedDriveId, c);
+        const list = (driveRemoteItems || [])
+          .filter((f) => !q || String(f.name || '').toLowerCase().includes(q))
+          .map((f) => ({ kind: 'drive', item: f, local: linkedMap.get(f.id) || null }));
+        sessionsVisibleRows = list;
+        if (!list.length) {
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No Drive prompts match filter.' : 'No AI Studio prompt files found on Google Drive.' }));
+          return;
+        }
+        if (sessionsSelectedIdx >= list.length) sessionsSelectedIdx = list.length - 1;
+        if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
+        const rows = list.map((ent, idx) => {
+          const isAct = idx === sessionsSelectedIdx;
+          const isLinked = Boolean(ent.local);
+          const mTs = ent.item.modifiedTime ? Date.parse(ent.item.modifiedTime) : 0;
+          const szStr = ent.item.size ? formatStorageBytes(Number(ent.item.size)) : '-';
+          return h('div', {
+            className: 'cli-s-row' + (isAct ? ' is-active' : ''),
+            'data-drive-id': ent.item.id,
+            onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
+            onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
+          },
+            h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
+            h('span', { className: isLinked ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' }),
+            h('span', { className: 'cli-s-title', textContent: ent.item.name || 'Untitled Drive prompt' }),
+            h('span', { className: 'cli-s-model cli-col-model', textContent: 'ai-studio' }),
+            h('span', { className: 'cli-s-num cli-col-turns', textContent: '-' }),
+            h('span', { className: 'cli-s-num cli-col-tokens', textContent: szStr }),
+            h('span', { className: 'cli-s-upd', textContent: mTs ? formatRelativeTime(mTs) : '-' }),
+            h('span', { className: 'cli-s-sync ' + (isLinked ? 'is-drive' : 'is-remote') },
+              isLinked ? h('span', { className: 'cli-dot-g' }) : null,
+              h('span', { textContent: isLinked ? 'Linked' : 'Remote' })
+            )
+          );
+        });
+        sTableBody.replaceChildren(...rows);
+        return;
+      }
+
+      const filtered = allChats.filter((c) => {
+        if (sessionsSource === 'local' && c.linkedDriveId) return false;
+        if (sessionsSource === 'linked' && !c.linkedDriveId) return false;
+        if (sessionsSource === 'pinned' && !c.starred) return false;
+        if (q && !String(c.title || '').toLowerCase().includes(q)) return false;
+        return true;
+      }).slice().sort((a, b) => {
+        const sa = Boolean(a.starred);
+        const sb = Boolean(b.starred);
+        if (sa !== sb) return sa ? -1 : 1;
+        return (Number(b.updatedAt) || Number(b.sortOrder) || 0) - (Number(a.updatedAt) || Number(a.sortOrder) || 0);
+      });
+
+      sessionsVisibleRows = filtered.map((c) => ({ kind: 'local', item: c }));
+      if (!filtered.length) {
+        sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No sessions match filter.' : 'No sessions in this source view.' }));
+        return;
+      }
+      if (sessionsSelectedIdx >= filtered.length) sessionsSelectedIdx = filtered.length - 1;
+      if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
+
+      const shortModel = String(store.prefs.modelId || '').replace(/^models\//, '') || '-';
+      const rows = filtered.map((c, idx) => {
+        const isAct = idx === sessionsSelectedIdx;
+        const isRenaming = sessionsRenamingId === c.id;
+        const loaded = store.bodies.get(c.id);
+        const turns = Array.isArray(loaded) ? loaded.length : (Number(c.messageCount) || 0);
+        const tokInfo = Z.tokens?.getChatListTokenInfo?.(c);
+        const tokStr = tokInfo && tokInfo.tokens !== null ? `${tokInfo.exact ? '' : '~'}${Z.tokens.formatTokCompact(tokInfo.tokens)}` : '-';
+        let titleEl;
+        if (isRenaming) {
+          let done = false;
+          const inp = h('input', {
+            type: 'text',
+            className: 'zs-chat-rename-in',
+            value: c.title || '',
+            onClick: (e) => e.stopPropagation(),
+            onKeydown: async (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault(); e.stopPropagation();
+                if (done) return; done = true;
+                c.title = inp.value.trim() || c.title || 'Untitled';
+                c.updatedAt = Date.now();
+                sessionsRenamingId = null;
+                await Z.db.markChatDirty(c.id, true);
+                renderChatsList();
+                renderSessionsTable();
+              } else if (e.key === 'Escape') {
+                e.preventDefault(); e.stopPropagation();
+                if (done) return; done = true;
+                sessionsRenamingId = null;
+                renderSessionsTable();
+              }
+            },
+            onBlur: async () => {
+              if (done) return; done = true;
+              c.title = inp.value.trim() || c.title || 'Untitled';
+              sessionsRenamingId = null;
+              await Z.db.markChatDirty(c.id, true);
+              renderChatsList();
+              renderSessionsTable();
+            },
+          });
+          titleEl = inp;
+          requestAnimationFrame(() => { inp.focus?.(); inp.select?.(); });
+        } else {
+          titleEl = h('span', { className: 'cli-s-title', textContent: c.title || 'Untitled' });
+        }
+
+        const iconNode = c.starred
+          ? h('span', { className: 'cli-s-pin', textContent: '\u2605' })
+          : h('span', { className: c.linkedDriveId ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' });
+
+        return h('div', {
+          className: 'cli-s-row' + (isAct ? ' is-active' : ''),
+          'data-chat-id': c.id,
+          onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
+          onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
+        },
+          h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
+          iconNode,
+          titleEl,
+          h('span', { className: 'cli-s-model cli-col-model', textContent: shortModel }),
+          h('span', { className: 'cli-s-num cli-col-turns', textContent: String(turns) }),
+          h('span', { className: 'cli-s-num cli-col-tokens', textContent: tokStr }),
+          h('span', { className: 'cli-s-upd', textContent: formatRelativeTime(c.updatedAt || c.sortOrder) }),
+          h('span', { className: 'cli-s-sync' + (c.linkedDriveId ? ' is-drive' : '') },
+            c.linkedDriveId ? h('span', { className: 'cli-dot-g' }) : null,
+            h('span', { textContent: c.linkedDriveId ? 'Drive' : 'local' })
+          )
+        );
+      });
+      sTableBody.replaceChildren(...rows);
+    };
+
+    const makeKbBtn = (key, label, fn) => h('button', {
+      type: 'button',
+      className: 'cli-kb-btn',
+      onClick: fn,
+    }, h('b', { textContent: key }), ` ${label}`);
+
+    const sessionsKeybar = h('footer', { className: 'cli-keybar' },
+      makeKbBtn('/', 'search', () => { sSearchRow.classList.add('open'); sSearchInput.focus?.(); }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      h('span', {}, h('b', { textContent: '\u2191/\u2193' }), ' navigate'),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('enter', 'open', () => activateSelectedSession()),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      h('span', {}, h('b', { textContent: '\u2190/\u2192' }), ' source'),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('n', 'new', async () => { await createNewChatHelper(null); switchTab('current'); }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('r', 'rename', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { sessionsRenamingId = row.item.id; renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('d', 'delete', async () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { await deleteChatInteractive(row.item, false); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('p', 'pin', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('u', 'sync', async () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (!row) return;
+        if (row.kind === 'drive') { await Z.io?.pullDrivePromptById?.(row.item.id); renderSessionsTable(); }
+        else { await Z.io?.pushChatToDrive?.(row.item.id); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('esc', 'back', () => switchTab('current'))
+    );
+
+    const panelSessions = h('section', {
+      className: 'cli-tab-panel cli-view-sessions',
+      'data-panel': 'sessions',
+      tabindex: '-1',
+    },
+      h('div', { className: 'cli-filter-bar' }, sFilterLeft, sStatsEl),
+      sSearchRow,
+      h('div', { className: 'cli-sessions-table-wrap' }, sTableHead, sTableBody),
+      sessionsKeybar
+    );
+
+    // ── Tab 3: Prompts (2-Pane Split) ──
     const promptsSearch = h('input', {
       className: 'zs-input',
-      placeholder: 'Search prompts & body...',
+      placeholder: 'Search prompts...',
       onInput: (e) => {
         Z.uiState.promptFilter = e.target.value;
         renderPromptsList();
@@ -1428,389 +2132,222 @@
     promptsListBox.addEventListener('scroll', () => { hidePreviewNow(); closeMoveMenu(); }, { passive: true });
     bindListRootDropHandlers(promptsListBox, 'prompt');
 
-    let sysDrawerOpen = false;
-    let sysDrawerMode = 'editor'; // 'editor' | 'library'
-    let sysDrawerBackdrop = null;
-    const sysCardChipEl = h('span', { className: 'ais-re-sys-card-chip', style: 'display:none;' });
-    const sysCardPreviewEl = h('div', { className: 'ais-re-sys-card-preview', textContent: 'Optional tone and style instructions for the model' });
-    const sysCardBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-sys-card',
-      'data-test-id': 'system-instructions-card',
-      onClick: () => openSystemDrawer('editor'),
-    },
-      h('div', { className: 'ais-re-sys-card-head' },
-        h('span', { className: 'ais-re-sys-card-lbl', textContent: 'System instructions' }),
-        sysCardChipEl
-      ),
-      sysCardPreviewEl
-    );
-
-    const sysPresetSelect = h('select', {
-      className: 'zs-select',
-      'aria-label': 'System instruction preset',
-      onChange: async (e) => {
-        const val = e.target.value;
-        if (val === '__create_new__') {
-          await createNewPromptHelper(null);
-          sysDrawerMode = 'editor';
-          syncSystemCardAndDrawer();
-          return;
-        }
-        Z.db.setChatSystemPrompt?.(val || null);
-        renderPromptsList();
-        renderStatus();
-        syncSystemCardAndDrawer();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const sysTitleInput = h('input', {
+    const prTitleIn = h('input', {
+      type: 'text',
       className: 'zs-input',
-      placeholder: 'Title',
+      placeholder: 'Prompt title...',
       onInput: (e) => {
         const activeSys = Z.db.getActiveSystemPrompt?.();
         if (!activeSys) return;
         activeSys.title = e.target.value;
         activeSys.updatedAt = Date.now();
         Z.db.markPromptDirty?.(activeSys.id, false);
-        syncSystemCardPreview();
+        syncCliFooter();
       },
       onBlur: () => {
         const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) {
-          Z.db.markPromptDirty?.(activeSys.id, true);
-          syncSystemCardAndDrawer();
-          renderPromptsList();
-        }
+        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
       },
     });
-    const sysDrawerDelBtn = h('button', {
-      type: 'button',
-      className: 'zs-icon-sm-btn',
-      title: 'Delete instruction',
-      'aria-label': 'Delete instruction',
-      onClick: async () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        await Z.db.deletePromptRecord?.(activeSys.id);
-        renderPromptsList();
-        syncSystemCardAndDrawer();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    }, makeSvg(ICONS.trash, 14));
-    const sysDrawerTa = h('textarea', {
-      className: 'ais-re-sys-drawer-ta',
-      placeholder: 'Optional tone and style instructions for the model',
+    const prBodyTa = h('textarea', {
+      className: 'cli-pr-ed-ta',
+      placeholder: 'Write system instructions for the model...',
       onInput: (e) => {
         const activeSys = Z.db.getActiveSystemPrompt?.();
         if (!activeSys) return;
         activeSys.text = e.target.value;
         activeSys.updatedAt = Date.now();
         Z.db.markPromptDirty?.(activeSys.id, false);
-        syncSystemCardPreview();
+        updatePrFoot(activeSys.text);
         Z.tokens?.scheduleTokenRefresh?.(true);
       },
       onBlur: () => {
         const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) {
-          Z.db.markPromptDirty?.(activeSys.id, true);
-          renderPromptsList();
-        }
+        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
       },
     });
-    const sysLibToggleBtn = h('button', {
+    const prMetaEl = h('span', { textContent: '0 chars' });
+    const prDelBtn = h('button', {
       type: 'button',
-      className: 'zs-small-btn',
-      textContent: 'Library',
-      onClick: () => {
-        sysDrawerMode = sysDrawerMode === 'library' ? 'editor' : 'library';
-        syncSystemDrawerMode();
+      className: 'cli-btn danger',
+      textContent: 'Delete',
+      onClick: async () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await Z.db.deletePromptRecord?.(activeSys.id);
+        renderPromptsList();
+        syncPromptsEditor();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
       },
     });
-    const sysEditorViewEl = h('div', { className: 'ais-re-sys-editor' },
-      h('div', { className: 'ais-re-sys-title-row' }, sysTitleInput, sysDrawerDelBtn),
-      sysDrawerTa
-    );
-    const sysLibViewEl = h('div', { className: 'ais-re-sys-lib', style: 'display:none;' },
-      h('div', { style: 'display:flex; align-items:center; gap:5px; flex-wrap:wrap; flex-shrink:0;' },
-        h('button', {
-          type: 'button',
-          className: 'zs-icon-sm-btn',
-          title: 'Create new prompt folder',
-          onClick: async () => {
-            await Z.db.initDb();
-            const fld = Z.db.addFolder('prompt');
-            C.state.renamingFolderKey = `prompt:${fld.id}`;
-            C.state.confirmingDeleteFolderKey = null;
-            renderPromptsList();
-          },
-        }, makeSvg(ICONS.folderPlus, 14)),
-        h('button', {
-          type: 'button',
-          className: 'zs-small-btn',
-          title: 'Import legacy prompts read-only from ais_zero_db_v1',
-          textContent: 'Import Legacy',
-          onClick: async () => {
-            const res = await Z.db?.importLegacyPrompts?.({ force: true });
-            renderPromptsList();
-            syncSystemCardAndDrawer();
-            if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
-              Z.io?.showToast?.(`Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s)`);
-            } else if (res?.reason === 'no-legacy-db') {
-              Z.io?.showToast?.('Legacy database ais_zero_db_v1 not found');
-            } else {
-              Z.io?.showToast?.('No new legacy prompts to import');
-            }
-          },
-        }),
-        h('button', {
-          type: 'button',
-          className: 'zs-icon-sm-btn',
-          title: 'Import prompt(s)',
-          onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
-        }, makeSvg(ICONS.upload, 14)),
-        h('button', {
-          type: 'button',
-          className: 'zs-icon-sm-btn',
-          title: 'Export all local prompts (.zip)',
-          onClick: () => Z.io?.exportAllPromptsZip?.(),
-        }, makeSvg(ICONS.download, 14))
-      ),
-      h('div', { className: 'zs-search-wrap', style: 'padding:0;' }, promptsSearch),
-      promptsListBox
-    );
-
-    const syncSystemDrawerMode = () => {
-      const isLib = sysDrawerMode === 'library';
-      sysEditorViewEl.style.display = isLib ? 'none' : 'flex';
-      sysLibViewEl.style.display = isLib ? 'flex' : 'none';
-      sysLibToggleBtn.textContent = isLib ? 'Editor' : 'Library';
-      sysLibToggleBtn.classList.toggle('active', isLib);
-      if (isLib) renderPromptsList();
+    const prUnsetBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      textContent: 'Unset',
+      onClick: () => {
+        Z.db.setChatSystemPrompt?.(null);
+        renderPromptsList();
+        syncPromptsEditor();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const updatePrFoot = (txt) => {
+      const len = String(txt || '').length;
+      const approxTok = Math.ceil(len / 4);
+      prMetaEl.textContent = `${len.toLocaleString('en-US')} chars \u00b7 ~${approxTok.toLocaleString('en-US')} tok`;
     };
-    const syncSystemCardPreview = () => {
-      const activeChat = Z.db.getActiveChat?.();
-      const activeId = Z.db.getChatSystemPromptId ? Z.db.getChatSystemPromptId(activeChat) : (store.prefs.activeSystemId ?? null);
-      const activePrompt = activeId ? (store.prompts || []).find(p => p.id === activeId) : null;
-      if (activePrompt) {
-        sysCardChipEl.textContent = activePrompt.title || 'Untitled';
-        sysCardChipEl.style.display = '';
-        const snippet = String(activePrompt.text || '').replace(/\s+/g, ' ').trim();
-        sysCardPreviewEl.textContent = snippet || 'Optional tone and style instructions for the model';
+    const syncPromptsEditor = () => {
+      const activeSys = Z.db.getActiveSystemPrompt?.();
+      if (activeSys) {
+        prTitleIn.disabled = false;
+        prBodyTa.disabled = false;
+        prDelBtn.disabled = false;
+        prUnsetBtn.disabled = false;
+        if (document.activeElement !== prTitleIn) prTitleIn.value = String(activeSys.title || '');
+        if (document.activeElement !== prBodyTa) prBodyTa.value = String(activeSys.text || '');
+        updatePrFoot(activeSys.text);
       } else {
-        sysCardChipEl.style.display = 'none';
-        sysCardPreviewEl.textContent = 'Optional tone and style instructions for the model';
+        prTitleIn.disabled = true;
+        prBodyTa.disabled = true;
+        prDelBtn.disabled = true;
+        prUnsetBtn.disabled = true;
+        if (document.activeElement !== prTitleIn) prTitleIn.value = '';
+        if (document.activeElement !== prBodyTa) prBodyTa.value = '';
+        prMetaEl.textContent = 'No system instruction bound to current session';
       }
     };
-    const syncSystemCardAndDrawer = () => {
-      const activeChat = Z.db.getActiveChat?.();
-      const activeId = Z.db.getChatSystemPromptId ? Z.db.getChatSystemPromptId(activeChat) : (store.prefs.activeSystemId ?? null);
-      const prompts = store.prompts || [];
-      sysPresetSelect.replaceChildren(
-        h('option', { value: '__create_new__', textContent: '+ Create new instruction' }),
-        h('option', { value: '', textContent: '(No system instruction)' }),
-        ...prompts.map(p => h('option', { value: p.id, textContent: p.title || 'Untitled prompt' }))
-      );
-      sysPresetSelect.value = activeId && prompts.some(p => p.id === activeId) ? activeId : '';
-      const activePrompt = activeId ? prompts.find(p => p.id === activeId) : null;
-      if (activePrompt) {
-        sysTitleInput.disabled = false;
-        sysDrawerTa.disabled = false;
-        sysDrawerDelBtn.disabled = false;
-        if (document.activeElement !== sysTitleInput && sysTitleInput.value !== String(activePrompt.title || '')) {
-          sysTitleInput.value = String(activePrompt.title || '');
-        }
-        if (document.activeElement !== sysDrawerTa && sysDrawerTa.value !== String(activePrompt.text || '')) {
-          sysDrawerTa.value = String(activePrompt.text || '');
-        }
-      } else {
-        sysTitleInput.disabled = true;
-        sysDrawerTa.disabled = true;
-        sysDrawerDelBtn.disabled = true;
-        if (document.activeElement !== sysTitleInput) sysTitleInput.value = '';
-        if (document.activeElement !== sysDrawerTa) sysDrawerTa.value = '';
-      }
-      syncSystemCardPreview();
-    };
 
-    const closeSystemDrawer = () => {
-      if (!sysDrawerOpen && !sysDrawerBackdrop?.classList?.contains('open')) return;
-      sysDrawerOpen = false;
-      sysDrawerBackdrop?.classList?.remove('open');
-    };
-    const openSystemDrawer = (mode = 'editor') => {
-      sysDrawerMode = mode === 'library' ? 'library' : 'editor';
-      Z.emit('popovers:closeOthers', 'systemDrawer');
-      syncSystemCardAndDrawer();
-      syncSystemDrawerMode();
-      sysDrawerOpen = true;
-      sysDrawerBackdrop?.classList?.add('open');
-      if (sysDrawerMode === 'library') requestAnimationFrame(() => promptsSearch.focus?.());
-      else if (!sysDrawerTa.disabled) requestAnimationFrame(() => sysDrawerTa.focus?.());
-    };
-    function openPromptLibraryModal() {
-      openSystemDrawer('library');
-    }
-
-    const sysDrawerEl = h('aside', {
-      className: 'ais-re-sys-drawer',
-      onClick: (e) => e.stopPropagation(),
+    const panelPrompts = h('section', {
+      className: 'cli-tab-panel cli-view-prompts',
+      'data-panel': 'prompts',
+      tabindex: '-1',
     },
-      h('div', { className: 'ais-re-sys-drawer-head' },
-        h('span', { className: 'ais-re-sys-drawer-title', textContent: 'System instructions' }),
-        h('button', {
-          type: 'button',
-          className: 'ais-re-tb-btn',
-          title: 'Close System instructions',
-          'aria-label': 'Close System instructions',
-          onClick: closeSystemDrawer,
-        }, makeSvg(ICONS.close, 18))
+      h('div', { className: 'cli-prompts-split' },
+        h('div', { className: 'cli-prompts-list-pane' },
+          h('div', { className: 'cli-prompts-tools' },
+            h('button', {
+              type: 'button',
+              className: 'cli-btn primary',
+              textContent: '+ New',
+              onClick: async () => { await createNewPromptHelper(null); syncPromptsEditor(); syncCliFooter(); },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Create prompt folder',
+              textContent: 'Folder',
+              onClick: async () => {
+                await Z.db.initDb();
+                const fld = Z.db.addFolder('prompt');
+                C.state.renamingFolderKey = `prompt:${fld.id}`;
+                C.state.confirmingDeleteFolderKey = null;
+                renderPromptsList();
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Import prompts',
+              textContent: 'Import',
+              onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Export prompts (.zip)',
+              textContent: 'Export',
+              onClick: () => Z.io?.exportAllPromptsZip?.(),
+            })
+          ),
+          h('div', { className: 'cli-prompts-search' }, promptsSearch),
+          promptsListBox
+        ),
+        h('div', { className: 'cli-prompts-editor-pane' },
+          h('div', { className: 'cli-pr-ed-head' }, prTitleIn, prUnsetBtn, prDelBtn),
+          prBodyTa,
+          h('div', { className: 'cli-pr-ed-foot' },
+            prMetaEl,
+            h('span', { textContent: 'Saved in local IndexedDB (ais_reremake_db_v1)' })
+          )
+        )
       ),
-      h('div', { className: 'ais-re-sys-preset-row' },
-        wrapSelect(sysPresetSelect),
-        h('button', {
-          type: 'button',
-          className: 'zs-small-btn',
-          textContent: '+ New',
-          onClick: async () => {
-            await createNewPromptHelper(null);
-            sysDrawerMode = 'editor';
-            syncSystemCardAndDrawer();
-            syncSystemDrawerMode();
-          },
-        }),
-        sysLibToggleBtn
-      ),
-      sysEditorViewEl,
-      sysLibViewEl,
-      h('div', { className: 'ais-re-sys-drawer-foot' },
-        h('span', { textContent: 'Instructions are saved in local IndexedDB (ais_reremake_db_v1).' })
+      h('footer', { className: 'cli-keybar' },
+        makeKbBtn('n', 'new prompt', async () => { await createNewPromptHelper(null); syncPromptsEditor(); }),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('/', 'search', () => promptsSearch.focus?.()),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('esc', 'back', () => switchTab('current'))
       )
     );
-    sysDrawerBackdrop = h('div', {
-      className: 'ais-re-sys-backdrop',
-      onClick: closeSystemDrawer,
-    }, sysDrawerEl);
 
+    // ── Tab 4: Settings ──
+    const wrapSelect = (sel) => h('div', { className: 'zs-select-wrap' },
+      sel,
+      h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 14))
+    );
+
+    const modelSelect = h('select', {
+      className: 'zs-select',
+      onChange: (e) => {
+        store.prefs.modelId = e.target.value;
+        Z.db.markPrefsDirty(true);
+        renderThinkingLevelSelect();
+        syncToolsUi();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const thinkLevelSelect = h('select', {
+      className: 'zs-select',
+      onChange: (e) => {
+        Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, e.target.value);
+        syncCliFooter();
+      },
+    });
     const tempValEl = h('span', { className: 'zs-rs-val-pill' });
-    const tempResetBtn = h('button', {
-      type: 'button',
-      className: 'zs-rs-reset-btn',
-      textContent: 'Reset',
-      onClick: () => {
-        store.prefs.temperature = null;
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
-      },
-    });
-    const tempRange = h('input', {
-      type: 'range',
-      min: '0',
-      max: '2',
-      step: '0.05',
-      onInput: (e) => {
-        store.prefs.temperature = Math.max(0, Math.min(2, Math.round(Number(e.target.value) * 100) / 100));
-        Z.db.markPrefsDirty(false);
-        syncRunSettingsParams();
-      },
-      onChange: () => Z.db.markPrefsDirty(true),
-    });
+    const tempResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.temperature = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter(); } });
+    const tempRange = h('input', { type: 'range', min: '0', max: '2', step: '0.05', onInput: (e) => { store.prefs.temperature = Math.max(0, Math.min(2, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); syncCliFooter(); }, onChange: () => Z.db.markPrefsDirty(true) });
     const tempNumIn = h('input', {
-      type: 'number',
-      min: '0',
-      max: '2',
-      step: '0.05',
-      className: 'zs-rs-num-in',
-      placeholder: 'Auto',
+      type: 'number', min: '0', max: '2', step: '0.05', className: 'zs-rs-num-in', placeholder: 'Auto',
       onChange: (e) => {
         const raw = String(e.target.value || '').trim();
-        if (!raw) {
-          store.prefs.temperature = null;
-        } else {
-          const v = Number(raw);
-          if (Number.isFinite(v)) store.prefs.temperature = Math.max(0, Math.min(2, Math.round(v * 1000) / 1000));
-        }
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
+        if (!raw) store.prefs.temperature = null;
+        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.temperature = Math.max(0, Math.min(2, Math.round(v * 1000) / 1000)); }
+        Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter();
       },
     });
-
     const topPValEl = h('span', { className: 'zs-rs-val-pill' });
-    const topPResetBtn = h('button', {
-      type: 'button',
-      className: 'zs-rs-reset-btn',
-      textContent: 'Reset',
-      onClick: () => {
-        store.prefs.topP = null;
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
-      },
-    });
-    const topPRange = h('input', {
-      type: 'range',
-      min: '0',
-      max: '1',
-      step: '0.01',
-      onInput: (e) => {
-        store.prefs.topP = Math.max(0, Math.min(1, Math.round(Number(e.target.value) * 100) / 100));
-        Z.db.markPrefsDirty(false);
-        syncRunSettingsParams();
-      },
-      onChange: () => Z.db.markPrefsDirty(true),
-    });
+    const topPResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.topP = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
+    const topPRange = h('input', { type: 'range', min: '0', max: '1', step: '0.01', onInput: (e) => { store.prefs.topP = Math.max(0, Math.min(1, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); }, onChange: () => Z.db.markPrefsDirty(true) });
     const topPNumIn = h('input', {
-      type: 'number',
-      min: '0',
-      max: '1',
-      step: '0.01',
-      className: 'zs-rs-num-in',
-      placeholder: 'Auto',
+      type: 'number', min: '0', max: '1', step: '0.01', className: 'zs-rs-num-in', placeholder: 'Auto',
       onChange: (e) => {
         const raw = String(e.target.value || '').trim();
-        if (!raw) {
-          store.prefs.topP = null;
-        } else {
-          const v = Number(raw);
-          if (Number.isFinite(v)) store.prefs.topP = Math.max(0, Math.min(1, Math.round(v * 1000) / 1000));
-        }
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
+        if (!raw) store.prefs.topP = null;
+        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.topP = Math.max(0, Math.min(1, Math.round(v * 1000) / 1000)); }
+        Z.db.markPrefsDirty(true); syncRunSettingsParams();
       },
     });
-
     const maxTokValEl = h('span', { className: 'zs-rs-val-pill' });
-    const maxTokResetBtn = h('button', {
-      type: 'button',
-      className: 'zs-rs-reset-btn',
-      textContent: 'Reset',
-      onClick: () => {
-        store.prefs.maxOutputTokens = null;
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
-      },
-    });
+    const maxTokResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.maxOutputTokens = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
     const maxTokNumIn = h('input', {
-      type: 'number',
-      min: '1',
-      max: '65536',
-      step: '1',
-      className: 'zs-rs-num-in',
-      style: 'width:100%; text-align:left;',
-      placeholder: 'Model default (65536)',
+      type: 'number', min: '1', max: '65536', step: '1', className: 'zs-rs-num-in', style: 'width:100%; text-align:left;', placeholder: 'Model default (65536)',
       onChange: (e) => {
         const raw = String(e.target.value || '').trim();
-        if (!raw) {
-          store.prefs.maxOutputTokens = null;
-        } else {
+        if (!raw) store.prefs.maxOutputTokens = null;
+        else {
           const v = Number(raw);
           const cap = Z.rpc?.getModelMeta?.(store.prefs.modelId)?.maxOutTokens || 65536;
           if (Number.isFinite(v)) store.prefs.maxOutputTokens = Math.max(1, Math.min(cap, Math.round(v)));
         }
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
+        Z.db.markPrefsDirty(true); syncRunSettingsParams();
       },
     });
-
+    const maxTokCapNoteEl = h('div', { className: 'ais-re-cap-note', textContent: 'Up to 65,536 output tokens.' });
     const mediaResSelect = h('select', {
       className: 'zs-select',
       onChange: (e) => {
@@ -1828,6 +2365,55 @@
       h('option', { value: '3', textContent: 'High (3)' })
     );
 
+    // Stop Sequences tag editor (wired to prefs.stopSequences -> RPC cfg[1])
+    const stopChipsEl = h('div', { className: 'cli-stop-chips' });
+    const stopInput = h('input', {
+      type: 'text',
+      className: 'zs-input',
+      placeholder: 'Add stop sequence (max 5)...',
+      onKeydown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addStopSeq();
+        }
+      },
+    });
+    const renderStopChips = () => {
+      const list = Z.rpc?.normalizeStopSequences
+        ? Z.rpc.normalizeStopSequences(store.prefs.stopSequences)
+        : (Array.isArray(store.prefs.stopSequences) ? store.prefs.stopSequences : []);
+      if (!list.length) {
+        stopChipsEl.replaceChildren(h('span', { className: 'ais-re-cap-note', textContent: 'No stop sequences configured.' }));
+        return;
+      }
+      stopChipsEl.replaceChildren(...list.map((seq, idx) =>
+        h('span', { className: 'cli-stop-chip' },
+          h('span', { textContent: seq }),
+          h('button', {
+            type: 'button',
+            'aria-label': `Remove stop sequence ${seq}`,
+            textContent: '\u00d7',
+            onClick: () => {
+              const next = list.filter((_, i) => i !== idx);
+              store.prefs.stopSequences = next;
+              Z.db.markPrefsDirty(true);
+              renderStopChips();
+            },
+          })
+        )
+      ));
+    };
+    const addStopSeq = () => {
+      const raw = stopInput.value.trim();
+      if (!raw) return;
+      const cur = Array.isArray(store.prefs.stopSequences) ? [...store.prefs.stopSequences] : [];
+      cur.push(raw);
+      store.prefs.stopSequences = Z.rpc?.normalizeStopSequences ? Z.rpc.normalizeStopSequences(cur) : cur.slice(0, 5);
+      stopInput.value = '';
+      Z.db.markPrefsDirty(true);
+      renderStopChips();
+    };
+
     const SAFETY_ITEMS = [
       [7, 'Harassment'],
       [8, 'Hate Speech'],
@@ -1842,8 +2428,7 @@
           if (!store.prefs.safetySettings || typeof store.prefs.safetySettings !== 'object') {
             store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
           }
-          const n = Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 5)));
-          store.prefs.safetySettings[cat] = n;
+          store.prefs.safetySettings[cat] = Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 5)));
           Z.db.markPrefsDirty(true);
         },
       },
@@ -1856,34 +2441,38 @@
       safetySelects.set(cat, sel);
       return h('div', { className: 'zs-rs-safety-row' },
         h('span', { className: 'zs-rs-safety-lbl', textContent: label, title: label }),
-        h('div', { className: 'zs-select-wrap' },
-          sel,
-          h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 13))
-        )
+        wrapSelect(sel)
       );
     });
+    let safetyPanelOpen = false;
+    const safetyPanelEl = h('div', { className: 'zs-rs-safety-list ais-re-safety-panel is-collapsed' }, ...safetyRows);
+    const safetyEditBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn ais-re-safety-edit-btn',
+      textContent: 'Edit',
+      onClick: () => {
+        safetyPanelOpen = !safetyPanelOpen;
+        safetyPanelEl.classList.toggle('is-collapsed', !safetyPanelOpen);
+        safetyEditBtn.textContent = safetyPanelOpen ? 'Done' : 'Edit';
+      },
+    });
 
-    const maxTokCapNoteEl = h('div', { className: 'ais-re-cap-note', textContent: 'Up to 65,536 output tokens.' });
     const syncRunSettingsParams = () => {
       const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
       const defTemp = (typeof meta?.defaultTemp === 'number' && Number.isFinite(meta.defaultTemp)) ? meta.defaultTemp : 1;
       const curTemp = store.prefs.temperature;
       const hasTemp = curTemp !== null && curTemp !== undefined && curTemp !== '' && Number.isFinite(Number(curTemp));
-      const effTemp = hasTemp ? Math.max(0, Math.min(2, Number(curTemp))) : defTemp;
-      tempRange.value = String(effTemp);
-      tempNumIn.value = hasTemp ? String(effTemp) : '';
-      tempNumIn.placeholder = 'Auto';
-      tempValEl.textContent = hasTemp ? String(effTemp) : `Default (${defTemp})`;
+      tempRange.value = String(hasTemp ? Math.max(0, Math.min(2, Number(curTemp))) : defTemp);
+      tempNumIn.value = hasTemp ? String(Math.max(0, Math.min(2, Number(curTemp)))) : '';
+      tempValEl.textContent = hasTemp ? String(curTemp) : `Default (${defTemp})`;
       tempResetBtn.style.display = hasTemp ? '' : 'none';
 
       const defTopP = (typeof meta?.defaultTopP === 'number' && Number.isFinite(meta.defaultTopP)) ? meta.defaultTopP : 0.95;
       const curTopP = store.prefs.topP;
       const hasTopP = curTopP !== null && curTopP !== undefined && curTopP !== '' && Number.isFinite(Number(curTopP));
-      const effTopP = hasTopP ? Math.max(0, Math.min(1, Number(curTopP))) : defTopP;
-      topPRange.value = String(effTopP);
-      topPNumIn.value = hasTopP ? String(effTopP) : '';
-      topPNumIn.placeholder = 'Auto';
-      topPValEl.textContent = hasTopP ? String(effTopP) : `Default (${defTopP})`;
+      topPRange.value = String(hasTopP ? Math.max(0, Math.min(1, Number(curTopP))) : defTopP);
+      topPNumIn.value = hasTopP ? String(Math.max(0, Math.min(1, Number(curTopP)))) : '';
+      topPValEl.textContent = hasTopP ? String(curTopP) : `Default (${defTopP})`;
       topPResetBtn.style.display = hasTopP ? '' : 'none';
 
       const capTok = (typeof meta?.maxOutTokens === 'number' && meta.maxOutTokens > 0) ? Math.round(meta.maxOutTokens) : 65536;
@@ -1901,185 +2490,342 @@
 
       const sMap = store.prefs.safetySettings || {};
       for (const [cat, sel] of safetySelects.entries()) {
-        const val = Math.max(1, Math.min(5, Math.round(Number(sMap[cat] ?? sMap[String(cat)] ?? 5) || 5)));
-        sel.value = String(val);
+        sel.value = String(Math.max(1, Math.min(5, Math.round(Number(sMap[cat] ?? sMap[String(cat)] ?? 5) || 5))));
       }
+      renderStopChips();
+      syncCliFooter();
     };
 
-    const modelCardTitleEl = h('div', { className: 'ais-re-model-title', textContent: String(store.prefs.modelId || '').replace(/^models\//, '') || 'Model' });
-    const modelCardSubEl = h('div', { className: 'ais-re-model-sub', textContent: store.prefs.modelId || '' });
-    const modelCard = h('div', { className: 'ais-re-model-card' },
-      modelCardTitleEl,
-      modelCardSubEl,
-      wrapSelect(modelSelect)
-    );
-
-    const toolsArrow = h('span', { className: 'zs-rs-arrow', textContent: '▾' });
-    const toolsSectionEl = h('div', { className: 'ais-re-rs-section' },
-      h('button', {
-        type: 'button',
-        className: 'ais-re-rs-sec-head',
-        onClick: () => {
-          const col = toolsSectionEl.classList.toggle('is-collapsed');
-          toolsArrow.textContent = col ? '▸' : '▾';
+    const makeToolToggle = ({ icon, name, sub, title, prefKey, extraBtn }) => {
+      const input = h('input', {
+        type: 'checkbox',
+        checked: Boolean(store.prefs[prefKey]),
+        onChange: (e) => {
+          store.prefs[prefKey] = Boolean(e.target.checked);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+        },
+      });
+      const subEl = h('span', { className: 'zs-tool-sub', textContent: sub });
+      const switchWrap = h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }));
+      const rightEl = h('span', { style: 'display:inline-flex; align-items:center; gap:6px; flex-shrink:0;' });
+      if (extraBtn) rightEl.appendChild(extraBtn);
+      rightEl.appendChild(switchWrap);
+      const row = h('div', {
+        className: 'zs-tool-row',
+        title,
+        onClick: (e) => {
+          if (extraBtn && (e.target === extraBtn || extraBtn.contains(e.target))) return;
+          if (input.disabled) return;
+          input.checked = !input.checked;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
         },
       },
-        h('span', { className: 'zs-rs-title-row' }, toolsArrow, h('span', { textContent: 'Tools' }))
-      ),
-      h('div', { className: 'ais-re-rs-sec-body' },
-        h('div', { className: 'zs-tool-list' }, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
-      )
-    );
+        h('span', { className: 'zs-tool-left' },
+          h('span', { className: 'zs-tool-ic' }, makeSvg(icon, 16)),
+          h('span', { className: 'zs-tool-meta' }, h('span', { className: 'zs-tool-name', textContent: name }), subEl)
+        ),
+        rightEl
+      );
+      return { row, input, subEl };
+    };
+    const searchToolCtrl = makeToolToggle({ icon: ICONS.globe, name: 'Google Search', sub: 'Web grounding & citations', title: 'Grounding with Google Search', prefKey: 'useGoogleSearch' });
+    const urlToolCtrl = makeToolToggle({ icon: ICONS.link, name: 'URL Context', sub: 'Fetch links pasted in chat', title: 'Allow model to read URLs mentioned in conversation', prefKey: 'useUrlContext' });
+    const driveGearBtn = h('button', {
+      type: 'button', className: 'zs-tool-gear', title: 'Configure Drive PDF split settings', 'aria-label': 'Configure Drive PDF split settings',
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); openDriveSplitSettingsModal(); },
+    }, makeSvg(ICONS.settings, 14));
+    const driveToolCtrl = makeToolToggle({ icon: ICONS.drive, name: 'Upload to Drive', sub: 'Off · local IndexedDB', title: 'Upload media to Google Drive (SHA-256 deduplicated)', prefKey: 'uploadMediaToDrive', extraBtn: driveGearBtn });
 
-    let safetyPanelOpen = false;
-    const safetyPanelEl = h('div', { className: 'zs-rs-safety-list ais-re-safety-panel is-collapsed' }, ...safetyRows);
-    const safetyEditBtn = h('button', {
-      type: 'button',
-      className: 'ais-re-safety-edit-btn',
-      textContent: 'Edit',
-      onClick: () => {
-        safetyPanelOpen = !safetyPanelOpen;
-        safetyPanelEl.classList.toggle('is-collapsed', !safetyPanelOpen);
-        safetyEditBtn.textContent = safetyPanelOpen ? 'Done' : 'Edit';
-      },
-    });
+    const setFeatOn = (key, val) => {
+      if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
+      else {
+        store.prefs[key] = Boolean(val);
+        Z.db.markPrefsDirty(true);
+        Z.emit('features:changed', { key, enabled: isFeatEnabled(key) });
+      }
+    };
+    const makeSwitchRow = (label, checked, onChange, { desc = '', indent = false, disabled = false } = {}) => {
+      const input = h('input', {
+        type: 'checkbox',
+        checked: disabled ? false : Boolean(checked),
+        disabled,
+        onChange: (e) => onChange(Boolean(e.target.checked)),
+      });
+      return h('label', { className: 'ais-re-opt-row' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : '') },
+        h('span', { className: 'ais-re-opt-row-meta' },
+          h('span', { textContent: label }),
+          desc ? h('span', { className: 'ais-re-opt-row-desc', textContent: desc }) : null
+        ),
+        h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }))
+      );
+    };
 
-    const advArrow = h('span', { className: 'zs-rs-arrow', textContent: '▸' });
-    const advSettingsCard = h('div', { className: 'ais-re-rs-section zs-rs-adv-card is-collapsed' },
-      h('button', {
-        type: 'button',
-        className: 'ais-re-rs-sec-head zs-rs-adv-head',
-        'data-test-id': 'advancedGroupHeader',
-        onClick: () => {
-          Z.uiState.advSettingsOpen = !Z.uiState.advSettingsOpen;
-          const open = Boolean(Z.uiState.advSettingsOpen);
-          advSettingsCard.classList.toggle('is-collapsed', !open);
-          advArrow.textContent = open ? '▾' : '▸';
-        },
-      },
-        h('span', { className: 'zs-rs-title-row' }, advArrow, h('span', { textContent: 'Advanced settings' }))
+    const settingsRunCard = h('div', { className: 'cli-set-card', 'data-section': 'run-parameters' },
+      h('div', { className: 'cli-set-card-head' },
+        h('span', { className: 'cli-set-card-title', textContent: 'Run Parameters' }),
+        h('button', {
+          type: 'button',
+          className: 'cli-btn',
+          textContent: 'Reset defaults',
+          onClick: () => {
+            store.prefs.temperature = null;
+            store.prefs.topP = null;
+            store.prefs.maxOutputTokens = null;
+            store.prefs.stopSequences = [];
+            store.prefs.mediaResolution = 0;
+            store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
+            Z.db.markPrefsDirty(true);
+            syncRunSettingsParams();
+            Z.tokens?.scheduleDraftTokenRefresh?.();
+            Z.tokens?.scheduleTokenRefresh?.(true);
+          },
+        })
       ),
-      h('div', { className: 'ais-re-rs-sec-body zs-rs-adv-body' },
-        h('div', { 'data-test-id': 'mediaResolution' },
-          h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media resolution' })),
-          wrapSelect(mediaResSelect)
+      h('div', { className: 'cli-set-two-col' },
+        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Model' })), wrapSelect(modelSelect)),
+        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })), wrapSelect(thinkLevelSelect)),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Temperature' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)),
+          h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
         ),
         h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'ais-re-safety-row-head' },
-            h('span', { style: 'font-size:12px; color:var(--ais-muted, #8c8c8c);', textContent: 'Safety settings' }),
-            safetyEditBtn
-          ),
-          safetyPanelEl
-        ),
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' },
-            h('span', { textContent: 'Top-P' }),
-            h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, topPResetBtn, topPValEl)
-          ),
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Top-P' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, topPResetBtn, topPValEl)),
           h('div', { className: 'zs-rs-range-row' }, topPRange, topPNumIn)
         ),
         h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' },
-            h('span', { textContent: 'Output length' }),
-            h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, maxTokResetBtn, maxTokValEl)
-          ),
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Output length' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, maxTokResetBtn, maxTokValEl)),
           maxTokNumIn,
           maxTokCapNoteEl
+        ),
+        h('div', { 'data-test-id': 'mediaResolution' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media resolution' })), wrapSelect(mediaResSelect))
+      ),
+      h('div', { className: 'cli-stop-wrap', 'data-test-id': 'stopSequences' },
+        h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Stop sequences (max 5)' })),
+        stopChipsEl,
+        h('div', { className: 'cli-stop-add-row' },
+          stopInput,
+          h('button', { type: 'button', className: 'cli-btn', textContent: 'Add', onClick: addStopSeq })
         )
-      )
-    );
-
-    const runSettingsCard = h('div', { className: 'zs-settings-card', style: 'background:transparent; border:none; padding:0; margin:0;' },
-      modelCard,
-      sysCardBtn,
-      h('div', { className: 'zs-rs-param-row' },
-        h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })),
-        wrapSelect(thinkLevelSelect)
       ),
       h('div', { className: 'zs-rs-param-row' },
-        h('div', { className: 'zs-rs-param-head' },
-          h('span', { textContent: 'Temperature' }),
-          h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)
+        h('div', { className: 'ais-re-safety-row-head' },
+          h('span', { style: 'font-size:12px; color:var(--cli-muted);', textContent: 'Safety settings' }),
+          safetyEditBtn
         ),
-        h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
+        safetyPanelEl
       )
     );
 
-    const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
-    const resetRunSettings = () => {
-      store.prefs.temperature = null;
-      store.prefs.topP = null;
-      store.prefs.maxOutputTokens = null;
-      store.prefs.mediaResolution = 0;
-      store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
-      Z.db.markPrefsDirty(true);
+    const settingsToolsCard = h('div', { className: 'cli-set-card', 'data-section': 'tools' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Tools' })),
+      h('div', { className: 'zs-tool-list' }, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
+    );
+
+    const settingsWorkspaceBody = h('div', { style: 'display:flex; flex-direction:column; gap:10px;' });
+    const settingsWorkspaceCard = h('div', { className: 'cli-set-card', 'data-section': 'workspace' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Workspace & Behavior' })),
+      settingsWorkspaceBody
+    );
+
+    const settingsExtBody = h('div', { className: 'cli-ext-list' });
+    const settingsExtCard = h('div', { className: 'cli-set-card', 'data-section': 'reremake-options' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Extensions (Default OFF)' })),
+      settingsExtBody
+    );
+
+    let legacyDataStatusText = 'Copies prompts and prompt folders read-only from ais_zero_db_v1.';
+    const legacyStatusEl = h('div', { className: 'ais-re-cap-note', textContent: legacyDataStatusText });
+    const settingsDataCard = h('div', { className: 'cli-set-card', 'data-section': 'data-storage' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Data & Storage' })),
+      h('div', { className: 'ais-re-opts-grid', style: 'grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));' },
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Storage Manager', onClick: () => openStorageManagerModal() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Chats (ZIP)', onClick: () => Z.io?.exportAllChatsZip?.() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => openOpticalPdfModal(null) })
+      ),
+      h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        style: 'align-self:flex-start;',
+        textContent: 'Import Legacy Prompts',
+        onClick: async () => {
+          const res = await Z.db?.importLegacyPrompts?.({ force: true });
+          if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+            legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
+          } else if (res?.reason === 'no-legacy-db') {
+            legacyDataStatusText = 'Legacy database ais_zero_db_v1 not found.';
+          } else if (res?.reason === 'databases-api-unavailable') {
+            legacyDataStatusText = 'indexedDB.databases() unavailable in this browser.';
+          } else {
+            legacyDataStatusText = 'No new legacy prompts found.';
+          }
+          legacyStatusEl.textContent = legacyDataStatusText;
+          renderPromptsList();
+        },
+      }),
+      legacyStatusEl,
+      h('div', { className: 'zs-settings-divider' }),
+      h('div', { className: 'cli-shortcuts-grid' },
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle RE-Remake workspace' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+R' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Switch tab directly' }), h('span', { className: 'zs-kbd', textContent: 'Alt+1..4' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle quick sidebar' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+B / Alt+Shift+F' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Model Picker' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+M' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings tab' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step turns on Current' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd+Up/Down' }))
+      )
+    );
+
+    const syncSettingsTab = () => {
+      const p = store.prefs;
+      const curW = Number(p.chatMaxWidthPx) || 1280;
+      const widthValLabel = h('span', { className: 'zs-rs-val-pill', textContent: curW >= 1800 ? '100%' : `${curW}px` });
+      const widthRange = h('input', {
+        type: 'range', min: '520', max: '1800', step: '20', value: String(curW),
+        onInput: (e) => {
+          p.chatMaxWidthPx = Number(e.target.value);
+          widthValLabel.textContent = p.chatMaxWidthPx >= 1800 ? '100%' : `${p.chatMaxWidthPx}px`;
+          Z.themes?.applyThemeAndLayout?.();
+          Z.db.markPrefsDirty(false);
+        },
+        onChange: () => Z.db.markPrefsDirty(true),
+      });
+      const widthChips = h('div', { className: 'zs-width-presets' },
+        ...WIDTH_PRESETS.map(([val, label]) => h('button', {
+          type: 'button',
+          className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
+          textContent: label,
+          onClick: () => { p.chatMaxWidthPx = val; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); syncSettingsTab(); },
+        }))
+      );
+      if (uiRefs) { uiRefs.studioWidthRange = widthRange; uiRefs.studioWidthLabel = widthValLabel; }
+      settingsWorkspaceBody.replaceChildren(
+        makeSwitchRow('Auto-open RE-Remake on New Chat', Boolean(p.autoOpenWorkspace), (v) => { p.autoOpenWorkspace = v; Z.db.markPrefsDirty(true); Z.themes?.saveBootPrefsSync?.(p); }, { desc: 'Automatically enter RE-Remake on /prompts/new_chat' }),
+        makeSwitchRow('Remember last system prompt', p.persistLastSystemPrompt !== false, (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }),
+        makeSwitchRow('Monospace prose', Boolean(p.monospaceProse), (v) => { p.monospaceProse = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }, { desc: 'Render conversation text in monospace font' }),
+        makeSwitchRow('Wrap code lines', p.codeWrapLines !== false, (v) => { p.codeWrapLines = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Stream width' }), widthValLabel),
+          h('div', { className: 'zs-rs-range-row' }, widthRange),
+          widthChips
+        )
+      );
+
+      const bmOn = isFeatEnabled('enableBookmarks');
+      settingsExtBody.replaceChildren(
+        makeSwitchRow('Manual +User / +Model turns', isFeatEnabled('enableManualTurns'), (v) => setFeatOn('enableManualTurns', v)),
+        makeSwitchRow('A|B Dual Generation', isFeatEnabled('enableDualGen'), (v) => setFeatOn('enableDualGen', v)),
+        makeSwitchRow('Canvas Minimap Scrollbar', isFeatEnabled('enableMinimap'), (v) => setFeatOn('enableMinimap', v)),
+        makeSwitchRow('Bookmarks', bmOn, (v) => { setFeatOn('enableBookmarks', v); syncSettingsTab(); }),
+        makeSwitchRow('Bookmark Selection Popup', isFeatEnabled('enableBookmarkSelectionPopup'), (v) => setFeatOn('enableBookmarkSelectionPopup', v), { indent: true, disabled: !bmOn }),
+        makeSwitchRow('Quick Snippets', isFeatEnabled('enableSnippets'), (v) => setFeatOn('enableSnippets', v)),
+        makeSwitchRow('Command Palette (Ctrl+K)', isFeatEnabled('enableCommandPalette'), (v) => setFeatOn('enableCommandPalette', v)),
+        makeSwitchRow('Google Multi-Account Switcher (/u/N/)', isFeatEnabled('enableAccountSwitcher'), (v) => setFeatOn('enableAccountSwitcher', v))
+      );
       syncRunSettingsParams();
-      Z.tokens?.scheduleDraftTokenRefresh?.();
-      Z.tokens?.scheduleTokenRefresh?.(true);
     };
-    const runSettingsHead = h('div', { className: 'ais-re-rs-header' },
-      h('span', { className: 'ais-re-rs-title', textContent: 'Run settings' }),
-      h('div', { className: 'ais-re-rs-hdr-acts' },
-        h('button', {
-          type: 'button',
-          className: 'ais-re-rs-text-btn',
-          title: 'Reset generation parameters to model defaults',
-          textContent: 'Reset',
-          onClick: resetRunSettings,
-        }),
-        h('button', {
-          type: 'button',
-          className: 'ais-re-tb-btn',
-          title: 'Close Run settings',
-          'aria-label': 'Close Run settings',
-          onClick: () => {
-            store.prefs.rightCollapsed = true;
-            Z.db.markPrefsDirty(true);
-            rightSide.classList.add('collapsed');
-            uiRefs?.syncPanelReopenBtns?.();
-          },
-        }, makeSvg(ICONS.close, 16))
+
+    const settingsNav = h('div', { className: 'cli-settings-nav' },
+      ...[
+        ['Run Parameters', settingsRunCard],
+        ['Tools', settingsToolsCard],
+        ['Workspace', settingsWorkspaceCard],
+        ['Extensions', settingsExtCard],
+        ['Data & Storage', settingsDataCard],
+      ].map(([label, target]) => h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        textContent: label,
+        onClick: () => target.scrollIntoView?.({ block: 'start' }),
+      }))
+    );
+
+    const panelSettings = h('section', {
+      className: 'cli-tab-panel cli-view-settings',
+      'data-panel': 'settings',
+      tabindex: '-1',
+    },
+      settingsNav,
+      h('div', { className: 'cli-settings-scroll' },
+        h('div', { className: 'cli-settings-grid' },
+          settingsRunCard,
+          settingsToolsCard,
+          settingsWorkspaceCard,
+          settingsExtCard,
+          settingsDataCard
+        )
+      ),
+      h('footer', { className: 'cli-keybar' },
+        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('esc', 'back', () => switchTab('current'))
       )
     );
 
-    const syncRunSettingsCollapsed = () => {
-      const col = store.prefs.rightCollapsed === true;
-      rightSide.classList.toggle('collapsed', col);
-      uiRefs?.syncPanelReopenBtns?.();
+    // ── Tab Panels Host & Switcher ──
+    const panelsMap = {
+      current: panelCurrent,
+      sessions: panelSessions,
+      prompts: panelPrompts,
+      settings: panelSettings,
     };
-    const workspaceOptionsSectionEl = buildWorkspaceOptionsSection();
-    syncRunSettingsParams();
-    syncSystemCardAndDrawer();
+    const tabPanelsEl = h('div', { className: 'cli-tab-panels' }, panelCurrent, panelSessions, panelPrompts, panelSettings);
 
-    const rightSide = h('aside', { id: '__zero_right_host', className: 'zs-side zs-side-right' },
-      runSettingsHead,
-      h('div', { className: 'zs-rs-scroll' },
-        runSettingsCard,
-        toolsSectionEl,
-        advSettingsCard,
-        workspaceOptionsSectionEl
-      )
-    );
-    syncRunSettingsCollapsed();
-
-    let bmSelPopEl = null;
-    const closeBmSelPop = () => {
-      if (bmSelPopEl) {
-        bmSelPopEl.remove();
-        bmSelPopEl = null;
+    const switchTab = (tabId) => {
+      const next = CLI_TABS.includes(tabId) ? tabId : 'current';
+      Z.uiState.activeTab = next;
+      Z.uiState.settingsOpen = next === 'settings';
+      closeSlashPop();
+      closeMoveMenu();
+      closeLeftOverflowMenu();
+      closeDriveSyncMenu();
+      for (const id of CLI_TABS) {
+        const active = id === next;
+        tabBtns[id]?.classList?.toggle('is-active', active);
+        tabBtns[id]?.setAttribute?.('aria-selected', active ? 'true' : 'false');
+        panelsMap[id]?.classList?.toggle('is-active', active);
       }
+      if (next === 'sessions') {
+        renderSessionsTable();
+        requestAnimationFrame(() => panelSessions.focus?.());
+      } else if (next === 'prompts') {
+        renderPromptsList();
+        syncPromptsEditor();
+        requestAnimationFrame(() => panelPrompts.focus?.());
+      } else if (next === 'settings') {
+        syncSettingsTab();
+        requestAnimationFrame(() => panelSettings.focus?.());
+      } else {
+        syncCliFooter();
+        requestAnimationFrame(() => {
+          Z.minimap?.updateLayout?.(false);
+          composerTa.focus?.({ preventScroll: true });
+        });
+      }
+      Z.emit('cli:tabChanged', { tab: next });
+      return next;
     };
+
+    const cycleTab = (delta = 1) => {
+      const curIdx = Math.max(0, CLI_TABS.indexOf(Z.uiState.activeTab || 'current'));
+      const nextIdx = (curIdx + delta + CLI_TABS.length) % CLI_TABS.length;
+      return switchTab(CLI_TABS[nextIdx]);
+    };
+
+    // ── Bookmark Selection Popup (opt-in) ──
+    let bmSelPopEl = null;
+    const closeBmSelPop = () => { if (bmSelPopEl) { bmSelPopEl.remove(); bmSelPopEl = null; } };
     let bmSelTimer = 0;
     let bmSelAbortCtrl = null;
     const onBookmarkSelectionMouseUp = (e) => {
-      if (!Z.uiState.workspaceOpen) return;
-      if (!isFeatEnabled('enableBookmarkSelectionPopup')) return;
+      if (!Z.uiState.workspaceOpen || !isFeatEnabled('enableBookmarkSelectionPopup')) return;
       if (e.target?.closest?.('.zs-bm-sel-pop, .zs-bm-pop')) return;
       closeBmSelPop();
       clearTimeout(bmSelTimer);
       bmSelTimer = setTimeout(() => {
-        if (!isFeatEnabled('enableBookmarkSelectionPopup')) return;
-        if (!uiRefs?.chatCol?.isConnected) return;
+        if (!isFeatEnabled('enableBookmarkSelectionPopup') || !uiRefs?.chatCol?.isConnected) return;
         const meta = captureSelectionBookmarkMeta();
         if (!meta || !meta.quote || meta.quote.length < 2) return;
         const sel = window.getSelection?.();
@@ -2087,31 +2833,16 @@
         const r = sel.getRangeAt(0).getBoundingClientRect();
         if (!r || (!r.width && !r.height)) return;
         const btn = h('button', {
-          type: 'button',
-          className: 'zs-bm-sel-pop',
-          title: 'Save selection to Bookmarks',
+          type: 'button', className: 'zs-bm-sel-pop', title: 'Save selection to Bookmarks',
           onMousedown: (ev) => ev.preventDefault(),
-          onClick: (ev) => {
-            ev.stopPropagation();
-            Z.db.addBookmark(meta);
-            closeBmSelPop();
-            Z.io?.showToast?.('Added to Bookmarks');
-          },
+          onClick: (ev) => { ev.stopPropagation(); Z.db.addBookmark(meta); closeBmSelPop(); Z.io?.showToast?.('Added to Bookmarks'); },
         }, makeSvg(ICONS.bookmark, 13), 'Bookmark');
-        const popW = 112;
-        const left = Math.max(10, Math.min(window.innerWidth - popW - 10, Math.round(r.left)));
-        const top = r.top > 48 ? Math.round(r.top - 36) : Math.round(r.bottom + 8);
-        btn.style.left = `${left}px`;
-        btn.style.top = `${top}px`;
+        btn.style.left = `${Math.max(10, Math.min(window.innerWidth - 122, Math.round(r.left)))}px`;
+        btn.style.top = `${r.top > 48 ? Math.round(r.top - 36) : Math.round(r.bottom + 8)}px`;
         (document.getElementById('__zero_root') || document.body).appendChild(btn);
         bmSelPopEl = btn;
       }, 95);
     };
-    const isFeatEnabled = (key) => (typeof Z.isFeatureEnabled === 'function'
-      ? Z.isFeatureEnabled(key)
-      : (key === 'enableBookmarkSelectionPopup'
-        ? Boolean(store.prefs?.enableBookmarks && store.prefs?.enableBookmarkSelectionPopup)
-        : Boolean(store.prefs?.[key])));
 
     document.addEventListener('click', (e) => {
       if (!Z.uiState.workspaceOpen) return;
@@ -2119,102 +2850,39 @@
       if (C.state.activeMoveMenuEl && !C.state.activeMoveMenuEl.contains(e.target) && (!C.state.moveMenuTriggerEl || !C.state.moveMenuTriggerEl.contains(e.target))) {
         closeMoveMenu();
       }
-      if (leftOverflowMenuEl && !leftOverflowMenuEl.contains(e.target) && !leftMenuBtn.contains(e.target)) {
-        closeLeftOverflowMenu();
-      }
-      if (driveSyncMenuEl && !driveSyncMenuEl.contains(e.target) && !driveSyncBtn.contains(e.target)) {
-        closeDriveSyncMenu();
-      }
+      if (leftOverflowMenuEl && !leftOverflowMenuEl.contains(e.target) && !leftMenuBtn.contains(e.target)) closeLeftOverflowMenu();
+      if (driveSyncMenuEl && !driveSyncMenuEl.contains(e.target) && !driveSyncBtn.contains(e.target) && !sbSyncBtn.contains(e.target)) closeDriveSyncMenu();
       if (bmSelPopEl && !bmSelPopEl.contains(e.target)) closeBmSelPop();
-      if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) {
-        closeBookmarksPop();
-      }
-      if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
-        closeSnippetsPop();
-      }
+      if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) closeBookmarksPop();
+      if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) closeSnippetsPop();
+      if (cliSlashPop.classList.contains('open') && !composerBox.contains(e.target)) closeSlashPop();
       if ((C.state.confirmingDeleteChatId || C.state.confirmingDeletePromptId || C.state.confirmingDeleteFolderKey) && !e.target?.closest?.('.zs-nav-actions.is-confirming')) {
-        const hadCh = C.state.confirmingDeleteChatId !== null || C.state.confirmingDeleteFolderKey?.startsWith('chat:');
-        const hadPr = C.state.confirmingDeletePromptId !== null || C.state.confirmingDeleteFolderKey?.startsWith('prompt:');
-        C.state.confirmingDeleteChatId = null;
-        C.state.confirmingDeletePromptId = null;
-        C.state.confirmingDeleteFolderKey = null;
-        if (hadCh) renderChatsList();
-        if (hadPr) renderPromptsList();
+        const res = C.clearConfirmStates();
+        if (res.hadCh) renderChatsList();
+        if (res.hadPr) renderPromptsList();
       }
     });
 
     const sidePreview = h('div', { className: 'zs-side-preview' });
-
-    const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
-    if (bootSnap) {
-      leftSide.classList.toggle('collapsed', Boolean(bootSnap.leftCollapsed));
-      rightSide.classList.toggle('collapsed', Boolean(bootSnap.rightCollapsed));
-    }
-
-    const toolbarGroupEl = h('div', { className: 'ais-re-toolbar-group' },
-      hdrTokBtn,
-      driveSyncBtn,
-      newLocalChatBtn,
-      reopenRightBtn
-    );
-
-    const headerEl = h('header', { className: 'ais-re-header' },
-      reopenNavBtn,
-      titleWrap,
-      h('span', { className: 'zs-grow' }),
-      toolbarGroupEl
-    );
-
-    const mountedTopbarProviders = new Set();
-    const mountTopbarProvider = (provider) => {
-      if (typeof provider !== 'function' || mountedTopbarProviders.has(provider)) return;
-      mountedTopbarProviders.add(provider);
-      try {
-        const res = provider();
-        const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
-        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : reopenRightBtn;
-        for (const n of nodes) toolbarGroupEl.insertBefore(n, anchor);
-      } catch (err) {
-        console.error('[AISZero:topbarAction]', err);
-      }
-    };
-    for (const provider of Z.getTopbarActionProviders?.() || []) mountTopbarProvider(provider);
-    Z.on('topbarActions:added', mountTopbarProvider);
-
-    const centerColEl = h('div', { className: 'ais-re-center-col' }, headerEl, centerMain);
-    const portalEl = h('div', { id: '__zero_portal', className: 'ais-re-hidden' }, sysDrawerBackdrop, sidePreview);
-    const root = h('div', { id: '__zero_root', className: 'zs-boot-pending ais-re-hidden' },
-      leftSide,
-      centerColEl,
-      rightSide
-    );
+    const portalEl = h('div', { id: '__zero_portal', className: 'ais-re-hidden' }, sidePreview);
+    const root = h('div', { id: '__zero_root', className: 'zs-boot-pending ais-re-hidden' }, tabsBarEl, tabPanelsEl);
 
     cachedRootEl = root;
     cachedPortalEl = portalEl;
     uiBuilt = true;
-    syncPanelReopenBtns();
 
     const syncFeatureVisibility = () => {
-      const manualOn = isFeatEnabled('enableManualTurns');
-      if (manualOn) {
+      if (isFeatEnabled('enableManualTurns')) {
         if (!manualTurnsStack.isConnected) composerBarEl.insertBefore(manualTurnsStack, composerBarEl.firstChild || errLine);
-      } else if (manualTurnsStack.isConnected) {
-        manualTurnsStack.remove();
-      }
+      } else if (manualTurnsStack.isConnected) manualTurnsStack.remove();
 
-      const dualOn = isFeatEnabled('enableDualGen');
-      if (dualOn) {
+      if (isFeatEnabled('enableDualGen')) {
         if (!dualSendBtn.isConnected) composerBarEl.insertBefore(dualSendBtn, sendBtn);
-      } else if (dualSendBtn.isConnected) {
-        dualSendBtn.remove();
-      }
+      } else if (dualSendBtn.isConnected) dualSendBtn.remove();
       updateComposerButtons();
 
-      const snOn = isFeatEnabled('enableSnippets');
-      if (snOn) {
-        if (!snippetsBtn.isConnected) {
-          composerBarEl.insertBefore(snippetsBtn, dualSendBtn.isConnected ? dualSendBtn : sendBtn);
-        }
+      if (isFeatEnabled('enableSnippets')) {
+        if (!snippetsBtn.isConnected) composerBarEl.insertBefore(snippetsBtn, dualSendBtn.isConnected ? dualSendBtn : sendBtn);
         if (!snippetsPop.isConnected) portalEl.appendChild(snippetsPop);
         syncSnippetsBadgeUi();
       } else {
@@ -2223,9 +2891,8 @@
         if (snippetsPop.isConnected) snippetsPop.remove();
       }
 
-      const bmOn = isFeatEnabled('enableBookmarks');
-      if (bmOn) {
-        if (!bookmarksBtn.isConnected) toolbarGroupEl.insertBefore(bookmarksBtn, reopenRightBtn);
+      if (isFeatEnabled('enableBookmarks')) {
+        if (!bookmarksBtn.isConnected) tabsRightEl.insertBefore(bookmarksBtn, exitBtn);
         if (!bookmarksPop.isConnected) portalEl.appendChild(bookmarksPop);
         syncBookmarkBadgeUi();
       } else {
@@ -2234,23 +2901,22 @@
         if (bookmarksPop.isConnected) bookmarksPop.remove();
       }
 
-      const bmSelOn = isFeatEnabled('enableBookmarkSelectionPopup');
-      if (bmSelOn) {
+      if (isFeatEnabled('enableAccountSwitcher')) {
+        if (!accountBtn.isConnected) tabsRightEl.insertBefore(accountBtn, bookmarksBtn.isConnected ? bookmarksBtn : exitBtn);
+        syncAccountBtn();
+      } else if (accountBtn.isConnected) {
+        accountBtn.remove();
+      }
+
+      if (isFeatEnabled('enableBookmarkSelectionPopup')) {
         if (!bmSelAbortCtrl) {
           bmSelAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
-          document.addEventListener(
-            'mouseup',
-            onBookmarkSelectionMouseUp,
-            bmSelAbortCtrl ? { passive: true, signal: bmSelAbortCtrl.signal } : { passive: true }
-          );
+          document.addEventListener('mouseup', onBookmarkSelectionMouseUp, bmSelAbortCtrl ? { passive: true, signal: bmSelAbortCtrl.signal } : { passive: true });
         }
       } else {
         clearTimeout(bmSelTimer);
         closeBmSelPop();
-        if (bmSelAbortCtrl) {
-          try { bmSelAbortCtrl.abort(); } catch (_) {}
-          bmSelAbortCtrl = null;
-        }
+        if (bmSelAbortCtrl) { try { bmSelAbortCtrl.abort(); } catch (_) {} bmSelAbortCtrl = null; }
       }
 
       if (Z.minimap?.mount && Z.minimap?.unmount) {
@@ -2259,40 +2925,110 @@
       }
     };
 
+    const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
+    const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
+    if (bootSnap?.cliSidebarOpen) {
+      Z.uiState.sidebarOpen = true;
+      leftSide.classList.remove('collapsed');
+    }
+
     uiRefs = {
-      leftSide, rightSide, headerEl, toolbarGroupEl, portalEl, driveSyncBtn, syncDriveSyncBtn, closeDriveSyncMenu, newLocalChatBtn, reopenNavBtn, reopenRightBtn,
-      openSystemDrawer, closeSystemDrawer, sysCardBtn, sysDrawerBackdrop,
-      modelCardTitleEl, modelCardSubEl, syncPanelReopenBtns, manualTurnsStack,
-      titleInput, syncTopTitleUi, commitTopTitle, modelSelect, thinkLevelSelect,
-      searchToolCtrl, urlToolCtrl, driveToolCtrl, runSettingsCard, runSettingsBadges, syncRunSettingsCollapsed, syncRunSettingsParams,
-      syncSystemBar: syncSystemCardAndDrawer, sysBarEl: sysCardBtn,
-      composerBox, attTray, attachBtn, largePasteBtn, syncLargePasteBtn, attachInput,
-      chatsListBox, promptsListBox, chatCol, scroller, jumpBottomBtn,
-      composerTa, snippetsBtn, snippetsPop, syncSnippetsBadgeUi, renderSnippetsPopover, closeSnippetsPop, insertSnippetIntoComposer,
-      dualSendBtn, sendBtn, stopBtn, errLine, hdrTokBtn, collapseCodeBtn, hideThoughtsBtn,
-      bookmarksBtn, bookmarksPop, syncBookmarkBadgeUi, renderBookmarksPopover, closeBookmarksPop,
-      exactMatchCb, caseSearchBtn, chatsSearch,
-      findBarEl, findBarQueryEl, findBarCntEl, findBarPrevBtn, findBarNextBtn,
-      studioPop: null, sidePreview, syncFeatureVisibility, closeLeftOverflowMenu,
-      studioWidthRange: null, studioWidthLabel: null, studioWrapCb: null, studioMmBtn: null, studioClBtn: null,
+      leftSide,
+      rightSide: panelSettings,
+      headerEl: tabsBarEl,
+      toolbarGroupEl: tabsRightEl,
+      portalEl,
+      driveSyncBtn,
+      syncDriveSyncBtn,
+      closeDriveSyncMenu,
+      reopenNavBtn: fbSidebarBtn,
+      reopenRightBtn: tabBtns.settings,
+      syncPanelReopenBtns: () => { fbSidebarBtn.textContent = Z.uiState.sidebarOpen ? '\u2192 hide sidebar' : '\u2190 open sidebar'; },
+      openSystemDrawer: () => switchTab('prompts'),
+      closeSystemDrawer: () => { if (Z.uiState.activeTab === 'prompts') switchTab('current'); },
+      manualTurnsStack,
+      titleInput,
+      syncTopTitleUi,
+      commitTopTitle,
+      modelSelect,
+      thinkLevelSelect,
+      searchToolCtrl,
+      urlToolCtrl,
+      driveToolCtrl,
+      runSettingsCard: settingsRunCard,
+      runSettingsBadges,
+      syncRunSettingsCollapsed: () => {},
+      syncRunSettingsParams,
+      syncSystemBar: syncPromptsEditor,
+      composerBox,
+      attTray,
+      attachBtn,
+      largePasteBtn,
+      syncLargePasteBtn,
+      attachInput,
+      chatsListBox,
+      promptsListBox,
+      chatCol,
+      scroller,
+      jumpBottomBtn,
+      composerTa,
+      snippetsBtn,
+      snippetsPop,
+      syncSnippetsBadgeUi,
+      renderSnippetsPopover,
+      closeSnippetsPop,
+      insertSnippetIntoComposer,
+      dualSendBtn,
+      sendBtn,
+      stopBtn,
+      errLine,
+      hdrTokBtn,
+      collapseCodeBtn,
+      hideThoughtsBtn,
+      bookmarksBtn,
+      bookmarksPop,
+      syncBookmarkBadgeUi,
+      renderBookmarksPopover,
+      closeBookmarksPop,
+      exactMatchCb,
+      caseSearchBtn,
+      chatsSearch,
+      findBarEl,
+      findBarQueryEl,
+      findBarCntEl,
+      findBarPrevBtn,
+      findBarNextBtn,
+      sidePreview,
+      syncFeatureVisibility,
+      closeLeftOverflowMenu,
+      switchTab,
+      cycleTab,
+      setSidebarOpen,
+      setSessionsSource,
+      syncSessionsTab: renderSessionsTable,
+      syncPromptsEditor,
+      syncSettingsTab,
+      syncCliFooter,
+      runSlashCommand,
+      openModelPicker,
+      openCommandPalette,
+      openHelpModal,
+      openAccountSwitcherModal,
+      studioWidthRange: null,
+      studioWidthLabel: null,
     };
     Z.uiRefs = uiRefs;
     Z.minimap?.attachHost?.({ stage: centerStage, scroller, root: mmRoot, canvas: mmCanvas, visor: mmVisor, tip: mmTip, zeroRoot: root });
     syncFeatureVisibility();
+    syncSettingsTab();
+    syncPromptsEditor();
+    syncCliFooter();
 
-    const toggleBothSidebars = () => {
-      const nextCollapsed = !(Boolean(store.prefs.leftCollapsed) && Boolean(store.prefs.rightCollapsed));
-      store.prefs.leftCollapsed = nextCollapsed;
-      store.prefs.rightCollapsed = nextCollapsed;
-      leftSide.classList.toggle('collapsed', nextCollapsed);
-      rightSide.classList.toggle('collapsed', nextCollapsed);
-      syncPanelReopenBtns();
-      Z.db.markPrefsDirty(true);
-    };
-
+    // ── Global Keyboard Dispatcher (Focus-Guarded) ──
     if (!navKeyBound) {
       navKeyBound = true;
       window.addEventListener('keydown', (e) => {
+        // Mode Switcher hotkey always active
         if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
           const code = String(e.code || '');
           const keyLow = String(e.key || '').toLowerCase();
@@ -2305,60 +3041,151 @@
         }
         if (!Z.uiState.workspaceOpen) return;
         if (!uiRefs?.scroller?.isConnected || !document.getElementById('__zero_root')) return;
+
+        // Alt+1..4 direct tab jump
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+          const d = e.key;
+          if (d === '1' || d === '2' || d === '3' || d === '4') {
+            e.preventDefault();
+            e.stopPropagation();
+            switchTab(CLI_TABS[Number(d) - 1]);
+            return;
+          }
+        }
+
+        // Alt+Shift+F / Alt+Shift+S
         if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
           const code = String(e.code || '');
           const keyLow = String(e.key || '').toLowerCase();
           if (code === 'KeyF' || keyLow === 'f') {
             e.preventDefault();
             e.stopPropagation();
-            toggleBothSidebars();
+            setSidebarOpen(!Z.uiState.sidebarOpen);
             return;
           }
           if (code === 'KeyS' || keyLow === 's') {
             e.preventDefault();
             e.stopPropagation();
-            if (Z.uiState.settingsOpen) closeSettingsModal();
-            else openSettingsModal();
+            if (Z.uiState.activeTab === 'settings') switchTab('current');
+            else switchTab('settings');
             return;
           }
         }
+
+        // Ctrl+M Model Picker, Ctrl+B Sidebar, Ctrl+K Command Palette (opt-in)
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+          const k = String(e.key || '').toLowerCase();
+          if (k === 'm') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (activePickerBackdrop) closeActivePicker();
+            else openModelPicker();
+            return;
+          }
+          if (k === 'b') {
+            e.preventDefault();
+            e.stopPropagation();
+            setSidebarOpen(!Z.uiState.sidebarOpen);
+            return;
+          }
+          if (k === 'k' && isFeatEnabled('enableCommandPalette')) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (activePickerBackdrop) closeActivePicker();
+            else openCommandPalette();
+            return;
+          }
+        }
+
+        // Escape cascade
         if (e.key === 'Escape') {
+          if (closeActivePicker()) { e.preventDefault(); e.stopPropagation(); return; }
           closeMoveMenu();
           closeLeftOverflowMenu();
           closeDriveSyncMenu();
-          if (!document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
-            closeSystemDrawer();
-          }
           closeBookmarksPop();
+          if (cliSlashPop.classList.contains('open')) { closeSlashPop(); return; }
           if (Z.uiState.snippetsOpen && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSnippetsPop(true);
+            return;
           }
           if (C.state.confirmingDeleteChatId || C.state.confirmingDeletePromptId || C.state.confirmingDeleteSnippetId || C.state.confirmingDeleteFolderKey) {
-            const hadCh = C.state.confirmingDeleteChatId !== null || C.state.confirmingDeleteFolderKey?.startsWith('chat:');
-            const hadPr = C.state.confirmingDeletePromptId !== null || C.state.confirmingDeleteFolderKey?.startsWith('prompt:');
-            const hadSn = C.state.confirmingDeleteSnippetId !== null;
-            C.state.confirmingDeleteChatId = null;
-            C.state.confirmingDeletePromptId = null;
-            C.state.confirmingDeleteSnippetId = null;
-            C.state.confirmingDeleteFolderKey = null;
-            if (hadCh) renderChatsList();
-            if (hadPr) renderPromptsList();
-            if (hadSn && Z.uiState.snippetsOpen) renderSnippetsPopover();
+            const res = C.clearConfirmStates();
+            if (res.hadCh) renderChatsList();
+            if (res.hadPr) renderPromptsList();
+            if (res.hadSn && Z.uiState.snippetsOpen) renderSnippetsPopover();
+            return;
+          }
+          const activeEl = document.activeElement;
+          const inInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+          if (!inInput && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop') && Z.uiState.activeTab !== 'current') {
+            e.preventDefault();
+            switchTab('current');
+            return;
           }
         }
+
+        const active = document.activeElement;
+        const isFormFocus = Boolean(active && (
+          active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable
+        ));
+        const hasModal = Boolean(activePickerBackdrop || document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop'));
+
+        // Strict focus-guarded Tab tab switching
+        if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (!isFormFocus && !hasModal && !cliSlashPop.classList.contains('open')) {
+            e.preventDefault();
+            e.stopPropagation();
+            cycleTab(e.shiftKey ? -1 : 1);
+            return;
+          }
+        }
+
+        // Sessions tab keyboard shortcuts
+        if (Z.uiState.activeTab === 'sessions' && !isFormFocus && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const k = String(e.key || '');
+          if (k === '/') { e.preventDefault(); sSearchRow.classList.add('open'); sSearchInput.focus?.(); return; }
+          if (k === 'ArrowDown') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length; renderSessionsTable(); } return; }
+          if (k === 'ArrowUp') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length; renderSessionsTable(); } return; }
+          if (k === 'Enter') { e.preventDefault(); activateSelectedSession(); return; }
+          if (k === 'ArrowRight') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx + 1) % CLI_SOURCES.length]); return; }
+          if (k === 'ArrowLeft') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx - 1 + CLI_SOURCES.length) % CLI_SOURCES.length]); return; }
+          if (k.toLowerCase() === 'n') { e.preventDefault(); createNewChatHelper(null).then(() => switchTab('current')); return; }
+          if (k.toLowerCase() === 'r') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); sessionsRenamingId = row.item.id; renderSessionsTable(); } return; }
+          if (k.toLowerCase() === 'd') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); deleteChatInteractive(row.item, false).then(() => renderSessionsTable()); } return; }
+          if (k.toLowerCase() === 'p') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); } return; }
+          if (k.toLowerCase() === 'u') {
+            const row = sessionsVisibleRows[sessionsSelectedIdx];
+            if (row) {
+              e.preventDefault();
+              if (row.kind === 'drive') Z.io?.pullDrivePromptById?.(row.item.id).then(() => renderSessionsTable());
+              else Z.io?.pushChatToDrive?.(row.item.id).then(() => renderSessionsTable());
+            }
+            return;
+          }
+        }
+
+        // Prompts tab shortcuts
+        if (Z.uiState.activeTab === 'prompts' && !isFormFocus && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === '/') { e.preventDefault(); promptsSearch.focus?.(); return; }
+          if (e.key.toLowerCase() === 'n') { e.preventDefault(); createNewPromptHelper(null).then(() => syncPromptsEditor()); return; }
+        }
+
+        // Ctrl/Cmd + ArrowUp/ArrowDown turn stepping on Current
+        if (Z.uiState.activeTab !== 'current') return;
         if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-        if (document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) return;
-        const active = document.activeElement;
+        if (hasModal) return;
         if (active) {
           if (active.tagName === 'INPUT' || active.isContentEditable) return;
           if (active.closest?.('.zs-turn-editor, .zs-vc-host.is-turn-ed, .zs-turn.is-editing')) return;
           if (active === uiRefs.composerTa || active.closest?.('.zs-composer-box')) {
             const val = uiRefs.composerTa?.value || '';
             if (val.includes('\n') || (active.tagName === 'TEXTAREA' && active.selectionStart !== active.selectionEnd)) return;
-          } else if (active.tagName === 'TEXTAREA') {
-            return;
-          }
+          } else if (active.tagName === 'TEXTAREA') return;
         }
         if (!uiRefs.chatCol?.children?.length) return;
         e.preventDefault();
@@ -2371,27 +3198,17 @@
       if (!root.classList.contains('zs-boot-pending')) return;
       requestAnimationFrame(() => root.classList.remove('zs-boot-pending'));
     };
-    const dbWait = Z.db?.initDb ? Promise.race([Z.db.initDb().catch(() => {}), new Promise(r => setTimeout(r, 250))]) : Promise.resolve();
-    const fontWait = document.fonts?.load
-      ? Promise.race([
-          Promise.allSettled([
-            document.fonts.load('400 14px Inter'),
-            document.fonts.load('500 14px Inter'),
-            document.fonts.load('600 14px Inter'),
-          ]),
-          new Promise(r => setTimeout(r, 450)),
-        ])
-      : Promise.resolve();
-    Promise.all([dbWait, fontWait]).then(revealRoot, revealRoot);
+    const dbWait = Z.db?.initDb ? Promise.race([Z.db.initDb().catch(() => {}), new Promise((r) => setTimeout(r, 250))]) : Promise.resolve();
+    Promise.all([dbWait]).then(revealRoot, revealRoot);
     setTimeout(revealRoot, 480);
     return root;
   }
 
   function closeTransientPopovers() {
+    closeActivePicker();
     closeMoveMenu();
     uiRefs?.closeLeftOverflowMenu?.();
     uiRefs?.closeDriveSyncMenu?.();
-    uiRefs?.closeSystemDrawer?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();
   }
@@ -2404,11 +3221,7 @@
         type: 'button',
         'aria-label': 'Open RE-Remake workspace',
         title: 'Open RE-Remake local workspace (Alt+Shift+R)',
-        onClick: (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          openWorkspace();
-        },
+        onClick: (e) => { e.preventDefault(); e.stopPropagation(); openWorkspace(); },
       },
         makeSvg(ICONS.spark, 14),
         h('span', { className: 'ais-re-launcher-lbl', textContent: 'RE-Remake' })
@@ -2421,15 +3234,11 @@
       cachedLauncherEl.classList.add('ais-re-launcher-nav');
       cachedLauncherEl.classList.remove('ais-re-launcher-float');
       const firstEl = navEl.firstElementChild || navEl.children?.[0] || null;
-      if (cachedLauncherEl.parentNode !== navEl || firstEl !== cachedLauncherEl) {
-        navEl.insertBefore(cachedLauncherEl, firstEl);
-      }
+      if (cachedLauncherEl.parentNode !== navEl || firstEl !== cachedLauncherEl) navEl.insertBefore(cachedLauncherEl, firstEl);
     } else {
       cachedLauncherEl.classList.add('ais-re-launcher-float');
       cachedLauncherEl.classList.remove('ais-re-launcher-nav');
-      if (cachedLauncherEl.parentNode !== document.body) {
-        document.body.appendChild(cachedLauncherEl);
-      }
+      if (cachedLauncherEl.parentNode !== document.body) document.body.appendChild(cachedLauncherEl);
     }
     cachedLauncherEl.classList.toggle('ais-re-hidden', Boolean(Z.uiState.workspaceOpen));
     return cachedLauncherEl;
@@ -2438,10 +3247,7 @@
   function scheduleLauncherSync() {
     if (launcherSyncScheduled) return;
     launcherSyncScheduled = true;
-    const run = () => {
-      launcherSyncScheduled = false;
-      ensureLauncherMounted();
-    };
+    const run = () => { launcherSyncScheduled = false; ensureLauncherMounted(); };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     else setTimeout(run, 0);
   }
@@ -2460,34 +3266,17 @@
     launcherObserverInstalled = true;
     try {
       const mo = new MutationObserver((mutations) => {
-        if (!cachedLauncherEl?.isConnected) {
-          scheduleLauncherSync();
-          return;
-        }
+        if (!cachedLauncherEl?.isConnected) { scheduleLauncherSync(); return; }
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
           if (isInsideOwnUi(m.target)) continue;
-          if (m.type === 'attributes') {
-            if (m.target?.classList?.contains?.('nav-content')) {
-              scheduleLauncherSync();
-              return;
-            }
-          } else if (m.type === 'childList') {
-            scheduleLauncherSync();
-            return;
-          }
+          if (m.type === 'attributes' && m.target?.classList?.contains?.('nav-content')) { scheduleLauncherSync(); return; }
+          if (m.type === 'childList') { scheduleLauncherSync(); return; }
         }
       });
-      mo.observe(target, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['class'],
-      });
+      mo.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     } catch (_) {}
   }
-
-  let freshSessionBootChecked = false;
 
   async function ensureFreshSessionOnEnter() {
     const store = Z.db?.store;
@@ -2499,9 +3288,7 @@
       const activeDraft = String(uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
       const activeAtts = store.draftAttachments?.get?.(active.id) || [];
       const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
-      if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) {
-        return false;
-      }
+      if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) return false;
     }
     const reusable = (store.chats || []).find((c) => {
       if (!c || c.folderId || c.starred || c.linkedDriveId) return false;
@@ -2511,10 +3298,7 @@
       if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
       return true;
     });
-    if (reusable) {
-      await Z.db.selectChat(reusable.id, null);
-      return true;
-    }
+    if (reusable) { await Z.db.selectChat(reusable.id, null); return true; }
     await createNewChatHelper(null);
     return true;
   }
@@ -2531,17 +3315,16 @@
     if (Z.db?.store?.ready) root.classList.remove('zs-boot-pending');
     cachedPortalEl?.classList?.remove('ais-re-hidden');
     if (cachedLauncherEl) cachedLauncherEl.classList.add('ais-re-hidden');
-    const prefs = Z.db?.store?.prefs;
-    if (prefs) {
-      uiRefs?.leftSide?.classList?.toggle('collapsed', Boolean(prefs.leftCollapsed));
-      uiRefs?.rightSide?.classList?.toggle('collapsed', Boolean(prefs.rightCollapsed));
-    }
+    const sbOpen = Boolean(Z.db?.store?.prefs?.cliSidebarOpen);
+    Z.uiState.sidebarOpen = sbOpen;
+    uiRefs?.leftSide?.classList?.toggle('collapsed', !sbOpen);
     uiRefs?.syncPanelReopenBtns?.();
     Z.themes?.applyThemeAndLayout?.();
     if (Z.db?.store?.ready) {
       freshSessionBootChecked = true;
       ensureFreshSessionOnEnter().catch(() => {});
     }
+    uiRefs?.syncCliFooter?.();
     Z.minimap?.updateLayout?.(false);
     Z.perf?.scheduleSyncWindows?.();
     Z.emit('workspace:toggled', { open: true });
@@ -2563,36 +3346,51 @@
     return Z.uiState.workspaceOpen ? closeWorkspace() : openWorkspace();
   }
 
+  function mountUi() {
+    if (!document.body) return;
+    const root = ensureUiBuilt();
+    if (root && root.parentNode !== document.body) document.body.appendChild(root);
+    if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
+    if (!uiMountedEmitted) {
+      uiMountedEmitted = true;
+      Z.themes?.applyThemeAndLayout?.();
+      renderAll();
+      Z.emit('ui:mounted');
+    }
+    ensureLauncherMounted();
+    installLauncherObserver();
+    const nativeShell = hasNativeShellContainer();
+    const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
+    if (!nativeShell || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
+      openWorkspace({ fromAuto: true });
+    } else {
+      Z.uiState.workspaceOpen = false;
+      cachedRootEl?.classList?.add('ais-re-hidden');
+      cachedPortalEl?.classList?.add('ais-re-hidden');
+      cachedLauncherEl?.classList?.remove('ais-re-hidden');
+    }
+  }
+
   if (typeof Z.registerSelectionProvider === 'function') {
     Z.registerSelectionProvider(({ selectedText, chatId, turnId, closePopover }) => {
-      const bmSelOn = typeof Z.isFeatureEnabled === 'function'
-        ? Z.isFeatureEnabled('enableBookmarkSelectionPopup')
-        : Boolean(Z.db?.store?.prefs?.enableBookmarks && Z.db?.store?.prefs?.enableBookmarkSelectionPopup);
-      if (!bmSelOn) return null;
-      if (!turnId || !chatId) return null;
+      if (!isFeatEnabled('enableBookmarkSelectionPopup') || !turnId || !chatId) return null;
       const snap = captureSelectionBookmarkMeta();
       const bmPayload = snap || {
         chatId,
         chatTitle: Z.db?.getActiveChat?.()?.title || 'Untitled',
         msgId: turnId,
-        turnRole: (Z.db?.getActiveMessages?.() || []).find(x => x?.id === turnId)?.role || 'model',
-        abSide: (Z.db?.getActiveMessages?.() || []).find(x => x?.id === turnId)?.abSide || '',
+        turnRole: (Z.db?.getActiveMessages?.() || []).find((x) => x?.id === turnId)?.role || 'model',
+        abSide: (Z.db?.getActiveMessages?.() || []).find((x) => x?.id === turnId)?.abSide || '',
         inThought: false,
         quote: String(selectedText || '').trim(),
         occurrenceIdx: 0,
       };
       return h('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:4px;padding-top:4px;border-top:1px solid var(--ais-border-soft, rgba(255,255,255,0.1));' },
         h('button', {
-          type: 'button',
-          className: 'zs-pill-btn',
-          style: 'flex:1 1 auto;justify-content:center;',
+          type: 'button', className: 'zs-pill-btn', style: 'flex:1 1 auto;justify-content:center;',
           title: 'Save highlighted text to Bookmarks',
           onMousedown: (e) => e.preventDefault(),
-          onClick: () => {
-            Z.db?.addBookmark?.(bmPayload);
-            closePopover?.();
-            Z.io?.showToast?.('Added to Bookmarks');
-          },
+          onClick: () => { Z.db?.addBookmark?.(bmPayload); closePopover?.(); Z.io?.showToast?.('Added to Bookmarks'); },
         }, makeSvg(ICONS.bookmark, 13), 'Bookmark')
       );
     });
@@ -2602,40 +3400,26 @@
     if (who !== 'moveMenu') closeMoveMenu();
     if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
     if (who !== 'driveSync') uiRefs?.closeDriveSyncMenu?.();
-    if (who !== 'systemDrawer') uiRefs?.closeSystemDrawer?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
-    if (who !== 'settings' && who !== 'systemDrawer' && who !== 'bookmarks' && who !== 'snippets' && who !== 'leftMenu' && who !== 'driveSync' && who !== 'moveMenu') {
-      closeSettingsModal();
-    }
   });
   Z.on('folders:changed', ({ kind } = {}) => {
     if (!kind || kind === 'chat' || kind === 'all') renderChatsList();
     if (!kind || kind === 'prompt' || kind === 'all') renderPromptsList();
   });
-  Z.on('bookmarks:changed', () => {
-    uiRefs?.syncBookmarkBadgeUi?.();
-    if (Z.uiState.bookmarksOpen) uiRefs?.renderBookmarksPopover?.();
-  });
-  Z.on('snippets:changed', () => {
-    uiRefs?.syncSnippetsBadgeUi?.();
-    if (Z.uiState.snippetsOpen) uiRefs?.renderSnippetsPopover?.();
-  });
+  Z.on('bookmarks:changed', () => { uiRefs?.syncBookmarkBadgeUi?.(); if (Z.uiState.bookmarksOpen) uiRefs?.renderBookmarksPopover?.(); });
+  Z.on('snippets:changed', () => { uiRefs?.syncSnippetsBadgeUi?.(); if (Z.uiState.snippetsOpen) uiRefs?.renderSnippetsPopover?.(); });
   Z.on('db:ready', () => {
     if (uiRefs?.exactMatchCb) uiRefs.exactMatchCb.checked = Z.db?.store?.prefs?.chatSearchExact !== false;
     if (uiRefs?.caseSearchBtn) uiRefs.caseSearchBtn.classList.toggle('active', Boolean(Z.db?.store?.prefs?.chatSearchCase));
     uiRefs?.syncFeatureVisibility?.();
     uiRefs?.syncBookmarkBadgeUi?.();
     uiRefs?.syncSnippetsBadgeUi?.();
+    uiRefs?.syncSettingsTab?.();
+    uiRefs?.syncPromptsEditor?.();
     Z.themes?.applyThemeAndLayout?.();
     renderAll();
-    if (
-      !userToggledWorkspace &&
-      !Z.uiState.workspaceOpen &&
-      hasNativeShellContainer() &&
-      Z.db?.store?.prefs?.autoOpenWorkspace &&
-      isPlaygroundRoute()
-    ) {
+    if (!userToggledWorkspace && !Z.uiState.workspaceOpen && hasNativeShellContainer() && Z.db?.store?.prefs?.autoOpenWorkspace && isPlaygroundRoute()) {
       openWorkspace({ fromAuto: true });
     } else if (Z.uiState.workspaceOpen && !freshSessionBootChecked) {
       freshSessionBootChecked = true;
@@ -2644,33 +3428,33 @@
   });
   Z.on('features:changed', ({ key } = {}) => {
     uiRefs?.syncFeatureVisibility?.();
-    if (!key || key === 'enableDualGen' || key === 'enableBookmarks') {
-      renderChatMessages();
-    }
-    if (Z.uiState.settingsOpen) renderStudioPopover();
+    if (!key || key === 'enableDualGen' || key === 'enableBookmarks') renderChatMessages();
+    if (Z.uiState.activeTab === 'settings') uiRefs?.syncSettingsTab?.();
   });
-  Z.on('chats:indexed', () => {
-    renderChatsList();
-  });
+  Z.on('chats:indexed', () => { renderChatsList(); });
   Z.on('media:changed', () => renderComposerAttachments());
   Z.on('sync:chats', (msgId) => {
     renderChatsList();
     if (msgId && msgId === Z.db.store.prefs.activeChatId && !Z.rpc?.isChatGenerating?.(msgId) && !Z.uiState.editingTurnId) {
-      Z.db.loadChatBody(msgId, true).then(() => {
-        renderChatMessages();
-        renderStatus();
-      }).catch(() => {});
+      Z.db.loadChatBody(msgId, true).then(() => { renderChatMessages(); renderStatus(); }).catch(() => {});
       return;
     }
     renderStatus();
   });
   Z.on('db:remote-claim', () => renderChatsList());
-  Z.on('sync:prompts', () => { renderPromptsList(); renderStatus(); });
+  Z.on('sync:prompts', () => { renderPromptsList(); uiRefs?.syncPromptsEditor?.(); renderStatus(); });
   Z.on('ui:renderAll', () => { closeContextManagerModal(); renderAll(); });
   Z.on('chat:render', () => { renderChatMessages(); updateComposerButtons(); });
   Z.on('models:loaded', () => { renderModelSelect(); renderStatus(); });
   Z.on('rpc:status', renderStatus);
   Z.on('rpc:generating', () => { updateComposerButtons(); renderChatsList(); });
+  Z.on('account:updated', () => {
+    if (isFeatEnabled('enableAccountSwitcher')) {
+      const btn = uiRefs?.toolbarGroupEl?.querySelector?.('.cli-acct-pill');
+      const info = Z.rpc?.getAccountInfo?.() || {};
+      if (btn) btn.textContent = info.email || `/u/${String(info.uIndex ?? '0')}`;
+    }
+  });
 
   Z.ui = {
     mountUi,
@@ -2678,6 +3462,11 @@
     openWorkspace,
     closeWorkspace,
     toggleWorkspace,
+    switchTab: (t) => uiRefs?.switchTab?.(t),
+    cycleTab: (d) => uiRefs?.cycleTab?.(d),
+    setSidebarOpen: (o) => uiRefs?.setSidebarOpen?.(o),
+    setSessionsSource: (s) => uiRefs?.setSessionsSource?.(s),
+    runSlashCommand: (cmd) => uiRefs?.runSlashCommand?.(cmd),
     ensureFreshSessionOnEnter,
     commitActiveTitle: (silent = true) => uiRefs?.commitTopTitle?.(silent),
     isPlaygroundRoute,
@@ -2728,15 +3517,10 @@
   } else {
     document.addEventListener('DOMContentLoaded', mountUi, { once: true });
     const bodyMo = new MutationObserver(() => {
-      if (document.body) {
-        mountUi();
-        bodyMo.disconnect();
-      }
+      if (document.body) { mountUi(); bodyMo.disconnect(); }
     });
     bodyMo.observe(document.documentElement || document, { childList: true, subtree: true });
   }
 })();
 
 // <<<<<<<<<<<<<<<<<<<< END MODULE: 07b_cli_shell_ui.js <<<<<<<<<<<<<<<<<<<<
-
-

@@ -1208,3 +1208,24 @@ test('v0.6.1: findAiStudioDriveTemplateMeta() and saveDrivePromptFile() preserve
     cleanup();
   }
 });
+
+test('Option 4: normalizeStopSequences trims/dedups/caps at 5 and buildGenerationConfig wires cfg[1]', () => {
+  const { rpc, prefs, cleanup } = createRpcHarness();
+  try {
+    assert.deepEqual(Array.from(rpc.normalizeStopSequences('')), []);
+    assert.deepEqual(
+      Array.from(rpc.normalizeStopSequences(['END', '  STOP  ', 'END', '', 'A', 'B', 'C', 'D'])),
+      ['END', 'STOP', 'A', 'B', 'C']
+    );
+    assert.deepEqual(
+      Array.from(rpc.normalizeStopSequences('###\n---\n###\nDONE')),
+      ['###', '---', 'DONE']
+    );
+    prefs.stopSequences = ['END', '###'];
+    const cfg = rpc.buildGenerationConfig('models/gemini-2.5-flash');
+    assert.deepEqual(Array.from(cfg[1]), ['END', '###']);
+    assert.equal(rpc.buildAccountSlotUrl(2), 'https://aistudio.google.com/u/2/prompts/new_chat');
+  } finally {
+    cleanup();
+  }
+});

@@ -18,6 +18,8 @@
     enableBookmarks: false,
     enableBookmarkSelectionPopup: false,
     enableSnippets: false,
+    enableCommandPalette: false,
+    enableAccountSwitcher: false,
   };
 
   function loadToggles() {
@@ -97,6 +99,7 @@
     bookmarkOutline: 'M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15l-5-2.18L7 18V5h10v13z',
     bolt: 'M11 21h-1l1-7H7.5c-.88 0-.33-.75-.31-.78C8.48 10.94 10.42 7.54 13.01 3h1l-1 7h3.51c.4 0 .62.19.4.66C12.97 17.55 11 21 11 21z',
     moreVert: 'M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
+    terminal: 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V6h16v12zM6.4 15.6L10 12 6.4 8.4 7.8 7l5 5-5 5-1.4-1.4zm5.6.4h6v-2h-6v2z',
   };
 
   function triggerBlobDownload(blob, filename) {
@@ -412,6 +415,9 @@
     uiRefs: null,
     uiState: {
       workspaceOpen: false,
+      activeTab: 'current',
+      sidebarOpen: false,
+      sessionsSource: 'all',
       editingTurnId: null,
       editingPromptId: null,
       editingSnippetId: null,

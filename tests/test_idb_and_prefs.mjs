@@ -842,7 +842,12 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal(prefs.enableBookmarks, false);
   assert.equal(prefs.enableBookmarkSelectionPopup, false);
   assert.equal(prefs.enableSnippets, false);
-  assert.equal(prefs.themeId, 'auto');
+  assert.equal(prefs.enableCommandPalette, false);
+  assert.equal(prefs.enableAccountSwitcher, false);
+  assert.equal(prefs.monospaceProse, false);
+  assert.equal(prefs.cliSidebarOpen, false);
+  assert.deepEqual(Array.from(prefs.stopSequences || []), []);
+  assert.equal(prefs.themeId, 'tokyo-night');
   assert.equal(prefs.runSettingsCollapsed, false);
   assert.equal(prefs.temperature, null);
   assert.equal(prefs.topP, null);
@@ -961,148 +966,126 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('CP 5-2: Bare-DOM standalone workspace has .ais-re-left-rail (<- AI Studio, no fake nav links/branding), Workspace options (autoOpenWorkspace + Alt+Shift+R), Alt+Shift+F, and Alt+Shift+R toggle', async () => {
-  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true });
+test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ctrl+B / Alt+Shift+F), Tab focus guard, Alt+1..4, slash commands, Sessions Drive view, Prompts 2-pane, Settings stop sequences & extensions', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withIo: true });
   await h.Z.db.initDb();
-  await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 15));
 
   const dispatchWinKey = (opts) => {
-    const ev = { preventDefault() {}, stopPropagation() {}, ...opts };
+    let prevented = false;
+    const ev = { preventDefault() { prevented = true; }, stopPropagation() {}, ...opts };
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
+    return prevented;
   };
 
-  // Bare-DOM boots open automatically with launcher hidden
+  // Bare-DOM boots open on Current tab with 4 tabs & Tokyo Night Default palette
   const zeroRoot = h.documentElement.querySelector('#__zero_root');
   const portalEl = h.documentElement.querySelector('#__zero_portal');
-  const launcher = h.documentElement.querySelector('#__zero_launcher');
   assert.equal(h.Z.uiState.workspaceOpen, true);
-  assert.equal(zeroRoot.classList.contains('ais-re-hidden'), false);
-  assert.equal(portalEl.classList.contains('ais-re-hidden'), false);
-  assert.equal(launcher.classList.contains('ais-re-hidden'), true);
+  assert.equal(h.Z.uiState.activeTab, 'current');
+  assert.equal(h.Z.themes.getEffectiveTheme('tokyo-night').bg, '#1a1b26');
+  assert.equal(h.Z.themes.getEffectiveTheme('default').bg, '#1a1b26');
+  assert.equal(h.Z.themes.getEffectiveTheme('auto').bg, '#1a1b26');
 
-  // Header & entire DOM have zero VIBE / Remake / fake-nav branding; Bookmarks hidden while enableBookmarks=false
-  const header = h.documentElement.querySelector('.ais-re-header');
-  assert.ok(header);
-  assert.equal(/vibe/i.test(header.textContent), false);
-  assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram|drive history/i.test(h.documentElement.textContent), false);
-  assert.equal(h.Z.ui.navigateNativeRoute, undefined);
-  assert.equal(h.Z.ui.syncRouteAndMount, undefined);
-  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
+  const tabs = zeroRoot.querySelectorAll('.cli-tab');
+  assert.deepEqual(tabs.map(t => t.textContent), ['Current', 'Sessions', 'Prompts', 'Settings']);
+  assert.equal(zeroRoot.querySelector('.ais-re-exit-btn')?.textContent, '\u2190 AI Studio');
+  assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram|60fps/i.test(zeroRoot.textContent), false);
 
-  h.Z.setFeatureEnabled('enableBookmarks', true);
-  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, true);
-  h.Z.setFeatureEnabled('enableBookmarks', false);
-  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
-
-  // Standalone left rail inside #__zero_root with <- AI Studio button, [+ New chat], and 4-item overflow menu
+  // Quick sidebar defaults closed; Ctrl+B and Alt+Shift+F toggle it
   const leftRail = zeroRoot.querySelector('#__zero_left_rail');
   assert.ok(leftRail);
-  assert.equal(leftRail.classList.contains('ais-re-left-rail'), true);
-  assert.equal(leftRail.parentNode, zeroRoot);
-  const exitBtn = leftRail.querySelector('.ais-re-exit-btn');
-  assert.ok(exitBtn);
-  assert.equal(exitBtn.textContent, '\u2190 AI Studio');
-  assert.equal(leftRail.querySelectorAll('.ais-re-nav-link').length, 0);
-  const overflowBtn = leftRail.querySelector('[aria-label="More chat actions"]');
-  assert.ok(overflowBtn);
-  overflowBtn.click();
-  const leftMenu = h.documentElement.querySelector('.zs-move-menu');
-  assert.ok(leftMenu);
-  assert.equal(leftMenu.children.length, 4);
-  for (const label of ['New Folder', 'Import Chats', 'Export All ZIP', 'Optical Chat-to-PDF']) {
-    assert.ok(leftMenu.textContent.includes(label), `missing menu item: ${label}`);
-  }
-  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(leftMenu.textContent), false);
-  dispatchWinKey({ key: 'Escape' });
-  assert.equal(h.documentElement.querySelector('.zs-move-menu'), null);
-
-  // Single right panel has Model card + System instructions card opening sliding drawer
-  assert.equal(h.documentElement.querySelector('.zs-sys-bar'), null);
-  const rightSide = h.documentElement.querySelector('#__zero_right_host');
-  assert.ok(rightSide);
-  const sysCard = rightSide.querySelector('.ais-re-sys-card');
-  assert.ok(sysCard);
-  sysCard.click();
-  const sysDrawerBackdrop = h.documentElement.querySelector('.ais-re-sys-backdrop');
-  assert.ok(sysDrawerBackdrop?.classList.contains('open'));
-  assert.ok(sysDrawerBackdrop.querySelector('.ais-re-sys-drawer'));
-  dispatchWinKey({ key: 'Escape' });
-  assert.equal(sysDrawerBackdrop.classList.contains('open'), false);
-
-  // Advanced settings has Media resolution + Safety settings Edit toggle + Top-P + Output length
-  const advHead = rightSide.querySelector('.zs-rs-adv-head');
-  assert.ok(advHead);
-  advHead.click();
-  const safetyPanel = rightSide.querySelector('.ais-re-safety-panel');
-  const safetyEditBtn = rightSide.querySelector('.ais-re-safety-edit-btn');
-  assert.equal(safetyPanel.classList.contains('is-collapsed'), true);
-  assert.equal(safetyEditBtn.textContent, 'Edit');
-  safetyEditBtn.click();
-  assert.equal(safetyPanel.classList.contains('is-collapsed'), false);
-  assert.equal(safetyEditBtn.textContent, 'Done');
-
-  // Alt+Shift+S expands integrated Workspace options section under Advanced settings (no separate modal)
-  assert.equal(h.documentElement.querySelector('.zs-settings-modal'), null);
-  const wsSection = rightSide.querySelector('.ais-re-rs-section[data-section="reremake-options"]');
-  assert.ok(wsSection);
-  assert.equal(wsSection.classList.contains('is-collapsed'), true);
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
-  assert.equal(h.Z.uiState.settingsOpen, true);
-  assert.equal(wsSection.classList.contains('is-collapsed'), false);
-  assert.equal(/[\u0410-\u042F\u0430-\u044F\u0401\u0451]/.test(wsSection.textContent), false);
-  for (const label of [
-    'Auto-open RE-Remake on New Chat',
-    'Remember last system prompt',
-    'Manual +User / +Model turns',
-    'A|B Dual Generation',
-    'Bookmark Selection Popup',
-    'Import Legacy Prompts',
-    'Alt+Shift+R',
-  ]) {
-    assert.ok(wsSection.textContent.includes(label), `missing option: ${label}`);
-  }
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' });
-  assert.equal(h.Z.uiState.settingsOpen, false);
-  assert.equal(wsSection.classList.contains('is-collapsed'), true);
-
-  // Alt+Shift+F toggles BOTH #__zero_left_rail and #__zero_right_host together and reveals reopen buttons
-  assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
-  assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
-
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
-  assert.equal(h.Z.db.store.prefs.leftCollapsed, true);
-  assert.equal(h.Z.db.store.prefs.rightCollapsed, true);
   assert.equal(leftRail.classList.contains('collapsed'), true);
-  assert.equal(rightSide.classList.contains('collapsed'), true);
-  assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, '');
-  assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, '');
-
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
-  assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
-  assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
+  dispatchWinKey({ ctrlKey: true, key: 'b', code: 'KeyB' });
+  assert.equal(h.Z.uiState.sidebarOpen, true);
   assert.equal(leftRail.classList.contains('collapsed'), false);
-  assert.equal(rightSide.classList.contains('collapsed'), false);
-  assert.equal(h.Z.uiRefs.reopenNavBtn.style.display, 'none');
-  assert.equal(h.Z.uiRefs.reopenRightBtn.style.display, 'none');
+  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
+  assert.equal(h.Z.uiState.sidebarOpen, false);
+  assert.equal(leftRail.classList.contains('collapsed'), true);
+
+  // Session box is a sibling BEFORE chatCol inside scroller (never inside chatCol)
+  const scroller = zeroRoot.querySelector('.zs-scroller');
+  assert.ok(scroller.children[0].classList.contains('cli-session-box'));
+  assert.equal(scroller.children[1], h.Z.uiRefs.chatCol);
+
+  // Tab focus guard: blocked inside TEXTAREA/INPUT, works when focused outside inputs
+  h.ctx.document.activeElement = h.Z.uiRefs.composerTa;
+  assert.equal(dispatchWinKey({ key: 'Tab' }), false);
+  assert.equal(h.Z.uiState.activeTab, 'current');
+  h.ctx.document.activeElement = null;
+  assert.equal(dispatchWinKey({ key: 'Tab' }), true);
+  assert.equal(h.Z.uiState.activeTab, 'sessions');
+
+  // Alt+1..4 jump directly to tabs
+  dispatchWinKey({ altKey: true, key: '4' });
+  assert.equal(h.Z.uiState.activeTab, 'settings');
+  assert.equal(h.Z.uiState.settingsOpen, true);
+  dispatchWinKey({ altKey: true, key: '3' });
+  assert.equal(h.Z.uiState.activeTab, 'prompts');
+  dispatchWinKey({ altKey: true, key: '1' });
+  assert.equal(h.Z.uiState.activeTab, 'current');
+
+  // Slash commands execute cleanly
+  await h.Z.ui.runSlashCommand('/temp 0.4');
+  assert.equal(h.Z.db.store.prefs.temperature, 0.4);
+  await h.Z.ui.runSlashCommand('/sessions');
+  assert.equal(h.Z.uiState.activeTab, 'sessions');
+  await h.Z.ui.runSlashCommand('/settings');
+  assert.equal(h.Z.uiState.activeTab, 'settings');
+
+  // Settings tab: Extensions default OFF, Account Switcher pill hidden until enabled
+  assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
+  h.Z.setFeatureEnabled('enableAccountSwitcher', true);
+  h.Z.setFeatureEnabled('enableBookmarks', true);
+  h.Z.setFeatureEnabled('enableCommandPalette', true);
+  assert.ok(zeroRoot.querySelector('.cli-acct-pill'));
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, true);
+  h.Z.setFeatureEnabled('enableAccountSwitcher', false);
+  h.Z.setFeatureEnabled('enableBookmarks', false);
+  h.Z.setFeatureEnabled('enableCommandPalette', false);
+  assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
+  assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
+
+  // Stop sequences editor adds/removes cleanly on prefs.stopSequences
+  const stopIn = zeroRoot.querySelector('[data-test-id="stopSequences"] input');
+  const stopAddBtn = zeroRoot.querySelector('[data-test-id="stopSequences"] button');
+  stopIn.value = 'END_TURN';
+  stopAddBtn.click();
+  assert.deepEqual(Array.from(h.Z.db.store.prefs.stopSequences), ['END_TURN']);
+
+  // Sessions tab Source filter includes Drive and queries listDrivePromptFiles
+  h.Z.rpc = {
+    state: { models: [{ id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' }], errorText: '' },
+    getAccountInfo: () => ({ email: 'acct2@example.com', uIndex: '1' }),
+    getModelMeta: () => ({ defaultTemp: 1, defaultTopP: 0.95, maxOutTokens: 65536 }),
+    normalizeStopSequences: (raw) => (Array.isArray(raw) ? raw : []).slice(0, 5),
+    listDrivePromptFiles: async () => [{ id: 'drv_remote_1', name: 'Remote AIS Prompt', size: 1200, modifiedTime: new Date().toISOString() }],
+  };
+  h.Z.ui.setSessionsSource('drive');
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(zeroRoot.querySelector('[data-drive-id="drv_remote_1"]'));
+
+  // Multi-account Drive push mismatch guard cancels cleanly when declined
+  const activeChat = h.Z.db.getActiveChat();
+  activeChat.linkedDriveId = 'drv_old_1';
+  activeChat.linkedDriveOwner = 'acct1@example.com';
+  h.Z.rpc.saveDrivePromptFile = async () => { throw new Error('Should not be called'); };
+  let confirmShown = false;
+  h.Z.confirm = async () => { confirmShown = true; return false; };
+  const guardedRes = await h.Z.io.pushChatToDrive(activeChat.id);
+  assert.equal(confirmShown, true);
+  assert.equal(guardedRes.ok, false);
+  assert.equal(guardedRes.accountMismatch, true);
 
   // Alt+Shift+R closes and re-opens cleanly preserving DOM
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyR', key: 'R' });
   assert.equal(h.Z.uiState.workspaceOpen, false);
   assert.equal(zeroRoot.classList.contains('ais-re-hidden'), true);
   assert.equal(portalEl.classList.contains('ais-re-hidden'), true);
-  assert.equal(launcher.classList.contains('ais-re-hidden'), false);
-  assert.equal(launcher.classList.contains('ais-re-launcher-float'), true);
-
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyR', key: 'R' });
   assert.equal(h.Z.uiState.workspaceOpen, true);
   assert.equal(zeroRoot.classList.contains('ais-re-hidden'), false);
-  assert.equal(portalEl.classList.contains('ais-re-hidden'), false);
-  assert.equal(launcher.classList.contains('ais-re-hidden'), true);
-
-  // Official AIS v3/v4 Dark (#191919) and Light (#fcfcfc) tokens
-  assert.equal(h.Z.themes.getEffectiveTheme('default').bg, '#191919');
-  assert.equal(h.Z.themes.getEffectiveTheme('default').composerBg, '#282828');
-  assert.equal(h.Z.themes.getEffectiveTheme('light').bg, '#fcfcfc');
 });
 
 test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-navbar-v2 nav, isolates hotkeys, falls back when collapsed, and respects autoOpenWorkspace', async () => {
