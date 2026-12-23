@@ -32032,3 +32032,897 @@
 // <<<<<<<<<<<<<<<<<<<< END MODULE: 11_pdf_tools.js <<<<<<<<<<<<<<<<<<<<
 
 
+// >>>>>>>>>>>>>>>>>>>> MODULE: 12_ext_account_switcher.js >>>>>>>>>>>>>>>>>>>>
+
+/* === EXTENSION MODULE 12: GOOGLE MULTI-ACCOUNT SWITCHER (/u/N/) ===
+ * Personal-branch standalone extension. Registers via core extension hooks
+ * without modifying core/modules/00..11 or core/build.mjs.
+ */
+(() => {
+  'use strict';
+
+  const Z = window.__aisZero;
+  if (!Z || !Z.registerModule('12_ext_account_switcher', { name: 'Multi-Account Switcher Extension' })) return;
+
+  const { h } = Z.dom;
+  const EXT_KEY = 'enableAccountSwitcher';
+  const ACCOUNT_REOPEN_KEY = '__ais_reremake_reopen_once_v1';
+  const ACCOUNT_REOPEN_TTL_MS = 30000;
+
+  function injectStyles() {
+    if (document.getElementById('__zero_ext_acct_css')) return true;
+    const root = document.head || document.documentElement;
+    if (!root) return false;
+    const st = document.createElement('style');
+    st.id = '__zero_ext_acct_css';
+    st.textContent = `
+      .cli-acct-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 28px;
+        max-width: 190px;
+        padding: 0 9px;
+        border: 1px solid var(--cli-border, #414868);
+        border-radius: 3px;
+        background: var(--cli-panel, #1f2335);
+        color: var(--cli-fg, #a9b1d6);
+        font-family: var(--cli-mono, monospace);
+        font-size: 11.5px;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex-shrink: 0;
+      }
+      .cli-acct-pill:hover {
+        background: var(--cli-row-sel, #292e42);
+        border-color: var(--cli-border-strong, #565f89);
+        color: var(--cli-fg-bright, #c0caf5);
+      }
+    `;
+    root.appendChild(st);
+    return true;
+  }
+
+  if (!injectStyles()) {
+    const mo = new MutationObserver(() => {
+      if (injectStyles()) mo.disconnect();
+    });
+    mo.observe(document, { childList: true, subtree: true });
+  }
+
+  function isEnabled() {
+    return typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled(EXT_KEY)
+      : Boolean(Z.db?.store?.prefs?.[EXT_KEY]);
+  }
+
+  function buildAccountSlotUrl(uIndex) {
+    const idx = String(uIndex ?? '').replace(/\D+/g, '') || '0';
+    let origin = 'https://aistudio.google.com';
+    try {
+      if (typeof location !== 'undefined' && /^https:\/\/aistudio\.google\.com$/i.test(String(location.origin || ''))) {
+        origin = location.origin;
+      }
+    } catch (_) {}
+    return `${origin}/u/${idx}/prompts/new_chat`;
+  }
+
+  function buildSwitchAccountUrl() {
+    const info = Z.rpc?.getAccountInfo?.() || {};
+    const idx = info?.uIndex || '0';
+    const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : 'https://aistudio.google.com';
+    const contUrl = `${origin}/u/${idx}/prompts/new_chat`;
+    return `https://accounts.google.com/v3/signin/accountchooser?continue=${encodeURIComponent(contUrl)}&faa=1&flowName=GlifWebSignIn&flowEntry=AccountChooser`;
+  }
+
+  function markAccountSwitchReopen() {
+    try {
+      sessionStorage.setItem(ACCOUNT_REOPEN_KEY, JSON.stringify({ ts: Date.now() }));
+    } catch (_) {}
+  }
+
+  function consumeAccountSwitchReopen() {
+    try {
+      const raw = sessionStorage.getItem(ACCOUNT_REOPEN_KEY);
+      if (!raw) return false;
+      sessionStorage.removeItem(ACCOUNT_REOPEN_KEY);
+      const parsed = JSON.parse(raw);
+      const ts = Number(parsed?.ts) || 0;
+      return ts > 0 && (Date.now() - ts) <= ACCOUNT_REOPEN_TTL_MS;
+    } catch (_) {
+      try { sessionStorage.removeItem(ACCOUNT_REOPEN_KEY); } catch (_) {}
+      return false;
+    }
+  }
+
+  function openAccountSwitcherModal() {
+    const info = Z.rpc?.getAccountInfo?.() || {};
+    const curIdx = String(info.uIndex ?? '0');
+    const acctLabel = info.email || `/u/${curIdx}`;
+    const items = [0, 1, 2, 3, 4].map((idx) => {
+      const sIdx = String(idx);
+      const url = buildAccountSlotUrl(idx);
+      return {
+        label: `/u/${idx}  ${sIdx === curIdx ? '(active)' : ''}`.trim(),
+        sub: sIdx === curIdx ? acctLabel : url,
+        run: () => {
+          if (sIdx === curIdx) {
+            Z.io?.showToast?.(`Already on /u/${idx}`);
+            return;
+          }
+          markAccountSwitchReopen();
+          location.href = url;
+        },
+      };
+    });
+    items.push({
+      label: 'Google Account Chooser...',
+      sub: 'accounts.google.com',
+      run: () => {
+        const chooser = buildSwitchAccountUrl();
+        if (chooser) window.open(chooser, '_blank', 'noopener');
+      },
+    });
+    Z.ui?.openCliPicker?.({
+      title: `Switch Google Account (Active: ${acctLabel})`,
+      placeholder: null,
+      note: 'Local IndexedDB (ais_reremake_db_v1) is shared across /u/N/ accounts. Google Drive sync and model quotas follow the active account.',
+      items,
+    });
+  }
+
+  let acctBtn = null;
+  let hostCtx = null;
+
+  function syncAccountBtn() {
+    if (!acctBtn) return;
+    const info = Z.rpc?.getAccountInfo?.() || {};
+    acctBtn.textContent = info.email ? `${info.email}` : `/u/${String(info.uIndex ?? '0')}`;
+  }
+
+  function syncAccountBtnVisibility() {
+    if (!hostCtx || !acctBtn) return;
+    if (isEnabled()) {
+      const { tabsRightEl, exitBtn, bookmarksBtn } = hostCtx;
+      if (tabsRightEl && !acctBtn.isConnected) {
+        const anchor = (bookmarksBtn && bookmarksBtn.isConnected) ? bookmarksBtn : exitBtn;
+        tabsRightEl.insertBefore(acctBtn, anchor || null);
+      }
+      syncAccountBtn();
+    } else if (acctBtn.isConnected) {
+      acctBtn.remove();
+    }
+  }
+
+  let reopenChecked = false;
+  function maybeAutoReopenAfterSwitch() {
+    if (reopenChecked) return;
+    reopenChecked = true;
+    if (consumeAccountSwitchReopen()) {
+      Z.ui?.openWorkspace?.({ fromAuto: true });
+    }
+  }
+
+  Z.registerSettingsExtension?.({
+    key: EXT_KEY,
+    label: 'Google Multi-Account Switcher (/u/N/)',
+    desc: 'Add account slot pill and /u command (shares local IndexedDB)',
+    defaultVal: false,
+    onChange: () => syncAccountBtnVisibility(),
+  });
+
+  Z.registerSlashCommand?.({
+    cmd: '/u',
+    arg: '[0..4]',
+    desc: 'Switch Google account slot (requires extension)',
+    handler: async ({ arg }) => {
+      if (!isEnabled()) {
+        Z.io?.showToast?.('Enable "Google Multi-Account Switcher (/u/N/)" in Settings > Extensions');
+        return;
+      }
+      if (/^[0-9]+$/.test(arg)) {
+        markAccountSwitchReopen();
+        location.href = buildAccountSlotUrl(arg);
+        return;
+      }
+      openAccountSwitcherModal();
+    },
+  });
+
+  Z.registerTopbarAction?.((ctx) => {
+    hostCtx = ctx;
+    if (!acctBtn) {
+      acctBtn = h('button', {
+        type: 'button',
+        className: 'cli-acct-pill',
+        title: 'Switch Google AI Studio account slot (/u/N/)',
+        'aria-label': 'Switch Google account',
+        onClick: (e) => {
+          e.stopPropagation();
+          openAccountSwitcherModal();
+        },
+      });
+    }
+    syncAccountBtn();
+    return isEnabled() ? acctBtn : null;
+  });
+
+  Z.on('features:changed', ({ key } = {}) => {
+    if (!key || key === EXT_KEY || key === 'enableBookmarks') syncAccountBtnVisibility();
+  });
+  Z.on('db:ready', () => {
+    syncAccountBtnVisibility();
+  });
+  Z.on('account:updated', () => {
+    if (isEnabled()) syncAccountBtn();
+  });
+  Z.on('ui:mounted', () => {
+    syncAccountBtnVisibility();
+    maybeAutoReopenAfterSwitch();
+  });
+
+  // Cover case where shell mounted before this extension loaded
+  if (Z.uiRefs?.toolbarGroupEl) {
+    hostCtx = {
+      tabsRightEl: Z.uiRefs.toolbarGroupEl,
+      exitBtn: Z.uiRefs.toolbarGroupEl.querySelector?.('.ais-re-exit-btn') || null,
+      bookmarksBtn: Z.uiRefs.bookmarksBtn || null,
+    };
+    syncAccountBtnVisibility();
+    maybeAutoReopenAfterSwitch();
+  }
+
+  if (Z.rpc) {
+    Z.rpc.buildAccountSlotUrl = buildAccountSlotUrl;
+    Z.rpc.buildSwitchAccountUrl = buildSwitchAccountUrl;
+  }
+
+  Z.extAccountSwitcher = {
+    buildAccountSlotUrl,
+    buildSwitchAccountUrl,
+    openAccountSwitcherModal,
+    markAccountSwitchReopen,
+    consumeAccountSwitchReopen,
+    syncAccountBtnVisibility,
+  };
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 12_ext_account_switcher.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 13_ext_dual_gen.js >>>>>>>>>>>>>>>>>>>>
+
+/* === EXTENSION MODULE 13: A|B DUAL GENERATION ===
+ * Personal-branch standalone extension. Registers via core extension hooks
+ * and Z.turnPairAdapter without modifying core/modules/00..11 or core/build.mjs.
+ */
+(() => {
+  'use strict';
+
+  const Z = window.__aisZero;
+  if (!Z || !Z.registerModule('13_ext_dual_gen', { name: 'A|B Dual Generation Extension' })) return;
+
+  const { h, makeSvg, ICONS, uid } = Z.dom;
+  const EXT_KEY = 'enableDualGen';
+
+  function injectStyles() {
+    if (document.getElementById('__zero_ext_dual_css')) return true;
+    const root = document.head || document.documentElement;
+    if (!root) return false;
+    const st = document.createElement('style');
+    st.id = '__zero_ext_dual_css';
+    st.textContent = `
+      .zs-turn-pair {
+        position: relative;
+        width: 100%;
+        min-width: 0;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 10px;
+        align-items: stretch;
+        contain: style;
+      }
+      .zs-turn-pair.is-placeholder { min-height: 76px; }
+      .zs-turn-pair.is-undecided {
+        padding: 5px;
+        border-radius: 6px;
+        border: 1px dashed rgba(158, 206, 106, 0.55);
+        background: rgba(158, 206, 106, 0.035);
+      }
+      .zs-turn-pair.is-nav-highlight {
+        outline: 2px solid #9ece6a;
+        outline-offset: 2px;
+        box-shadow: 0 0 18px rgba(158, 206, 106, 0.34);
+        border-radius: 6px;
+      }
+      .zs-turn-pair > .zs-turn {
+        height: 100%;
+        margin: 0;
+        border-color: var(--ais-border-soft, #3b4261);
+        background: var(--ais-surface, #1f2335);
+      }
+      .zs-turn-pair > .zs-turn.is-ab-winner {
+        border-color: rgba(158, 206, 106, 0.58) !important;
+        box-shadow: inset 0 2px 0 rgba(158, 206, 106, 0.68);
+      }
+      .zs-turn-pair > .zs-turn > .zs-author-row { padding-right: 40px; }
+      .zs-ab-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgba(122, 162, 247, 0.14);
+        color: var(--ais-accent, #7aa2f7);
+        border: 1px solid rgba(122, 162, 247, 0.32);
+      }
+      .zs-ab-pill.is-b {
+        background: rgba(187, 154, 247, 0.14);
+        color: #bb9af7;
+        border-color: rgba(187, 154, 247, 0.34);
+      }
+      .zs-ab-pick-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(158, 206, 106, 0.52);
+        background: rgba(158, 206, 106, 0.14);
+        color: #9ece6a;
+        cursor: pointer;
+        transition: background 0.13s, border-color 0.13s, color 0.13s;
+      }
+      .zs-ab-pick-btn:hover:not(:disabled) {
+        background: rgba(158, 206, 106, 0.28);
+        border-color: rgba(158, 206, 106, 0.85);
+        color: #e6faec;
+      }
+      .zs-ab-pick-btn.is-chosen {
+        background: rgba(158, 206, 106, 0.24);
+        border-color: #9ece6a;
+        color: #bdf4cb;
+      }
+      .zs-ab-pick-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .zs-dual-run-btn {
+        border-color: rgba(158, 206, 106, 0.52) !important;
+        background: rgba(158, 206, 106, 0.16) !important;
+        color: #9ece6a !important;
+        font-weight: 600;
+      }
+      .zs-dual-run-btn:hover:not(:disabled) {
+        background: rgba(158, 206, 106, 0.28) !important;
+        border-color: rgba(158, 206, 106, 0.78) !important;
+        color: #d6f7df !important;
+      }
+      .zs-pill-btn.is-ab-locked, .zs-dual-run-btn.is-ab-locked {
+        opacity: 0.52 !important;
+        border-color: rgba(224, 175, 104, 0.58) !important;
+        color: #e0af68 !important;
+        cursor: not-allowed !important;
+      }
+      @media (max-width: 960px) {
+        .zs-turn-pair { grid-template-columns: minmax(0, 1fr); }
+      }
+    `;
+    root.appendChild(st);
+    return true;
+  }
+
+  if (!injectStyles()) {
+    const mo = new MutationObserver(() => {
+      if (injectStyles()) mo.disconnect();
+    });
+    mo.observe(document, { childList: true, subtree: true });
+  }
+
+  function isEnabled() {
+    return typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled(EXT_KEY)
+      : Boolean(Z.db?.store?.prefs?.[EXT_KEY]);
+  }
+
+  function findFirstUndecidedAbGroup(messages) {
+    if (!Array.isArray(messages)) return null;
+    for (let i = 0; i < messages.length - 1; i++) {
+      const a = messages[i];
+      const b = messages[i + 1];
+      if (a && b && a.abGroupId && b.abGroupId === a.abGroupId && !a.hidden && !b.hidden) {
+        return a.abGroupId;
+      }
+    }
+    return null;
+  }
+
+  function findPairPartnerInMessages(m, idxHint, messages) {
+    if (!m?.abGroupId || !Array.isArray(messages)) return null;
+    if (idxHint + 1 < messages.length && messages[idxHint + 1]?.abGroupId === m.abGroupId && messages[idxHint + 1] !== m) {
+      return messages[idxHint + 1];
+    }
+    if (idxHint - 1 >= 0 && messages[idxHint - 1]?.abGroupId === m.abGroupId && messages[idxHint - 1] !== m) {
+      return messages[idxHint - 1];
+    }
+    return messages.find((x) => x && x.abGroupId === m.abGroupId && x.id !== m.id) || null;
+  }
+
+  function findPairSpanAt(messages, idx) {
+    const m = messages?.[idx];
+    if (!m || !m.abGroupId) return { start: idx, count: 1, paired: false };
+    if (idx > 0 && messages[idx - 1]?.abGroupId === m.abGroupId) return { start: idx - 1, count: 2, paired: true };
+    if (idx + 1 < messages.length && messages[idx + 1]?.abGroupId === m.abGroupId) return { start: idx, count: 2, paired: true };
+    return { start: idx, count: 1, paired: false };
+  }
+
+  function syncPairWrapperState(pairEl, msgs, msgById = null) {
+    if (!pairEl) return;
+    const idA = pairEl.dataset?.msgId;
+    const idB = pairEl.dataset?.pairBId;
+    const mA = msgById ? msgById.get(idA)?.m : msgs.find((x) => x && x.id === idA);
+    const mB = msgById ? msgById.get(idB)?.m : msgs.find((x) => x && x.id === idB);
+    const undecided = Boolean(mA && mB && !mA.hidden && !mB.hidden);
+    pairEl.classList.toggle('is-undecided', undecided);
+    const pairStreaming = Boolean(mA?.isStreaming || mB?.isStreaming);
+    const cards = pairEl.querySelectorAll(':scope > .zs-turn[data-msg-id]');
+    for (let k = 0; k < cards.length; k++) {
+      const card = cards[k];
+      const cid = card.dataset.msgId;
+      const self = cid === idA ? mA : (cid === idB ? mB : null);
+      const sib = cid === idA ? mB : (cid === idB ? mA : null);
+      const isWinner = Boolean(self && sib && !self.hidden && sib.hidden);
+      card.classList.toggle('is-ab-winner', isWinner);
+      const pickBtn = card.querySelector('.zs-ab-pick-btn');
+      if (pickBtn) {
+        pickBtn.classList.toggle('is-chosen', isWinner);
+        pickBtn.disabled = pairStreaming;
+        pickBtn.textContent = isWinner ? 'Chosen \u2713' : 'Choose';
+        pickBtn.title = isWinner
+          ? 'Selected variant (included in model context)'
+          : 'Choose this variant and hide the other from context';
+      }
+    }
+  }
+
+  function chooseDualVariant(msgId) {
+    const chat = Z.db?.getActiveChat?.();
+    const msgs = Z.db?.getActiveMessages?.() || [];
+    if (!chat || !msgId) return false;
+    const m = msgs.find((x) => x && x.id === msgId);
+    if (!m || !m.abGroupId) return false;
+    const sib = msgs.find((x) => x && x.abGroupId === m.abGroupId && x.id !== m.id);
+    if (!sib || m.isStreaming || sib.isStreaming) return false;
+    m.hidden = false;
+    sib.hidden = true;
+    Z.db.markChatDirty(chat.id);
+    Z.turns?.syncTurnContextStates?.();
+    Z.emit('rpc:status');
+    return true;
+  }
+
+  function buildPlaceholderTurnPair(mA, mB, exactH = null) {
+    const chatId = Z.db?.getActiveChat?.()?.id;
+    const cachedH = exactH || Z.perf?.getMeasuredTurnHeight?.(chatId, mA.id) || 0;
+    let styleAttr;
+    if (cachedH > 0) {
+      styleAttr = `height:${cachedH}px; min-height:${cachedH}px; overflow:hidden;`;
+    } else {
+      const est = Z.turns?.estimateTurnHeightForPlaceholder || (() => 76);
+      const estH = Math.max(est(mA, 58), est(mB, 58));
+      styleAttr = `min-height:${estH}px;`;
+    }
+    const undecided = !mA.hidden && !mB.hidden;
+    const makePhCol = (m, label) => h('div', {
+      className: `zs-turn role-${m.role} is-placeholder${m.hidden ? ' is-hidden-ctx' : ''}`,
+      'data-msg-id': m.id,
+    },
+      h('div', { className: 'zs-author-row' },
+        h('span', { className: `zs-ab-pill${label === 'B' ? ' is-b' : ''}`, textContent: label }),
+        h('span', { className: 'zs-author-name', textContent: 'Model' }),
+        h('span', { className: 'zs-turn-time', textContent: `${(m.text || '').length.toLocaleString('en-US')} ch` })
+      )
+    );
+    return h('div', {
+      className: `zs-turn-pair is-placeholder${undecided ? ' is-undecided' : ''}`,
+      'data-ab-group': mA.abGroupId || '',
+      'data-msg-id': mA.id,
+      'data-pair-b-id': mB.id,
+      'data-zs-placeholder': '1',
+      style: styleAttr,
+    }, makePhCol(mA, mA.abSide || 'A'), makePhCol(mB, mB.abSide || 'B'));
+  }
+
+  function buildTurnPair(mA, mB, idxA, chat, messages) {
+    const idxB = (idxA + 1 < messages.length && messages[idxA + 1] === mB) ? idxA + 1 : messages.indexOf(mB);
+    const cardA = Z.turns.buildTurnCard(mA, idxA, chat, messages);
+    const cardB = Z.turns.buildTurnCard(mB, idxB, chat, messages);
+    const undecided = !mA.hidden && !mB.hidden;
+    return h('div', {
+      className: `zs-turn-pair${undecided ? ' is-undecided' : ''}`,
+      'data-ab-group': mA.abGroupId || '',
+      'data-msg-id': mA.id,
+      'data-pair-b-id': mB.id,
+    }, cardA, cardB);
+  }
+
+  function appendTurnPair(mA, mB) {
+    const chat = Z.db?.getActiveChat?.();
+    const msgs = Z.db?.getActiveMessages?.() || [];
+    const chatCol = Z.uiRefs?.chatCol;
+    if (!chat || !chatCol || !mA || !mB) return null;
+    const empty = chatCol.querySelector('.zs-empty-state');
+    if (empty) empty.remove();
+    const idxA = msgs.indexOf(mA);
+    const pairNode = buildTurnPair(mA, mB, idxA >= 0 ? idxA : Math.max(0, msgs.length - 2), chat, msgs);
+    chatCol.appendChild(pairNode);
+    const sc = Z.uiRefs?.scroller;
+    if (sc) sc.scrollTop = sc.scrollHeight;
+    Z.perf?.scheduleSyncWindows?.();
+    Z.minimap?.scheduleUpdate?.();
+    Z.turns?.schedulePinnedSubheads?.();
+    Z.tokens?.scheduleVisualSync?.();
+    return pairNode;
+  }
+
+  function notifyUndecidedDualPair(grpId) {
+    const sc = Z.uiRefs?.scroller;
+    const col = Z.uiRefs?.chatCol;
+    if (!sc || !col || !grpId) return false;
+    let pairEl = col.querySelector(`.zs-turn-pair[data-ab-group="${grpId}"]`);
+    if (pairEl) {
+      sc.scrollTop = Math.max(0, pairEl.offsetTop - 22);
+      Z.perf?.syncBidirectionalTurnWindow?.();
+      pairEl = col.querySelector(`.zs-turn-pair[data-ab-group="${grpId}"]`) || pairEl;
+      if (pairEl.dataset?.zsPlaceholder === '1' && Z.turns?.hydrateTurnEl) {
+        pairEl = Z.turns.hydrateTurnEl(pairEl) || pairEl;
+      }
+      sc.scrollTop = Math.max(0, pairEl.offsetTop - 22);
+      Z.perf?.syncBidirectionalTurnWindow?.();
+      Z.minimap?.updateLayout?.(false);
+      Z.turns?.syncPinnedSubheads?.();
+      Z.ui?.syncJumpBottomBtn?.();
+      pairEl.classList.remove('is-nav-highlight');
+      void pairEl.offsetWidth;
+      pairEl.classList.add('is-nav-highlight');
+      setTimeout(() => pairEl.classList?.remove('is-nav-highlight'), 1350);
+    }
+    Z.io?.showToast?.('Choose variant A or B before sending the next message');
+    return Boolean(pairEl);
+  }
+
+  async function runDualGeneration(sliceEndIdx = null, opts = null) {
+    if (!Z.rpc?.runGenerationCore) return null;
+    return Z.rpc.runGenerationCore({
+      sliceEndIdx,
+      dual: true,
+      allowWhenUndecided: Boolean(opts?.allowWhenUndecided),
+      createTargets: ({ makeFreshModelMsg, messages, chat, sliceEndIdx: sIdx, targetChatId }) => {
+        const abGroupId = uid('ab');
+        const mA = makeFreshModelMsg({ abGroupId, abSide: 'A', isDualGen: true });
+        const mB = makeFreshModelMsg({ abGroupId, abSide: 'B', isDualGen: true });
+        const subJobs = [
+          { stream: null, modelMsg: mA, sideLabel: 'A', cancelled: false, incomingImgPromises: [], hadErr: false, done: false },
+          { stream: null, modelMsg: mB, sideLabel: 'B', cancelled: false, incomingImgPromises: [], hadErr: false, done: false },
+        ];
+        if (sIdx !== null) {
+          messages.splice(sIdx + 1, 0, mA, mB);
+          chat.updatedAt = Date.now();
+          chat.messageCount = messages.length;
+          Z.db.markChatDirty(targetChatId);
+          if (Z.db.store.prefs.activeChatId === targetChatId) Z.emit('chat:render');
+        } else {
+          messages.push(mA, mB);
+          chat.updatedAt = Date.now();
+          chat.messageCount = messages.length;
+          Z.db.markChatDirty(targetChatId);
+          if (Z.uiRefs?.chatCol?.querySelector('.zs-turn, .zs-turn-pair') && Z.db.store.prefs.activeChatId === targetChatId) {
+            appendTurnPair(mA, mB);
+          } else if (Z.db.store.prefs.activeChatId === targetChatId) {
+            Z.emit('chat:render');
+          }
+        }
+        return { subJobs, isMulti: true };
+      },
+    });
+  }
+
+  function rerunDualTurn(idx) {
+    const chat = Z.db?.getActiveChat?.();
+    const messages = Z.db?.getActiveMessages?.() || [];
+    const m = messages[idx];
+    if (!m || !chat || Z.rpc?.isChatGenerating?.(chat.id)) return;
+    if (m.role === 'model') {
+      const span = findPairSpanAt(messages, idx);
+      if (span.start <= 0) return;
+      messages.splice(span.start, span.count);
+      Z.db.markChatDirty(chat.id);
+      runDualGeneration(span.start - 1, { allowWhenUndecided: true });
+    } else {
+      if (idx + 1 < messages.length && messages[idx + 1].role === 'model') {
+        const span = findPairSpanAt(messages, idx + 1);
+        messages.splice(idx + 1, span.count);
+        Z.db.markChatDirty(chat.id);
+      }
+      runDualGeneration(idx, { allowWhenUndecided: true });
+    }
+  }
+
+  async function requestRerunDualTurn(idx, messages) {
+    const activeChat = Z.db?.getActiveChat?.();
+    if (Z.rpc?.isChatGenerating?.(activeChat?.id)) return;
+    const m = messages[idx];
+    const span = m?.abGroupId ? findPairSpanAt(messages, idx) : { start: idx, count: 1 };
+    const checkIdx = (m?.role !== 'user') ? (span.start + span.count - 1) : idx;
+    if (m?.role !== 'user' && Z.turns?.isAboveLastModel?.(messages, checkIdx)) {
+      const ok = await Z.confirm({
+        title: 'Regenerate dual A|B?',
+        message: 'This model response is above the last model turn. Regenerate both A and B variants?',
+        confirmLabel: 'Regenerate A|B',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    rerunDualTurn(idx);
+  }
+
+  const adapter = {
+    groupMessages(messages) {
+      const out = [];
+      for (let i = 0; i < messages.length; i++) {
+        const m = messages[i];
+        if (!m) continue;
+        const next = (i + 1 < messages.length) ? messages[i + 1] : null;
+        if (m.abGroupId && next && next.abGroupId === m.abGroupId) {
+          out.push({ type: 'pair', mA: m, mB: next, idxA: i });
+          i++;
+        } else {
+          out.push({ type: 'single', m, idx: i });
+        }
+      }
+      return out;
+    },
+    buildPair: buildTurnPair,
+    buildPlaceholderPair: buildPlaceholderTurnPair,
+    hydratePair(el, idx, chat, msgs) {
+      const pairBId = el.dataset?.pairBId;
+      if (!pairBId) return null;
+      const mB = msgs.find((x) => x && x.id === pairBId);
+      if (!mB) return null;
+      const freshPair = buildTurnPair(msgs[idx], mB, idx, chat, msgs);
+      el.replaceWith(freshPair);
+      Z.ui?.reapplyActiveFindOnNode?.(freshPair);
+      return freshPair;
+    },
+    decorateCard(card, { msg: m, idx, messages, authorRow, roleNameEl }) {
+      if (!m?.abGroupId || !authorRow) return;
+      const abPartner = findPairPartnerInMessages(m, idx, messages);
+      const isAbWinner = Boolean(abPartner && !m.hidden && abPartner.hidden);
+      card.classList.toggle('is-ab-winner', isAbWinner);
+      card.dataset.roleSwapLocked = '1';
+      if (roleNameEl) roleNameEl.title = 'Dual comparison variant';
+      const abPillEl = h('span', { className: `zs-ab-pill${m.abSide === 'B' ? ' is-b' : ''}`, textContent: m.abSide || 'A' });
+      authorRow.insertBefore(abPillEl, authorRow.firstChild || null);
+      if (abPartner) {
+        const abPickBtnEl = h('button', {
+          type: 'button',
+          className: 'zs-ab-pick-btn' + (isAbWinner ? ' is-chosen' : ''),
+          disabled: Boolean(m.isStreaming || abPartner.isStreaming),
+          title: isAbWinner
+            ? 'Selected variant (included in model context)'
+            : 'Choose this variant and hide the other from context',
+          textContent: isAbWinner ? 'Chosen \u2713' : 'Choose',
+          onClick: () => chooseDualVariant(m.id),
+        });
+        authorRow.appendChild(abPickBtnEl);
+      }
+    },
+    syncGenerating(chatCol, streamingSet, isGenerating) {
+      for (const el of chatCol.querySelectorAll('.zs-turn[data-msg-id]')) {
+        el.querySelectorAll('.zs-act-btn[data-act="rerunAb"]').forEach((b) => {
+          b.disabled = isGenerating;
+        });
+      }
+      for (const pairEl of chatCol.querySelectorAll('.zs-turn-pair[data-msg-id]')) {
+        const idA = pairEl.dataset.msgId || '';
+        const idB = pairEl.dataset.pairBId || '';
+        const pairStreaming = streamingSet.has(idA) || streamingSet.has(idB);
+        pairEl.querySelectorAll('.zs-ab-pick-btn').forEach((b) => {
+          b.disabled = pairStreaming;
+        });
+      }
+    },
+    syncPairWrapper: syncPairWrapperState,
+    onDeleteTurn(m, _card, chat, messages, pairHost) {
+      const oldGrp = m.abGroupId || '';
+      const liveIdx = messages.indexOf(m);
+      if (liveIdx >= 0) messages.splice(liveIdx, 1);
+      const sib = oldGrp ? messages.find((x) => x && x.abGroupId === oldGrp) : null;
+      if (sib) {
+        delete sib.abGroupId;
+        delete sib.abSide;
+        delete sib.isDualGen;
+      }
+      chat.messageCount = messages.length;
+      Z.db.markChatDirty(chat.id);
+      if (pairHost && sib) {
+        Z.perf?.invalidateTurnHeight?.(chat.id, pairHost.dataset?.msgId || m.id);
+        const sibIdx = messages.indexOf(sib);
+        const singleCard = Z.turns.buildTurnCard(sib, sibIdx >= 0 ? sibIdx : 0, chat, messages);
+        pairHost.replaceWith(singleCard);
+      } else if (pairHost) {
+        pairHost.remove();
+      }
+      return true;
+    },
+    findUndecidedGroup: findFirstUndecidedAbGroup,
+    notifyUndecided: notifyUndecidedDualPair,
+    getSkipIdsForReplace(messages, repMsg) {
+      if (!repMsg?.abGroupId) return null;
+      const set = new Set();
+      for (const x of messages) {
+        if (x && x.abGroupId === repMsg.abGroupId) set.add(x.id);
+      }
+      return set;
+    },
+    findSpanAt: findPairSpanAt,
+    isSameGroup(a, b) {
+      return Boolean(a?.abGroupId && b?.abGroupId === a.abGroupId);
+    },
+    collectMinimapPair(m, next, el, items) {
+      if (!m?.abGroupId || !next || next.abGroupId !== m.abGroupId) return false;
+      const mA = m;
+      const mB = next;
+      const lenA = (mA.text || '').length;
+      const lenB = (mB.text || '').length;
+      const primary = (mA.hidden && !mB.hidden) ? mB : ((mB.hidden && !mA.hidden) ? mA : (lenB > lenA ? mB : mA));
+      const maxEst = Math.max(40, Math.max(lenA, lenB) * 0.6);
+      const rStart = el ? el.offsetTop : (items.length ? items[items.length - 1].rEnd + 6 : 0);
+      const rSpan = el ? Math.max(40, el.offsetHeight) : maxEst;
+      const attsA = Array.isArray(mA.attachments) ? mA.attachments.filter(Boolean) : [];
+      const attsB = Array.isArray(mB.attachments) ? mB.attachments.filter(Boolean) : [];
+      const atts = (attsA.length || attsB.length) ? [...attsA, ...attsB] : [];
+      items.push({
+        id: mA.id,
+        role: 'model',
+        text: primary.text || '',
+        hidden: Boolean(mA.hidden && mB.hidden),
+        shielded: Boolean((mA.shielded && !mA.hidden) || (mB.shielded && !mB.hidden)),
+        hasFiles: atts.length > 0,
+        atts,
+        isDual: true,
+        undecided: Boolean(!mA.hidden && !mB.hidden),
+        winnerSide: (mB.hidden && !mA.hidden) ? 'A' : ((mA.hidden && !mB.hidden) ? 'B' : ''),
+        rStart,
+        rEnd: rStart + rSpan,
+        span: rSpan,
+      });
+      return true;
+    },
+    formatMinimapRole(s) {
+      if (!s?.isDual) return null;
+      return s.winnerSide ? `Model A|B (${s.winnerSide}\u2713)` : 'Model A|B (Pick)';
+    },
+  };
+
+  let dualSendBtn = null;
+  let compCtx = null;
+
+  function syncDualButtons(generating = false, msgs = null) {
+    const activeMsgs = Array.isArray(msgs) ? msgs : (Z.db?.getActiveMessages?.() || []);
+    const undecidedGrp = !generating ? findFirstUndecidedAbGroup(activeMsgs) : null;
+    const lockedAb = Boolean(undecidedGrp);
+
+    const sendBtn = compCtx?.sendBtn || Z.uiRefs?.sendBtn;
+    if (sendBtn && !generating) {
+      sendBtn.classList.toggle('is-ab-locked', lockedAb);
+      sendBtn.dataset.abLocked = lockedAb ? '1' : '0';
+      sendBtn.setAttribute('aria-disabled', lockedAb ? 'true' : 'false');
+      sendBtn.title = lockedAb
+        ? 'Choose variant A or B first (click to scroll to undecided pair)'
+        : 'Run single response (Enter)';
+    }
+
+    if (!dualSendBtn || !compCtx?.composerBarEl) return;
+    if (isEnabled()) {
+      if (!dualSendBtn.isConnected && sendBtn) {
+        compCtx.composerBarEl.insertBefore(dualSendBtn, sendBtn);
+      }
+      dualSendBtn.style.display = generating ? 'none' : '';
+      dualSendBtn.classList.toggle('is-ab-locked', lockedAb);
+      dualSendBtn.dataset.abLocked = lockedAb ? '1' : '0';
+      dualSendBtn.setAttribute('aria-disabled', lockedAb ? 'true' : 'false');
+      dualSendBtn.title = lockedAb
+        ? 'Choose variant A or B first (click to scroll to undecided pair)'
+        : 'Generate 2 parallel responses side-by-side (A | B)';
+    } else if (dualSendBtn.isConnected) {
+      dualSendBtn.remove();
+    }
+  }
+
+  Z.registerTurnPairAdapter?.(adapter);
+
+  Z.registerSettingsExtension?.({
+    key: EXT_KEY,
+    label: 'A|B Dual Generation',
+    desc: 'Side-by-side parallel response comparison (x2 button)',
+    defaultVal: false,
+    onChange: () => {
+      syncDualButtons();
+      Z.ui?.renderChatMessages?.();
+    },
+  });
+
+  Z.registerComposerAction?.((ctx) => {
+    compCtx = ctx;
+    if (!dualSendBtn) {
+      dualSendBtn = h('button', {
+        type: 'button',
+        className: 'zs-pill-btn zs-dual-run-btn',
+        title: 'Generate 2 parallel responses side-by-side (A | B)',
+        onClick: () => runDualGeneration(null),
+      }, makeSvg(ICONS.split, 14), 'x2');
+    }
+    if (Z.uiRefs) Z.uiRefs.dualSendBtn = dualSendBtn;
+    return isEnabled() ? dualSendBtn : null;
+  }, { slot: 'beforeSend' });
+
+  Z.registerTurnAction?.(({ idx, chat, messages }) => {
+    if (!isEnabled()) return null;
+    const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(chat?.id));
+    return h('button', {
+      type: 'button',
+      'data-act': 'rerunAb',
+      className: 'zs-act-btn',
+      title: 'Regenerate dual A|B split from here',
+      disabled: isGenerating,
+      onClick: () => requestRerunDualTurn(idx, messages),
+    }, makeSvg(ICONS.split, 15));
+  });
+
+  Z.on('composer:buttonsUpdated', ({ generating, msgs } = {}) => {
+    syncDualButtons(Boolean(generating), msgs);
+  });
+  Z.on('features:changed', ({ key } = {}) => {
+    if (!key || key === EXT_KEY) {
+      syncDualButtons();
+      if (key === EXT_KEY) Z.ui?.renderChatMessages?.();
+    }
+  });
+  Z.on('db:ready', () => syncDualButtons());
+
+  if (Z.uiRefs?.composerBarEl && Z.uiRefs?.sendBtn) {
+    compCtx = { composerBarEl: Z.uiRefs.composerBarEl, sendBtn: Z.uiRefs.sendBtn };
+    if (!dualSendBtn) {
+      dualSendBtn = h('button', {
+        type: 'button',
+        className: 'zs-pill-btn zs-dual-run-btn',
+        title: 'Generate 2 parallel responses side-by-side (A | B)',
+        onClick: () => runDualGeneration(null),
+      }, makeSvg(ICONS.split, 14), 'x2');
+    }
+    Z.uiRefs.dualSendBtn = dualSendBtn;
+    syncDualButtons();
+  }
+
+  if (Z.rpc) {
+    Z.rpc.runDualGeneration = runDualGeneration;
+    Z.rpc.rerunDualTurn = rerunDualTurn;
+    Z.rpc.findFirstUndecidedAbGroup = findFirstUndecidedAbGroup;
+  }
+
+  Z.extDualGen = {
+    findFirstUndecidedAbGroup,
+    chooseDualVariant,
+    runDualGeneration,
+    rerunDualTurn,
+    buildTurnPair,
+    buildPlaceholderTurnPair,
+    appendTurnPair,
+    notifyUndecidedDualPair,
+  };
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 13_ext_dual_gen.js <<<<<<<<<<<<<<<<<<<<
