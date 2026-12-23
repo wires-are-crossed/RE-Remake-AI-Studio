@@ -2,7 +2,8 @@
 .local/
 
 # Build / runtime artifacts
-dist/
+dist/*
+!dist/RE-Remake_for_AI_Studio.user.js
 logs/
 
 # Binaries & archives

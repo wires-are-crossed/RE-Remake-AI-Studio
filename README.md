@@ -6,7 +6,7 @@ Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm works
 > [!WARNING]
 > **Unofficial / Noncommercial Disclaimer**: This is an unofficial community userscript not affiliated with Google. It interacts with Google AI Studio's browser-side RPC and Google Drive APIs using your active browser session—use at your own risk under Google's Terms of Service. Licensed strictly for **noncommercial use** under `PolyForm-Noncommercial-1.0.0`.
 
-![RE-Remake v0.8.0 Neofetch boot screen](docs/images/02_current_boot.png)
+![RE-Remake v0.1.0 Neofetch boot screen](docs/images/02_current_boot.png)
 
 *Screenshots below are captured in the local Trusted-Types mock harness (`en-US`).*
 
@@ -30,18 +30,10 @@ Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm works
 
 ## Install
 
-### Option 1: GitHub Release (Recommended)
-1. Download `RE-Remake_for_AI_Studio.user.js` from [GitHub Releases](https://github.com/wires-are-crossed/RE-Remake-AI-Studio/releases).
-2. Open or drag it into Tampermonkey / Violentmonkey and confirm installation.
+1. Install a userscript manager: [Tampermonkey](https://www.tampermonkey.net/) (or [Violentmonkey](https://violentmonkey.github.io/))
+2. **[Click here to install `RE-Remake_for_AI_Studio.user.js`](https://github.com/wires-are-crossed/RE-Remake-AI-Studio/raw/main/dist/RE-Remake_for_AI_Studio.user.js)**
 
-### Option 2: Build from Source
-Requires **Node.js** (standard library only; zero `npm` dependencies):
-
-```powershell
-node core/build.mjs
-```
-
-Output is written to `dist/RE-Remake_for_AI_Studio.user.js`.
+*(Optional — rebuild from `core/` with Node.js, zero dependencies: `node core/build.mjs`)*
 
 ## Project Layout
 
@@ -52,7 +44,7 @@ RE-Remake-AI-Studio/
 +-- LICENSE.txt                      # PolyForm-Noncommercial-1.0.0 + Required Notice
 +-- README.md
 +-- .gitattributes                   # LF on docs/JS, CRLF on .bat/.cmd/.ps1
-+-- .gitignore                       # Ignores .local/, dist/, logs/
++-- .gitignore                       # Ignores .local/ and logs/
 +-- core/
 |   +-- build.mjs                    # Zero-dep ESM bundler with extension auto-discovery
 |   +-- header.js                    # ==UserScript== metadata + verbatim license
@@ -65,7 +57,7 @@ RE-Remake-AI-Studio/
 |   +-- test_idb_and_prefs.mjs       # Isolated IDB, migration & CLI shell tests
 |   +-- test_rpc_engine.mjs          # ListModels, CountTokens, WAA & Run Settings tests
 |   \-- Verify-Project.ps1           # Hygiene, EOL, encoding & AST verification
-\-- dist/                            # Generated bundle (gitignored)
+\-- dist/RE-Remake_for_AI_Studio.user.js  # Built userscript (1-click install)
 ```
 
 ## Verify
@@ -80,6 +72,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tests\Verify-Project.ps
 ## Status & License
 
 - **Unit & Local Mock E2E**: **PASS** (`21/21` Node tests, `check_invariants.mjs --strict-no-cyrillic`, Headless Chrome Trusted-Types `S0`–`S5`, `Verify-Project.ps1 -Normalize`).
-- **Live Google AI Studio (`v0.8.0`)**: **UNTESTED / re-verification pending** (pre-refactor `v0.7.0-exp.1` core UI and Drive flows were previously validated live; final `v0.8.0` RPC/WAA/`● Ready` matrix remains unverified in live Tampermonkey).
+- **Live Google AI Studio (`v0.1.0`)**: **UNTESTED / re-verification pending** (pre-refactor `v0.7.0-exp.1` core UI and Drive flows were previously validated live; final `v0.1.0` RPC/WAA/`● Ready` matrix remains unverified in live Tampermonkey).
 - **License**: `PolyForm-Noncommercial-1.0.0` (see [LICENSE.txt](LICENSE.txt)).
 - `Required Notice: Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014 (https://github.com/darthalex2014/Remake-For-Ai-Studio)`

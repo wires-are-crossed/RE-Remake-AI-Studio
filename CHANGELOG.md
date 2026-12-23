@@ -4,12 +4,13 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
-## [0.8.0] - 2026-12-24
+## [0.1.0] - 2026-12-24 (Initial Public Release)
 
 ### Added
-- **Release Docs & Internal Screenshots (`README.md`, `docs/images/`, `docs/personal/`)**:
-  - Refreshed `README.md` with concise English overview, unofficial/ToS/noncommercial disclaimer, install/build steps, and 7 freshly captured `en-US` mock-harness screenshots (`docs/images/`).
-  - Added compact `docs/personal/README.md` and 2 `en-US` screenshots (`docs/personal/images/`) documenting the optional `personal` branch extensions (`12_ext_account_switcher.js`, `13_ext_dual_gen.js`).
+- **Release Docs, Tracked Bundle & Internal Screenshots (`README.md`, `dist/RE-Remake_for_AI_Studio.user.js`, `docs/images/`, `docs/personal/`)**:
+  - Set initial public version to `0.1.0`, tracked `dist/RE-Remake_for_AI_Studio.user.js` directly in Git (`.gitignore` exception) for 1-click Tampermonkey raw-URL installation on both `main` and `personal`, and removed GitHub Releases packaging.
+  - Refreshed `README.md` with concise English overview, unofficial/ToS/noncommercial disclaimer, 1-click install link, and 7 freshly captured `en-US` mock-harness screenshots (`docs/images/`).
+  - Added compact `docs/personal/README.md` (differences from `main`, 1-click `personal` install link, and 2 `en-US` screenshots under `docs/personal/images/`).
 - **Footer Session Ready Probe (`● Ready` / `● Warming` / `● Error`) & `/ready` (`/status`) Command (`core/modules/03_rpc_engine.js`, `core/modules/07d_cli_shell_ui.js`, `core/modules/01_css_themes.js`)**:
   - Restored the interactive WAA session warmup/readiness indicator at the right edge of the bottom footer status bar using plain status labels (`Ready` / `Warming` / `Error`) with technical WAA details in the hover tooltip.
   - Added `Z.rpc.probeSessionReady()` and `/ready` (alias `/status`) to probe the WAA token on demand, clear stale errors once warm, and trigger `fetchModels()` if the model list is empty.
@@ -118,7 +119,7 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
-## [v0.1.0] - 2026-12-18 (Project Foundation)
+## [0.0.1] - 2026-12-18 (Project Foundation)
 
 ### Added
 - Initialized Dual-Zone Profile A structure (`Public Root` + gitignored `.local/`), `.gitattributes`, `.gitignore`, `AGENTS.md`, `README.md`, `docs/REFERENCES.md`, and `tests/Verify-Project.ps1`.
