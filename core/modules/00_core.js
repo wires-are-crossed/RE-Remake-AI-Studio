@@ -416,7 +416,6 @@
     uiState: {
       workspaceOpen: false,
       activeTab: 'current',
-      sidebarOpen: false,
       sessionsSource: 'all',
       editingTurnId: null,
       editingPromptId: null,

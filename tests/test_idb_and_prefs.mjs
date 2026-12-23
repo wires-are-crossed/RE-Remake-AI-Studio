@@ -440,6 +440,7 @@ function matchesSimpleSelector(el, sel) {
 function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, withIo = false, initialPathname = '', mountNativeShell = false } = {}) {
   const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
   const localMap = new Map();
+  const sessionMap = new Map();
   const docListeners = new Map();
   const winListeners = new Map();
   const body = new MockElement('body');
@@ -625,9 +626,9 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
       removeItem: (k) => { localMap.delete(k); },
     },
     sessionStorage: {
-      getItem: () => null,
-      setItem() {},
-      removeItem() {},
+      getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+      setItem: (k, v) => { sessionMap.set(k, String(v)); },
+      removeItem: (k) => { sessionMap.delete(k); },
     },
     navigator: {},
     document: mockDocument,
@@ -845,7 +846,6 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal(prefs.enableCommandPalette, false);
   assert.equal(prefs.enableAccountSwitcher, false);
   assert.equal(prefs.monospaceProse, false);
-  assert.equal(prefs.cliSidebarOpen, false);
   assert.deepEqual(Array.from(prefs.stopSequences || []), []);
   assert.equal(prefs.themeId, 'tokyo-night');
   assert.equal(prefs.runSettingsCollapsed, false);
@@ -966,7 +966,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ctrl+B / Alt+Shift+F), Tab focus guard, Alt+1..4, slash commands, Sessions Drive view, Prompts 2-pane, Settings stop sequences & extensions', async () => {
+test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed header, unclipped scroller, no sidebar, clean prompts, /exit & /ais, account reopen flag', async () => {
   const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withIo: true });
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 15));
@@ -978,7 +978,7 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ct
     return prevented;
   };
 
-  // Bare-DOM boots open on Current tab with 4 tabs & Tokyo Night Default palette
+  // Bare-DOM boots open on Current tab with 4 tabs & Tokyo Night Storm (#1a1b26 canvas)
   const zeroRoot = h.documentElement.querySelector('#__zero_root');
   const portalEl = h.documentElement.querySelector('#__zero_portal');
   assert.equal(h.Z.uiState.workspaceOpen, true);
@@ -992,21 +992,34 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ct
   assert.equal(zeroRoot.querySelector('.ais-re-exit-btn')?.textContent, '\u2190 AI Studio');
   assert.equal(/remake for ai studio|alex\(god\)|wyccstreams|telegram|60fps/i.test(zeroRoot.textContent), false);
 
-  // Quick sidebar defaults closed; Ctrl+B and Alt+Shift+F toggle it
-  const leftRail = zeroRoot.querySelector('#__zero_left_rail');
-  assert.ok(leftRail);
-  assert.equal(leftRail.classList.contains('collapsed'), true);
-  dispatchWinKey({ ctrlKey: true, key: 'b', code: 'KeyB' });
-  assert.equal(h.Z.uiState.sidebarOpen, true);
-  assert.equal(leftRail.classList.contains('collapsed'), false);
-  dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' });
-  assert.equal(h.Z.uiState.sidebarOpen, false);
-  assert.equal(leftRail.classList.contains('collapsed'), true);
+  // Quick sidebar removed; Sessions tab filter bar exposes + New and Import
+  assert.equal(zeroRoot.querySelector('#__zero_left_rail'), null);
+  assert.equal(h.Z.uiRefs.chatsListBox, null);
+  assert.equal(/open sidebar|hide sidebar/i.test(zeroRoot.querySelector('.cli-footer-bar')?.textContent || ''), false);
 
-  // Session box is a sibling BEFORE chatCol inside scroller (never inside chatCol)
+  // Footer hides Temp: and exposes tier-colored Think: chip
+  const footerBar = zeroRoot.querySelector('.cli-footer-bar');
+  assert.equal(footerBar.textContent.includes('Temp:'), false);
+  const thinkChip = footerBar.querySelector('.cli-fb-think');
+  assert.ok(thinkChip);
+  assert.ok(thinkChip.dataset.thinkTier);
+
+  // Fixed slim session sub-bar sits ABOVE .zs-chat-stage, and .zs-scroller holds ONLY chatCol
+  const currentMain = zeroRoot.querySelector('.cli-current-main');
+  assert.ok(currentMain.children[0].classList.contains('cli-session-subbar'));
+  assert.ok(currentMain.children[1].classList.contains('zs-chat-stage'));
   const scroller = zeroRoot.querySelector('.zs-scroller');
-  assert.ok(scroller.children[0].classList.contains('cli-session-box'));
-  assert.equal(scroller.children[1], h.Z.uiRefs.chatCol);
+  assert.equal(scroller.children.length, 1);
+  assert.equal(scroller.children[0], h.Z.uiRefs.chatCol);
+
+  // Neofetch boot banner on empty chat renders Google / AI Studio ASCII + remake@google-ai-studio + /exit
+  const neo = h.Z.uiRefs.chatCol.querySelector('.cli-neofetch');
+  assert.ok(neo);
+  assert.ok(neo.querySelector('.cli-neo-ascii-top')?.textContent?.includes('___'));
+  assert.ok(neo.querySelector('.cli-neo-ascii-bot')?.textContent?.includes('/_\\'));
+  assert.ok(neo.textContent.includes('remake@google-ai-studio'));
+  assert.ok(neo.textContent.includes('/exit'));
+  assert.equal(neo.querySelectorAll('.cli-neo-sw').length, 16);
 
   // Tab focus guard: blocked inside TEXTAREA/INPUT, works when focused outside inputs
   h.ctx.document.activeElement = h.Z.uiRefs.composerTa;
@@ -1022,16 +1035,25 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ct
   assert.equal(h.Z.uiState.settingsOpen, true);
   dispatchWinKey({ altKey: true, key: '3' });
   assert.equal(h.Z.uiState.activeTab, 'prompts');
+  assert.equal(portalEl.querySelector('.zs-side-preview')?.classList?.contains('visible'), false);
   dispatchWinKey({ altKey: true, key: '1' });
   assert.equal(h.Z.uiState.activeTab, 'current');
 
-  // Slash commands execute cleanly
+  // Slash commands execute cleanly; both /exit and /ais close workspace
   await h.Z.ui.runSlashCommand('/temp 0.4');
   assert.equal(h.Z.db.store.prefs.temperature, 0.4);
   await h.Z.ui.runSlashCommand('/sessions');
   assert.equal(h.Z.uiState.activeTab, 'sessions');
   await h.Z.ui.runSlashCommand('/settings');
   assert.equal(h.Z.uiState.activeTab, 'settings');
+  await h.Z.ui.runSlashCommand('/exit');
+  assert.equal(h.Z.uiState.workspaceOpen, false);
+  h.Z.ui.openWorkspace();
+  assert.equal(h.Z.uiState.workspaceOpen, true);
+  await h.Z.ui.runSlashCommand('/ais');
+  assert.equal(h.Z.uiState.workspaceOpen, false);
+  h.Z.ui.openWorkspace();
+  dispatchWinKey({ altKey: true, key: '4' });
 
   // Settings tab: Extensions default OFF, Account Switcher pill hidden until enabled
   assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
@@ -1086,6 +1108,32 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night #1a1b26, default-closed sidebar (Ct
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyR', key: 'R' });
   assert.equal(h.Z.uiState.workspaceOpen, true);
   assert.equal(zeroRoot.classList.contains('ais-re-hidden'), false);
+});
+
+test('CP 6-4 (H): Account switcher one-shot sessionStorage reopen flag auto-reopens workspace and clears immediately', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    initialPathname: '/u/1/prompts/new_chat',
+    mountNativeShell: true,
+  });
+  await h.Z.db.initDb();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(h.Z.uiState.workspaceOpen, false);
+
+  // Fresh flag within 30s TTL auto-reopens once and clears immediately
+  h.ctx.sessionStorage.setItem('__ais_reremake_reopen_once_v1', JSON.stringify({ ts: Date.now() }));
+  h.Z.ui.mountUi();
+  assert.equal(h.Z.uiState.workspaceOpen, true);
+  assert.equal(h.ctx.sessionStorage.getItem('__ais_reremake_reopen_once_v1'), null);
+
+  // Stale flag (>30s) must NOT auto-open and must be cleared
+  h.ctx.sessionStorage.setItem('__ais_reremake_reopen_once_v1', JSON.stringify({ ts: Date.now() - 60000 }));
+  h.Z.ui.closeWorkspace({ fromAuto: true });
+  h.Z.ui.mountUi();
+  assert.equal(h.Z.uiState.workspaceOpen, false);
+  assert.equal(h.ctx.sessionStorage.getItem('__ais_reremake_reopen_once_v1'), null);
 });
 
 test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-navbar-v2 nav, isolates hotkeys, falls back when collapsed, and respects autoOpenWorkspace', async () => {
@@ -1223,7 +1271,7 @@ test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-na
   assert.equal(autoOnBilling.body.querySelector('#__zero_root').classList.contains('ais-re-hidden'), true);
 });
 
-test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more]), header Drive Sync popover, and Pull/Push round-trip', async () => {
+test('v0.6.0: Header Drive Sync popover and Pull/Push round-trip (Option 4 Sessions view)', async () => {
   const h = createIdbHarness({
     initialDbs: {},
     supportDatabasesApi: true,
@@ -1294,35 +1342,12 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
   ]);
   activeChat.messageCount = 3;
   await h.Z.db.markChatDirty(activeChat.id, true);
-  h.Z.ui.renderChatsList();
-
-  // Hover row has 3 non-duplicate action buttons: [Rename], [Delete], [More]
-  const rowActs = h.documentElement.querySelectorAll('.zs-chat-nav-item .zs-nav-actions button');
-  assert.equal(rowActs.length, 3);
-  assert.deepEqual(rowActs.map(b => b.getAttribute('aria-label')), ['Rename chat', 'Delete chat', 'Chat actions']);
-
-  // Per-chat [...] menu is reordered and omits duplicate Rename/Delete
-  rowActs[2].click();
-  const rowMenu = h.documentElement.querySelector('.zs-move-menu');
-  assert.ok(rowMenu);
-  for (const label of ['Pin to Favorites', 'Duplicate chat', 'Export chat', 'Save to AI Studio Drive', 'Move to folder']) {
-    assert.ok(rowMenu.textContent.includes(label), `missing row menu item: ${label}`);
-  }
-  assert.equal(rowMenu.textContent.includes('Rename chat'), false);
-  assert.equal(rowMenu.textContent.includes('Delete chat'), false);
+  h.Z.ui.switchTab('sessions');
+  assert.ok(h.documentElement.querySelectorAll('.cli-s-row').length >= 1);
   const dispatchEsc = () => {
     const ev = { key: 'Escape', preventDefault() {}, stopPropagation() {} };
     for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
   };
-  dispatchEsc();
-
-  // Right-click context menu keeps Rename chat & Delete chat
-  h.documentElement.querySelector('.zs-chat-nav-item').dispatchEvent({ type: 'contextmenu', clientX: 40, clientY: 60 });
-  const ctxMenu = h.documentElement.querySelector('.zs-move-menu');
-  assert.ok(ctxMenu);
-  assert.ok(ctxMenu.textContent.includes('Rename chat'));
-  assert.ok(ctxMenu.textContent.includes('Delete chat'));
-  dispatchEsc();
 
   // Serialize check: maps safety enums, uses parts[] systemInstruction, pendingInputs, merges text attachment, valid model fallback, uploads local image once
   assert.equal(h.Z.io.getCurrentNativeDrivePromptId(), 'drive_abc123');
@@ -1369,7 +1394,8 @@ test('v0.6.0: Compact chat row actions ([*] [del] [more] / toggle OFF -> [more])
   assert.equal(saveCalls, 1);
   assert.equal(activeChat.linkedDriveId, 'drv_prompt_1');
   assert.equal(uploadedBlobs, 1); // reused cached driveId on second serialization!
-  assert.ok(h.documentElement.querySelector('.zs-item-drive-mark'));
+  h.Z.ui.switchTab('sessions');
+  assert.ok(h.documentElement.querySelector('.cli-s-sync.is-drive'));
   assert.equal(h.Z.uiRefs.driveSyncBtn.classList.contains('is-linked'), true);
 
   // Push #2 updates in place & Open in AI Studio preserves /u/N/

@@ -71,11 +71,13 @@
     minimap.tip?.classList?.remove('visible');
     try { minimap.tip?.remove?.(); } catch (_) {}
     minimap.root?.classList?.remove('dragging');
+    minimap.hostRoot?.classList?.remove('has-minimap');
     try { minimap.root?.remove?.(); } catch (_) {}
   }
 
   function mountMinimap() {
     if (!isMinimapEnabled()) return;
+    minimap.hostRoot?.classList?.add('has-minimap');
     if (minimap.hostStage && minimap.root && !minimap.root.isConnected) {
       if (minimap.scrollerEl && minimap.scrollerEl.parentNode === minimap.hostStage) {
         minimap.scrollerEl.after(minimap.root);
@@ -314,13 +316,17 @@
     ctx.clearRect(0, 0, wCss, hCss);
 
     const cs = getComputedStyle(zeroRoot);
-    const accent = cs.getPropertyValue('--ais-accent').trim() || '#8ab4f8';
-    const textCol = cs.getPropertyValue('--ais-text').trim() || '#e3e3e3';
-    const mutedCol = cs.getPropertyValue('--ais-muted').trim() || '#9aa0a6';
+    const modelCol = cs.getPropertyValue('--cli-blue').trim() || '#7aa2f7';
+    const userCol = cs.getPropertyValue('--cli-border-strong').trim() || '#565f89';
+    const shieldCol = cs.getPropertyValue('--cli-green').trim() || '#9ece6a';
+    const fileCol = cs.getPropertyValue('--cli-yellow').trim() || '#e0af68';
+    const mutedCol = cs.getPropertyValue('--cli-muted').trim() || '#828bb8';
 
     const n = minimap.segs.length;
     const usable = Math.max(10, hCss - 12);
     const isDense = n > 0 && (usable / n) < 2.8;
+    const barW = Math.max(2, Math.min(4, wCss));
+    const barX = (wCss - barW) * 0.5;
 
     if (!isDense) {
       for (let i = 0; i < n; i++) {
@@ -328,36 +334,34 @@
         const active = i >= visStart && i <= visEnd;
         const hovered = i === minimap.hoverIdx;
         const isModel = s.role !== 'user';
-        // Model uses accent color matching turn headers; user uses neutral muted text color
-        ctx.globalAlpha = s.hidden ? 0.2 : (hovered ? 0.96 : (active ? 0.88 : (isModel ? 0.64 : 0.42)));
-        ctx.fillStyle = isModel ? accent : textCol;
+        // Slim GitHub/GitKraken-style overview ruler bars
+        ctx.globalAlpha = s.hidden ? 0.2 : (hovered ? 1 : (active ? 0.94 : (isModel ? 0.72 : 0.52)));
+        ctx.fillStyle = isModel ? modelCol : userCol;
         const drawY = Math.round(s.y0);
         const drawH = Math.max(2, Math.round(s.h));
-        const barW = isModel ? Math.max(4, wCss - 6) : wCss - 3;
-        const x = (wCss - barW) * 0.5;
-        ctx.fillRect(x, drawY, barW, drawH);
+        ctx.fillRect(barX, drawY, barW, drawH);
         if (s.shielded && !s.hidden) {
-          ctx.globalAlpha = 0.92;
-          ctx.fillStyle = '#81c995';
-          ctx.fillRect(0, drawY, 2, drawH);
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = shieldCol;
+          ctx.fillRect(barX, drawY, Math.min(1.5, barW), drawH);
         }
         if (s.hasFiles && !s.hidden) {
-          ctx.globalAlpha = 0.94;
-          ctx.fillStyle = '#fbbc04';
-          ctx.fillRect(Math.max(0, wCss - 2.5), drawY, 2.5, drawH);
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = fileCol;
+          ctx.fillRect(Math.max(0, barX + barW - 1.5), drawY, Math.min(1.5, barW), drawH);
         }
       }
     } else {
-      // On long chats (300..1000+ turns), draw 10% ticks and aggregated 3.5px slots without subpixel clutter
+      // On long chats (300..1000+ turns), draw subtle 10% ticks and aggregated 3.5px ruler marks
       ctx.fillStyle = mutedCol;
-      ctx.globalAlpha = 0.34;
+      ctx.globalAlpha = 0.3;
       for (let t = 1; t < 10; t++) {
         const ty = Math.round(6 + usable * (t / 10));
-        ctx.fillRect(0, ty, 2.5, 1);
+        ctx.fillRect(barX, ty, barW, 1);
       }
 
       const stepPx = 3.5;
-      const barH = 2.2;
+      const barH = 2;
       let segIdx = 0;
       for (let slotY = 6; slotY < 6 + usable; slotY += stepPx) {
         const slotEnd = slotY + stepPx;
@@ -369,7 +373,6 @@
         let allHidden = true;
         let modelSpan = 0;
         let userSpan = 0;
-        let totalSpan = 0;
 
         while (segIdx < n) {
           const s = minimap.segs[segIdx];
@@ -384,29 +387,24 @@
             if (!s.hidden) allHidden = false;
             if (s.role !== 'user') modelSpan += s.span;
             else userSpan += s.span;
-            totalSpan += s.span;
           }
           segIdx++;
         }
         if (!hasAny) continue;
 
         const isModel = hoveredSeg ? (hoveredSeg.role !== 'user') : (modelSpan >= userSpan);
-        ctx.fillStyle = isModel ? accent : textCol;
-        ctx.globalAlpha = hoveredSeg ? 0.98 : (allHidden ? 0.18 : (anyActive ? 0.9 : (isModel ? 0.62 : 0.42)));
-        const widthRatio = Math.min(1, 0.55 + Math.log10(Math.max(10, totalSpan / 120)) * 0.22);
-        const maxBarW = isModel ? Math.max(5, wCss - 6) : Math.max(6, wCss - 3);
-        const barW = Math.max(4, Math.round(maxBarW * widthRatio));
-        const x = (wCss - barW) * 0.5;
-        ctx.fillRect(x, slotY, barW, barH);
+        ctx.fillStyle = isModel ? modelCol : userCol;
+        ctx.globalAlpha = hoveredSeg ? 1 : (allHidden ? 0.18 : (anyActive ? 0.94 : (isModel ? 0.7 : 0.48)));
+        ctx.fillRect(barX, slotY, barW, barH);
         if (anyShield) {
-          ctx.globalAlpha = 0.94;
-          ctx.fillStyle = '#81c995';
-          ctx.fillRect(0, slotY, 2, barH);
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = shieldCol;
+          ctx.fillRect(barX, slotY, Math.min(1.5, barW), barH);
         }
         if (anyFiles) {
-          ctx.globalAlpha = 0.94;
-          ctx.fillStyle = '#fbbc04';
-          ctx.fillRect(Math.max(0, wCss - 2.5), slotY, 2.5, barH);
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = fileCol;
+          ctx.fillRect(Math.max(0, barX + barW - 1.5), slotY, Math.min(1.5, barW), barH);
         }
       }
     }

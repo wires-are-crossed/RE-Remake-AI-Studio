@@ -689,12 +689,12 @@
       : Math.max(56, Math.min(window.innerHeight - boxH - 12, rect.top));
     box.style.top = `${Math.round(top)}px`;
     if (side === 'right') {
-      const sideRect = Z.uiRefs.leftSide.getBoundingClientRect();
+      const sideRect = Z.uiRefs.leftSide?.getBoundingClientRect?.() || rect;
       const left = Math.max(12, Math.min(window.innerWidth - boxW - 12, sideRect.right + 10));
       box.style.left = `${Math.round(left)}px`;
       box.style.right = 'auto';
     } else {
-      const sideRect = Z.uiRefs.rightSide.getBoundingClientRect();
+      const sideRect = Z.uiRefs.rightSide?.getBoundingClientRect?.() || rect;
       const right = Math.max(12, Math.min(window.innerWidth - boxW - 12, window.innerWidth - sideRect.left + 10));
       box.style.right = `${Math.round(right)}px`;
       box.style.left = 'auto';
@@ -1685,6 +1685,11 @@
   let pendingRevealHitsChatId = null;
   function renderChatsList() {
     if (!Z.uiRefs) return;
+    if (!Z.uiRefs.chatsListBox) {
+      Z.uiRefs.syncDriveSyncBtn?.();
+      if (Z.uiState.activeTab === 'sessions') Z.uiRefs.syncSessionsTab?.();
+      return;
+    }
     const store = Z.db.store;
     const qRaw = Z.uiState.chatFilter.trim();
     const q = qRaw.length >= 2 ? qRaw : '';
@@ -4479,18 +4484,6 @@
           }
           applyPromptSelection(p.id);
         },
-        onPointerenter: (e) => {
-          showSidePreview(e.currentTarget, 'left', () => {
-            const bodyEl = h('div', { className: 'zs-side-preview-body' });
-            appendMarkedMultiline(bodyEl, p.text || '', q);
-            return [
-              h('div', { className: 'zs-side-preview-title', textContent: p.title || 'Untitled' }),
-              h('div', { className: 'zs-side-preview-label', textContent: isSys ? 'Active system instruction (this chat)' : 'System prompt' }),
-              bodyEl,
-            ];
-          });
-        },
-        onPointerleave: scheduleHidePreview,
         onContextmenu: (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -4655,6 +4648,100 @@
     }
   }
 
+  const NEO_ASCII_TOP = [
+    '  ___                   _      ',
+    ' / __| ___  ___  __ _  | | ___ ',
+    '| (_ |/ _ \\/ _ \\/ _` | | |/ -_)',
+    ' \\___|\\___/\\___/\\__, | |_|\\___|',
+    '                |___/          ',
+  ].join('\n');
+
+  const NEO_ASCII_BOT = [
+    '   _    ___    ___  _              _  _      ',
+    '  /_\\  |_ _|  / __|| |_  _  _   __| |(_) ___ ',
+    ' / _ \\  | |   \\__ \\|  _|| || | / _` || |/ _ \\',
+    '/_/ \\_\\|___|  |___/ \\__| \\_,_| \\__,_||_|\\___/',
+  ].join('\n');
+
+  const NEO_STORM_SWATCHES = [
+    '#16161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6',
+    '#414868', '#ff899d', '#b9f27c', '#ffc777', '#89b4fa', '#c099ff', '#2ac3de', '#c0caf5',
+  ];
+
+  const NEO_BOOT_CMDS = [
+    ['/model', 'Switch active Gemini model (Ctrl+M)'],
+    ['/think', 'Adjust reasoning / thinking tier'],
+    ['/drive', 'Browse & sync Google AI Studio Drive'],
+    ['/exit', 'Return to native Google AI Studio'],
+    ['/help', 'All slash commands & shortcuts'],
+  ];
+
+  function getThinkTierKey(lvl) {
+    const n = Number(lvl);
+    if (n === 3 || n === 5) return 'high';
+    if (n === 2) return 'med';
+    if (n === 1 || n === 4) return 'low';
+    if (n === 6) return 'off';
+    return 'med';
+  }
+
+  function buildNeofetchBootNode() {
+    const prefs = Z.db?.store?.prefs || {};
+    const activeModelId = prefs.modelId || '';
+    const activeModelName = Z.rpc?.getModelMeta?.(activeModelId)?.name
+      || String(activeModelId || '').replace(/^models\//, '')
+      || 'Playground';
+    const lvl = Z.rpc?.getEffectiveThinkingLevel?.(activeModelId);
+    const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+    const thinkLabel = (lvl !== null && lvl !== undefined) ? (labels[lvl] || `L${lvl}`) : 'Default';
+    const thinkTier = getThinkTierKey(lvl);
+    const activeSys = Z.db?.getActiveSystemPrompt?.();
+    const activeChat = Z.db?.getActiveChat?.();
+    const linked = Boolean(activeChat?.linkedDriveId);
+
+    const specRow = (key, val, cls = '', extra = null) => h('div', { className: 'cli-neo-row' },
+      h('span', { className: 'cli-neo-key', textContent: `${key}:` }),
+      h('span', { className: `cli-neo-val${cls ? ' ' + cls : ''}`, textContent: val, ...(extra || {}) })
+    );
+
+    return h('div', { className: 'zs-empty-state cli-neofetch' },
+      h('div', { className: 'cli-neo-art-wrap', 'aria-label': 'Google AI Studio' },
+        h('pre', { className: 'cli-neo-ascii cli-neo-ascii-top', textContent: NEO_ASCII_TOP }),
+        h('pre', { className: 'cli-neo-ascii cli-neo-ascii-bot', textContent: NEO_ASCII_BOT })
+      ),
+      h('div', { className: 'cli-neo-info' },
+        h('div', { className: 'cli-neo-host' },
+          h('span', { textContent: 'remake' }),
+          h('span', { className: 'cli-neo-at', textContent: '@' }),
+          h('span', { className: 'cli-neo-dom', textContent: 'google-ai-studio' })
+        ),
+        h('div', { className: 'cli-neo-rule', textContent: '------------------------' }),
+        specRow('App', 'RE-Remake v0.7.0-exp.1', 'is-cyan'),
+        specRow('Model', activeModelName),
+        specRow('Thinking', thinkLabel, '', { 'data-think-tier': thinkTier }),
+        specRow('System', activeSys?.title || 'None', activeSys?.title ? 'is-cyan' : 'is-muted'),
+        specRow('Storage', 'IndexedDB (ais_reremake_db_v1)', 'is-muted'),
+        specRow('Drive', linked ? 'Linked & ready' : 'Local-only session', linked ? 'is-ok' : 'is-muted'),
+        h('div', { className: 'cli-neo-cmds' },
+          h('div', { className: 'cli-neo-cmds-lbl', textContent: 'Commands' }),
+          ...NEO_BOOT_CMDS.map(([cmd, desc]) =>
+            h('button', {
+              type: 'button',
+              className: 'cli-neo-cmd-row',
+              onClick: () => Z.uiRefs?.runSlashCommand?.(cmd),
+            },
+              h('span', { className: 'cli-neo-cmd-name', textContent: cmd }),
+              h('span', { className: 'cli-neo-cmd-desc', textContent: desc })
+            )
+          )
+        ),
+        h('div', { className: 'cli-neo-swatches', 'aria-hidden': 'true' },
+          ...NEO_STORM_SWATCHES.map((hex) => h('span', { className: 'cli-neo-sw', style: `background:${hex};` }))
+        )
+      )
+    );
+  }
+
   function renderChatMessages() {
     if (!Z.uiRefs) return;
     Z.perf?.cancelHydration?.();
@@ -4700,28 +4787,7 @@
     const messages = Z.db.getActiveMessages();
 
     if (!messages.length) {
-      const activeModelId = Z.db?.store?.prefs?.modelId || '';
-      const activeModelName = Z.rpc?.getModelMeta?.(activeModelId)?.name
-        || String(activeModelId || '').replace(/^models\//, '')
-        || 'Playground';
-      const activeSys = Z.db?.getActiveSystemPrompt?.();
-      Z.uiRefs.chatCol.replaceChildren(
-        h('div', { className: 'zs-empty-state cli-boot-box' },
-          h('h2', { textContent: activeModelName }),
-          h('p', { textContent: `Local session ready${activeSys?.title ? ` · Sys: ${activeSys.title}` : ''}. Type a prompt or / for commands.` }),
-          h('div', { className: 'cli-boot-hints' },
-            ...[['/model', 'Change model'], ['/think', 'Thinking level'], ['/drive', 'Drive sync'], ['/help', 'All commands']].map(([cmd, tip]) =>
-              h('button', {
-                type: 'button',
-                className: 'cli-boot-chip',
-                title: tip,
-                textContent: cmd,
-                onClick: () => Z.uiRefs?.runSlashCommand?.(cmd),
-              })
-            )
-          )
-        )
-      );
+      Z.uiRefs.chatCol.replaceChildren(buildNeofetchBootNode());
       renderChatsList();
       Z.emit('chat:rendered', { chatId: chat.id, count: 0 });
       Z.minimap?.scheduleUpdate?.();
@@ -6351,12 +6417,6 @@
 
   function renderAll() {
     if (!Z.uiRefs) return;
-    const prefs = Z.db.store.prefs;
-    const sbOpen = Boolean(prefs.cliSidebarOpen);
-    Z.uiState.sidebarOpen = sbOpen;
-    Z.uiRefs.leftSide?.classList?.toggle('collapsed', !sbOpen);
-    Z.uiRefs.syncPanelReopenBtns?.();
-
     renderChatsList();
     renderChatMessages();
     if (Z.db?.store?.ready) syncComposerDraftForActiveChat();
@@ -6429,6 +6489,8 @@
     openSearchResult,
     showSidePreview,
     scheduleHidePreview,
+    buildNeofetchBootNode,
+    getThinkTierKey,
     hidePreviewNow,
     renderStatus,
     updateComposerButtons,

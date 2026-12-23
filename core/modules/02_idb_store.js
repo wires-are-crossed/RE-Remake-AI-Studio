@@ -39,7 +39,6 @@
     enableCommandPalette: false,
     enableAccountSwitcher: false,
     monospaceProse: false,
-    cliSidebarOpen: false,
     themeId: 'tokyo-night',
     chatMaxWidthPx: 1800,
     userFontSizePx: 14,

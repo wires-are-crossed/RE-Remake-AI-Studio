@@ -83,7 +83,6 @@
     drive: 'Drive',
     pinned: 'Pinned',
   };
-  const CLI_VERSION = 'v0.7.0-exp.1';
 
   const SLASH_COMMANDS = [
     { cmd: '/new', arg: '', desc: 'Start a new local session' },
@@ -97,9 +96,32 @@
     { cmd: '/tools', arg: '[search|url|drive]', desc: 'Jump to Tools or toggle a tool' },
     { cmd: '/settings', arg: '', desc: 'Open Settings tab' },
     { cmd: '/u', arg: '[0..4]', desc: 'Switch Google account slot (requires extension)' },
-    { cmd: '/ais', arg: '', desc: 'Return to native Google AI Studio' },
+    { cmd: '/exit', arg: '', desc: 'Return to native Google AI Studio' },
     { cmd: '/help', arg: '', desc: 'Show shortcuts and slash commands' },
   ];
+
+  const ACCOUNT_REOPEN_KEY = '__ais_reremake_reopen_once_v1';
+  const ACCOUNT_REOPEN_TTL_MS = 30000;
+
+  function markAccountSwitchReopen() {
+    try {
+      sessionStorage.setItem(ACCOUNT_REOPEN_KEY, JSON.stringify({ ts: Date.now() }));
+    } catch (_) {}
+  }
+
+  function consumeAccountSwitchReopen() {
+    try {
+      const raw = sessionStorage.getItem(ACCOUNT_REOPEN_KEY);
+      if (!raw) return false;
+      sessionStorage.removeItem(ACCOUNT_REOPEN_KEY);
+      const parsed = JSON.parse(raw);
+      const ts = Number(parsed?.ts) || 0;
+      return ts > 0 && (Date.now() - ts) <= ACCOUNT_REOPEN_TTL_MS;
+    } catch (_) {
+      try { sessionStorage.removeItem(ACCOUNT_REOPEN_KEY); } catch (_) {}
+      return false;
+    }
+  }
 
   let uiRefs = null;
   let navKeyBound = false;
@@ -504,6 +526,7 @@
               Z.io?.showToast?.(`Already on /u/${idx}`);
               return;
             }
+            markAccountSwitchReopen();
             location.href = url;
           },
         };
@@ -681,217 +704,25 @@
         : 'Sync session with Google AI Studio Drive';
     };
 
-    // ── Optional Quick Sidebar on Current Tab (default closed) ──
-    const refreshActiveFindAfterOptChange = () => {
-      const qCur = Z.uiState.chatFilter.trim();
-      if (qCur.length < 2) { clearActiveFind(true); return; }
-      const af = Z.uiState.activeFind;
-      const activeId = store.prefs.activeChatId;
-      if (af && activeId && af.chatId === activeId) {
-        openSearchResult(activeId, af.flatHits?.[af.currentIdx]?.msgId || null, 0, Boolean(af.flatHits?.[af.currentIdx]?.inThought));
-      }
-    };
-    const searchMinHint = h('span', { className: 'zs-search-min-hint', textContent: '2+ chars' });
-    const searchClearBtn = h('button', {
-      type: 'button',
-      className: 'zs-search-clear',
-      title: 'Clear search & highlights',
-      textContent: '×',
-      onClick: () => {
-        chatsSearch.value = '';
-        Z.uiState.chatFilter = '';
-        Z.uiState.chatSearchExpandedChats?.clear?.();
-        searchClearBtn.classList.remove('visible');
-        searchMinHint.classList.remove('visible');
-        clearActiveFind(true);
-        renderChatsList();
-      },
-    });
-    const exactMatchCb = h('input', {
-      type: 'checkbox',
-      checked: store.prefs?.chatSearchExact !== false,
-      onChange: (e) => {
-        store.prefs.chatSearchExact = Boolean(e.target.checked);
-        Z.db.markPrefsDirty(true);
-        renderChatsList();
-        refreshActiveFindAfterOptChange();
-      },
-    });
-    const caseSearchBtn = h('button', {
-      type: 'button',
-      className: 'zs-search-case-btn' + (store.prefs?.chatSearchCase ? ' active' : ''),
-      title: 'Case sensitive search',
-      textContent: 'Aa',
-      onClick: () => {
-        store.prefs.chatSearchCase = !Boolean(store.prefs.chatSearchCase);
-        caseSearchBtn.classList.toggle('active', Boolean(store.prefs.chatSearchCase));
-        Z.db.markPrefsDirty(true);
-        renderChatsList();
-        refreshActiveFindAfterOptChange();
-      },
-    });
-    const chatsSearch = h('input', {
-      className: 'zs-input',
-      placeholder: 'Search chats (2+ chars)...',
-      onFocus: () => { if ((Z.uiState.chatFilter || '').trim().length >= 2) Z.db.warmAllChatBodies?.(); },
-      onInput: (e) => {
-        const val = e.target.value;
-        const qTrim = val.trim();
-        Z.uiState.chatFilter = val;
-        searchClearBtn.classList.toggle('visible', Boolean(val));
-        searchMinHint.classList.toggle('visible', qTrim.length === 1);
-        if (qTrim.length < 2) clearActiveFind(true);
-        else Z.db.warmAllChatBodies?.();
-        renderChatsList();
-      },
-      onKeydown: (e) => {
-        if (e.key === 'Enter') {
-          const qCur = Z.uiState.chatFilter.trim();
-          if (qCur.length < 2) return;
-          e.preventDefault();
-          const activeId = store.prefs.activeChatId;
-          if (Z.uiState.activeFind?.chatId === activeId && Z.uiState.activeFind?.query === qCur && Z.uiState.activeFind.flatHits?.length) {
-            stepToActiveFindHit(Z.uiState.activeFind.currentIdx + (e.shiftKey ? -1 : 1));
-          } else if (activeId) {
-            const activeChat = store.chats.find((c) => c.id === activeId);
-            const ex = store.prefs?.chatSearchExact !== false;
-            const cs = Boolean(store.prefs?.chatSearchCase);
-            const mActive = activeChat ? Z.db.findChatMatch(activeChat, qCur, { exact: ex, caseSensitive: cs }) : null;
-            if (mActive?.hits?.length) openSearchResult(activeId, mActive.hits[0].msgId, 0, Boolean(mActive.hits[0].inThought));
-            else {
-              const firstMatched = store.chats.find((c) => Z.db.findChatMatch(c, qCur, { exact: ex, caseSensitive: cs }).matched);
-              if (firstMatched) openSearchResult(firstMatched.id, null, 0, false);
-            }
-          }
-        } else if (e.key === 'Escape' && chatsSearch.value) {
-          e.stopPropagation();
-          searchClearBtn.click();
-        }
-      },
-    });
-    const searchWrapEl = h('div', { className: 'zs-search-wrap' },
-      h('div', { className: 'zs-search-input-wrap' }, chatsSearch, searchClearBtn),
-      h('div', { className: 'zs-search-opts' },
-        h('label', { className: 'zs-search-exact-lbl', title: 'Match whole words / exact phrases instead of substrings' },
-          exactMatchCb,
-          h('span', { textContent: 'Exact match' })
-        ),
-        searchMinHint,
-        caseSearchBtn
-      )
-    );
-    const chatsListBox = h('div', { className: 'zs-side-scroll' });
-    chatsListBox.addEventListener('scroll', () => { hidePreviewNow(); closeMoveMenu(); }, { passive: true });
-    bindListRootDropHandlers(chatsListBox, 'chat');
-
-    let leftOverflowMenuEl = null;
-    const closeLeftOverflowMenu = () => {
-      if (leftOverflowMenuEl) { leftOverflowMenuEl.remove(); leftOverflowMenuEl = null; }
-    };
-    const leftMenuBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn',
-      title: 'More chat actions',
-      'aria-label': 'More chat actions',
-      onClick: (e) => {
-        e.stopPropagation();
-        if (leftOverflowMenuEl) { closeLeftOverflowMenu(); return; }
-        Z.emit('popovers:closeOthers', 'leftMenu');
-        const makeMenuItem = (icon, label, fn) => h('button', {
-          type: 'button',
-          className: 'zs-move-item',
-          onClick: async (ev) => { ev.stopPropagation(); closeLeftOverflowMenu(); await fn(); },
-        }, makeSvg(icon, 14), h('span', { className: 'zs-move-item-txt', textContent: label }));
-        const menu = h('div', { className: 'zs-move-menu', onClick: (ev) => ev.stopPropagation() });
-        const nativeDriveId = Z.io?.getCurrentNativeDrivePromptId?.() || null;
-        if (nativeDriveId) {
-          menu.appendChild(makeMenuItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
-          menu.appendChild(h('div', { className: 'zs-move-sep' }));
-        }
-        menu.append(
-          makeMenuItem(ICONS.folderPlus, 'New Folder', async () => {
-            await Z.db.initDb();
-            const fld = Z.db.addFolder('chat');
-            C.state.renamingFolderKey = `chat:${fld.id}`;
-            C.state.confirmingDeleteFolderKey = null;
-            renderChatsList();
+    // ── Fixed Slim Session Sub-bar (outside scroller so it stays pinned) ──
+    const sessionSubbarEl = h('div', { className: 'cli-session-subbar' },
+      h('div', { className: 'cli-ssb-left' }, titleWrap, sbSyncBtn),
+      h('div', { className: 'cli-ssb-right' },
+        ...[['/model', '/model'], ['/think', '/think'], ['/drive', '/drive'], ['/exit', '/exit'], ['/help', '/help']].flatMap(([label, cmd], idx) => [
+          idx > 0 ? h('span', { textContent: '\u00b7' }) : null,
+          h('button', {
+            type: 'button',
+            className: 'cli-cmd-link',
+            textContent: label,
+            onClick: () => runSlashCommand(cmd),
           }),
-          makeMenuItem(ICONS.upload, 'Import Chats', () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.())),
-          makeMenuItem(ICONS.download, 'Export All ZIP', () => Z.io?.exportAllChatsZip?.()),
-          makeMenuItem(ICONS.pdf, 'Optical Chat-to-PDF', () => openOpticalPdfModal(null))
-        );
-        const rect = leftMenuBtn.getBoundingClientRect();
-        menu.style.left = `${Math.max(8, Math.round(rect.left - 120))}px`;
-        menu.style.top = `${Math.round(rect.bottom + 4)}px`;
-        (cachedPortalEl || document.getElementById('__zero_root') || document.body).appendChild(menu);
-        leftOverflowMenuEl = menu;
-      },
-    }, makeSvg(ICONS.moreVert, 14));
-
-    const leftSide = h('aside', {
-      id: '__zero_left_rail',
-      className: 'cli-sidebar zs-side-left collapsed',
-      'aria-label': 'Quick sessions sidebar',
-    },
-      h('div', { className: 'cli-sidebar-head' },
-        h('span', { className: 'cli-sidebar-title', textContent: 'Sessions' }),
-        h('button', {
-          type: 'button',
-          className: 'cli-btn',
-          title: 'Hide sidebar (Ctrl+B)',
-          'aria-label': 'Hide sidebar',
-          textContent: '\u00d7',
-          onClick: () => setSidebarOpen(false),
-        })
-      ),
-      h('div', { className: 'ais-re-left-actions-row' },
-        h('button', {
-          type: 'button',
-          className: 'cli-btn primary ais-re-left-new-btn',
-          onClick: () => createNewChatHelper(null),
-        }, makeSvg(ICONS.add, 14), 'New chat'),
-        leftMenuBtn
-      ),
-      searchWrapEl,
-      chatsListBox
-    );
-
-    const setSidebarOpen = (open) => {
-      const next = Boolean(open);
-      Z.uiState.sidebarOpen = next;
-      store.prefs.cliSidebarOpen = next;
-      leftSide.classList.toggle('collapsed', !next);
-      fbSidebarBtn.textContent = next ? '\u2192 hide sidebar' : '\u2190 open sidebar';
-      Z.db.markPrefsDirty?.(true);
-    };
-
-    // ── Session Box (sibling BEFORE chatCol inside scroller) ──
-    const sessionBoxEl = h('div', { className: 'cli-session-box' },
-      h('div', { className: 'cli-sb-left' },
-        h('span', { className: 'cli-sb-logo' }, makeSvg(ICONS.terminal, 16)),
-        h('span', { className: 'cli-sb-name', textContent: `RE-Remake ${CLI_VERSION}` }),
-        h('span', { className: 'cli-sb-sub', textContent: 'local workspace' })
-      ),
-      h('div', { className: 'cli-sb-div' }),
-      h('div', { className: 'cli-sb-right' },
-        h('div', { className: 'cli-sb-session-group' }, titleWrap, sbSyncBtn),
-        h('div', { className: 'cli-sb-cmds' },
-          ...[['/model', '/model'], ['/think', '/think'], ['/drive', '/drive'], ['/help', '/help']].flatMap(([label, cmd], idx) => [
-            idx > 0 ? h('span', { textContent: '\u00b7' }) : null,
-            h('button', {
-              type: 'button',
-              className: 'cli-cmd-link',
-              textContent: label,
-              onClick: () => runSlashCommand(cmd),
-            }),
-          ])
-        )
+        ])
       )
     );
 
-    // ── Stream Scroller & Minimap ──
+    // ── Stream Scroller & Minimap (scroller holds ONLY chatCol) ──
     const chatCol = h('div', { className: 'zs-chat-column' });
-    const scroller = h('div', { className: 'zs-scroller' }, sessionBoxEl, chatCol);
+    const scroller = h('div', { className: 'zs-scroller' }, chatCol);
     const mmCanvas = h('canvas');
     const mmVisor = h('div', { className: 'zs-mm-visor' });
     const mmRoot = h('div', { className: 'zs-minimap' }, mmCanvas, mmVisor);
@@ -1022,7 +853,6 @@
         { label: 'Alt+1..4', sub: 'Jump to Current / Sessions / Prompts / Settings', run: () => {} },
         { label: 'Tab / Shift+Tab', sub: 'Cycle tabs (outside text inputs)', run: () => {} },
         { label: 'Ctrl+M', sub: 'Open Model Picker', run: () => openModelPicker() },
-        { label: 'Ctrl+B / Alt+Shift+F', sub: 'Toggle quick sidebar on Current', run: () => setSidebarOpen(!Z.uiState.sidebarOpen) },
         { label: 'Alt+Shift+R', sub: 'Toggle RE-Remake / Google AI Studio', run: () => closeWorkspace() },
       ];
       openCliPicker({
@@ -1229,13 +1059,14 @@
           const url = Z.rpc?.buildAccountSlotUrl
             ? Z.rpc.buildAccountSlotUrl(arg)
             : `https://aistudio.google.com/u/${arg}/prompts/new_chat`;
+          markAccountSwitchReopen();
           location.href = url;
           return true;
         }
         openAccountSwitcherModal();
         return true;
       }
-      if (cmd === '/ais') {
+      if (cmd === '/exit' || cmd === '/ais') {
         closeWorkspace();
         return true;
       }
@@ -1675,34 +1506,21 @@
       )
     );
 
-    const fbSidebarBtn = h('button', {
-      type: 'button',
-      className: 'cli-fb-chip',
-      textContent: '\u2190 open sidebar',
-      title: 'Toggle quick sessions sidebar (Ctrl+B)',
-      onClick: () => setSidebarOpen(!Z.uiState.sidebarOpen),
-    });
     const fbThinkBtn = h('button', {
       type: 'button',
-      className: 'cli-fb-chip is-strong',
+      className: 'cli-fb-chip cli-fb-think',
+      'data-think-tier': 'med',
       textContent: 'Think: Default',
       title: 'Change thinking level (/think)',
       onClick: () => runSlashCommand('/think'),
     });
-    const fbTempBtn = h('button', {
-      type: 'button',
-      className: 'cli-fb-chip is-strong',
-      textContent: 'Temp: Auto',
-      title: 'Adjust temperature in Settings',
-      onClick: () => switchTab('settings'),
-    });
+    const fbSysValEl = h('span', { className: 'cli-fb-sys-val', textContent: 'None' });
     const fbSysBtn = h('button', {
       type: 'button',
-      className: 'cli-fb-chip is-strong',
-      textContent: 'Sys: None',
+      className: 'cli-fb-chip',
       title: 'Edit system instructions (Prompts tab)',
       onClick: () => switchTab('prompts'),
-    });
+    }, 'Sys: ', fbSysValEl);
     const fbModelRightBtn = h('button', {
       type: 'button',
       className: 'cli-fb-chip',
@@ -1712,11 +1530,7 @@
     });
     const footerBarEl = h('div', { className: 'cli-footer-bar' },
       h('div', { className: 'cli-fb-left' },
-        fbSidebarBtn,
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
         fbThinkBtn,
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        fbTempBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
         fbSysBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
@@ -1741,20 +1555,23 @@
       fbModelRightBtn.textContent = mName;
       const lvl = Z.rpc?.getEffectiveThinkingLevel?.(mId);
       const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+      const tier = C.getThinkTierKey ? C.getThinkTierKey(lvl) : 'med';
       fbThinkBtn.textContent = `Think: ${lvl !== null && lvl !== undefined ? (labels[lvl] || `L${lvl}`) : 'Default'}`;
-      const tVal = store.prefs.temperature;
-      const hasT = tVal !== null && tVal !== undefined && tVal !== '' && Number.isFinite(Number(tVal));
-      fbTempBtn.textContent = `Temp: ${hasT ? tVal : 'Auto'}`;
+      fbThinkBtn.dataset.thinkTier = tier;
       const sysP = Z.db.getActiveSystemPrompt?.();
-      fbSysBtn.textContent = `Sys: ${sysP?.title || 'None'}`;
-      fbSidebarBtn.textContent = Z.uiState.sidebarOpen ? '\u2192 hide sidebar' : '\u2190 open sidebar';
+      fbSysValEl.textContent = sysP?.title || 'None';
       syncTopTitleUi();
+      const activeChat = Z.db?.getActiveChat?.();
+      const curMsgs = activeChat ? Z.db?.store?.bodies?.get?.(activeChat.id) : null;
+      if (Z.db?.store?.ready && activeChat && Array.isArray(curMsgs) && curMsgs.length === 0 && chatCol.querySelector('.cli-neofetch') && C.buildNeofetchBootNode) {
+        chatCol.replaceChildren(C.buildNeofetchBootNode());
+      }
     };
 
     const bottomDockEl = h('footer', { className: 'cli-bottom-dock' }, promptMetaEl, composerBox, footerBarEl);
     const centerStage = h('div', { className: 'zs-chat-stage' }, scroller, findBarEl, jumpBottomBtn);
-    const currentMainEl = h('main', { className: 'cli-current-main zs-main' }, centerStage, bottomDockEl);
-    const panelCurrent = h('section', { className: 'cli-tab-panel cli-view-current is-active', 'data-panel': 'current' }, leftSide, currentMainEl);
+    const currentMainEl = h('main', { className: 'cli-current-main zs-main' }, sessionSubbarEl, centerStage, bottomDockEl);
+    const panelCurrent = h('section', { className: 'cli-tab-panel cli-view-current is-active', 'data-panel': 'current' }, currentMainEl);
 
     // ── Tab 2: Sessions ──
     let sessionsSource = Z.uiState.sessionsSource || 'all';
@@ -1783,6 +1600,18 @@
       })
     );
     const sStatsEl = h('div', { className: 'cli-filter-right' });
+    const sNewBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn primary',
+      textContent: '+ New',
+      onClick: async () => { await createNewChatHelper(null); switchTab('current'); },
+    });
+    const sImportBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      textContent: 'Import',
+      onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()),
+    });
     const sRefreshBtn = h('button', {
       type: 'button',
       className: 'cli-btn',
@@ -1914,7 +1743,9 @@
         h('strong', { textContent: `${linkedCount} drive linked` }),
         h('span', { textContent: '\u00b7' }),
         h('span', { textContent: `${pinnedCount} pinned` }),
-        sRefreshBtn
+        sRefreshBtn,
+        sNewBtn,
+        sImportBtn
       );
 
       const q = sessionsQuery.trim().toLowerCase();
@@ -2671,7 +2502,6 @@
       h('div', { className: 'cli-shortcuts-grid' },
         h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle RE-Remake workspace' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+R' })),
         h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Switch tab directly' }), h('span', { className: 'zs-kbd', textContent: 'Alt+1..4' })),
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle quick sidebar' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+B / Alt+Shift+F' })),
         h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Model Picker' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+M' })),
         h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings tab' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
         h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step turns on Current' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd+Up/Down' }))
@@ -2779,7 +2609,6 @@
       Z.uiState.settingsOpen = next === 'settings';
       closeSlashPop();
       closeMoveMenu();
-      closeLeftOverflowMenu();
       closeDriveSyncMenu();
       for (const id of CLI_TABS) {
         const active = id === next;
@@ -2850,7 +2679,6 @@
       if (C.state.activeMoveMenuEl && !C.state.activeMoveMenuEl.contains(e.target) && (!C.state.moveMenuTriggerEl || !C.state.moveMenuTriggerEl.contains(e.target))) {
         closeMoveMenu();
       }
-      if (leftOverflowMenuEl && !leftOverflowMenuEl.contains(e.target) && !leftMenuBtn.contains(e.target)) closeLeftOverflowMenu();
       if (driveSyncMenuEl && !driveSyncMenuEl.contains(e.target) && !driveSyncBtn.contains(e.target) && !sbSyncBtn.contains(e.target)) closeDriveSyncMenu();
       if (bmSelPopEl && !bmSelPopEl.contains(e.target)) closeBmSelPop();
       if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) closeBookmarksPop();
@@ -2926,14 +2754,9 @@
     };
 
     const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
-    const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
-    if (bootSnap?.cliSidebarOpen) {
-      Z.uiState.sidebarOpen = true;
-      leftSide.classList.remove('collapsed');
-    }
 
     uiRefs = {
-      leftSide,
+      leftSide: null,
       rightSide: panelSettings,
       headerEl: tabsBarEl,
       toolbarGroupEl: tabsRightEl,
@@ -2941,9 +2764,9 @@
       driveSyncBtn,
       syncDriveSyncBtn,
       closeDriveSyncMenu,
-      reopenNavBtn: fbSidebarBtn,
+      reopenNavBtn: null,
       reopenRightBtn: tabBtns.settings,
-      syncPanelReopenBtns: () => { fbSidebarBtn.textContent = Z.uiState.sidebarOpen ? '\u2192 hide sidebar' : '\u2190 open sidebar'; },
+      syncPanelReopenBtns: () => {},
       openSystemDrawer: () => switchTab('prompts'),
       closeSystemDrawer: () => { if (Z.uiState.activeTab === 'prompts') switchTab('current'); },
       manualTurnsStack,
@@ -2966,7 +2789,7 @@
       largePasteBtn,
       syncLargePasteBtn,
       attachInput,
-      chatsListBox,
+      chatsListBox: null,
       promptsListBox,
       chatCol,
       scroller,
@@ -2990,9 +2813,9 @@
       syncBookmarkBadgeUi,
       renderBookmarksPopover,
       closeBookmarksPop,
-      exactMatchCb,
-      caseSearchBtn,
-      chatsSearch,
+      exactMatchCb: null,
+      caseSearchBtn: null,
+      chatsSearch: null,
       findBarEl,
       findBarQueryEl,
       findBarCntEl,
@@ -3000,10 +2823,10 @@
       findBarNextBtn,
       sidePreview,
       syncFeatureVisibility,
-      closeLeftOverflowMenu,
+      closeLeftOverflowMenu: () => {},
       switchTab,
       cycleTab,
-      setSidebarOpen,
+      setSidebarOpen: () => {},
       setSessionsSource,
       syncSessionsTab: renderSessionsTable,
       syncPromptsEditor,
@@ -3053,16 +2876,10 @@
           }
         }
 
-        // Alt+Shift+F / Alt+Shift+S
+        // Alt+Shift+S
         if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
           const code = String(e.code || '');
           const keyLow = String(e.key || '').toLowerCase();
-          if (code === 'KeyF' || keyLow === 'f') {
-            e.preventDefault();
-            e.stopPropagation();
-            setSidebarOpen(!Z.uiState.sidebarOpen);
-            return;
-          }
           if (code === 'KeyS' || keyLow === 's') {
             e.preventDefault();
             e.stopPropagation();
@@ -3072,7 +2889,7 @@
           }
         }
 
-        // Ctrl+M Model Picker, Ctrl+B Sidebar, Ctrl+K Command Palette (opt-in)
+        // Ctrl+M Model Picker, Ctrl+K Command Palette (opt-in)
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
           const k = String(e.key || '').toLowerCase();
           if (k === 'm') {
@@ -3080,12 +2897,6 @@
             e.stopPropagation();
             if (activePickerBackdrop) closeActivePicker();
             else openModelPicker();
-            return;
-          }
-          if (k === 'b') {
-            e.preventDefault();
-            e.stopPropagation();
-            setSidebarOpen(!Z.uiState.sidebarOpen);
             return;
           }
           if (k === 'k' && isFeatEnabled('enableCommandPalette')) {
@@ -3101,7 +2912,6 @@
         if (e.key === 'Escape') {
           if (closeActivePicker()) { e.preventDefault(); e.stopPropagation(); return; }
           closeMoveMenu();
-          closeLeftOverflowMenu();
           closeDriveSyncMenu();
           closeBookmarksPop();
           if (cliSlashPop.classList.contains('open')) { closeSlashPop(); return; }
@@ -3315,10 +3125,6 @@
     if (Z.db?.store?.ready) root.classList.remove('zs-boot-pending');
     cachedPortalEl?.classList?.remove('ais-re-hidden');
     if (cachedLauncherEl) cachedLauncherEl.classList.add('ais-re-hidden');
-    const sbOpen = Boolean(Z.db?.store?.prefs?.cliSidebarOpen);
-    Z.uiState.sidebarOpen = sbOpen;
-    uiRefs?.leftSide?.classList?.toggle('collapsed', !sbOpen);
-    uiRefs?.syncPanelReopenBtns?.();
     Z.themes?.applyThemeAndLayout?.();
     if (Z.db?.store?.ready) {
       freshSessionBootChecked = true;
@@ -3361,7 +3167,8 @@
     installLauncherObserver();
     const nativeShell = hasNativeShellContainer();
     const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
-    if (!nativeShell || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
+    const reopenFromAccountSwitch = consumeAccountSwitchReopen();
+    if (!nativeShell || reopenFromAccountSwitch || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
       openWorkspace({ fromAuto: true });
     } else {
       Z.uiState.workspaceOpen = false;
@@ -3398,7 +3205,6 @@
 
   Z.on('popovers:closeOthers', (who) => {
     if (who !== 'moveMenu') closeMoveMenu();
-    if (who !== 'leftMenu') uiRefs?.closeLeftOverflowMenu?.();
     if (who !== 'driveSync') uiRefs?.closeDriveSyncMenu?.();
     if (who !== 'bookmarks') uiRefs?.closeBookmarksPop?.();
     if (who !== 'snippets') uiRefs?.closeSnippetsPop?.();
@@ -3464,7 +3270,6 @@
     toggleWorkspace,
     switchTab: (t) => uiRefs?.switchTab?.(t),
     cycleTab: (d) => uiRefs?.cycleTab?.(d),
-    setSidebarOpen: (o) => uiRefs?.setSidebarOpen?.(o),
     setSessionsSource: (s) => uiRefs?.setSessionsSource?.(s),
     runSlashCommand: (cmd) => uiRefs?.runSlashCommand?.(cmd),
     ensureFreshSessionOnEnter,
