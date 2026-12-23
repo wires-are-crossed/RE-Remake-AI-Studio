@@ -21,6 +21,12 @@ function Test-ExcludedRelPath {
     return ($normRel -match '\\(\.git|\.local|dist|build|\.venv|venv|node_modules|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)\\')
 }
 
+function Test-AllowedDocsImagePath {
+    param([Parameter(Mandatory = $true)][string]$RelPath)
+    $norm = ($RelPath -replace '/', '\')
+    return ($norm -match '^docs\\(?:personal\\)?images\\[^\\]+\.png$')
+}
+
 function Test-BytesEqual {
     param([byte[]]$A, [byte[]]$B)
     if ($null -eq $A -or $null -eq $B -or $A.Length -ne $B.Length) { return $false }
@@ -252,7 +258,7 @@ $checkedPublic = 0
 foreach ($pf in $publicFiles) {
     $rel = $pf.FullName.Substring($repoRoot.Length + 1)
     $ext = $pf.Extension.ToLowerInvariant()
-    if ($ext -in $allowedBinaryExts) {
+    if (($ext -in $allowedBinaryExts) -or (Test-AllowedDocsImagePath -RelPath $rel)) {
         $checkedPublic++
         continue
     }
@@ -347,7 +353,7 @@ if (-not (Test-Path -LiteralPath $dotGitPath) -or -not $gitCmd) {
     }
     foreach ($gp in $gitCandidatePaths) {
         $ext = [System.IO.Path]::GetExtension($gp).ToLowerInvariant()
-        if ($ext -and ($ext -in $forbiddenBinaryExts) -and ($ext -notin $allowedBinaryExts)) {
+        if ($ext -and ($ext -in $forbiddenBinaryExts) -and ($ext -notin $allowedBinaryExts) -and (-not (Test-AllowedDocsImagePath -RelPath $gp))) {
             throw "Git hygiene failed: binary file tracked or exposed in Git: $gp"
         }
     }

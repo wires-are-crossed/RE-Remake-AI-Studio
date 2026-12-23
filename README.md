@@ -1,11 +1,47 @@
 # RE-Remake-AI-Studio
 
-A de-bloated, hardened, and independent Copilot CLI-style 4-tab TUI mode switcher for Google AI Studio, derived from [Remake for AI Studio](https://github.com/darthalex2014/Remake-For-Ai-Studio). Keeps heavy duplicate studios out, hardens Zero-Site RPC hooks, and renders a crisp `#1a1b26` Tokyo Night Storm workspace (`← AI Studio` returns to native Google AI Studio at any time).
+A de-bloated, hardened 4-tab Copilot CLI-style TUI mode switcher for Google AI Studio, derived from [Remake for AI Studio](https://github.com/darthalex2014/Remake-For-Ai-Studio) (`v2.0.0`, `PolyForm-Noncommercial-1.0.0`).
+Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm workspace on demand (`Alt+Shift+R` or top-left launcher; `← AI Studio` or `/exit` returns at any time).
 
-* **Upstream Tool**: [darthalex2014/Remake-For-Ai-Studio](https://github.com/darthalex2014/Remake-For-Ai-Studio) (`v2.0.0`, `PolyForm-Noncommercial-1.0.0`)
-* **Build Version**: `0.7.0` (`dist/RE-Remake_for_AI_Studio.user.js`, `1,474,274 B` vs upstream `2,031,941 B`, `-27.4%`)
+> [!WARNING]
+> **Unofficial / Noncommercial Disclaimer**: This is an unofficial community userscript not affiliated with Google. It interacts with Google AI Studio's browser-side RPC and Google Drive APIs using your active browser session—use at your own risk under Google's Terms of Service. Licensed strictly for **noncommercial use** under `PolyForm-Noncommercial-1.0.0`.
 
----
+![RE-Remake v0.8.0 Neofetch boot screen](docs/images/02_current_boot.png)
+
+*Screenshots below are captured in the local Trusted-Types mock harness (`en-US`).*
+
+## Screenshots
+
+| Native AI Studio Launcher (`Alt+Shift+R`) | Active Chat & Code Cards |
+| :---: | :---: |
+| ![Native launcher](docs/images/01_native_launcher.png) | ![Current chat](docs/images/03_current_chat.png) |
+| **Slash Command Autocomplete** | **Sessions Table (Local & Drive)** |
+| ![Slash commands](docs/images/04_slash_commands.png) | ![Sessions table](docs/images/05_sessions.png) |
+| **Prompts Library & Editor** | **Settings & Run Parameters** |
+| ![Prompts editor](docs/images/06_prompts.png) | ![Settings panel](docs/images/07_settings.png) |
+
+## Highlights
+
+- **Independent Mode Switcher**: Pure native Google AI Studio on boot; switches instantly via top-left `RE-Remake` launcher or `Alt+Shift+R` (`← AI Studio` / `/exit` restores native UI without reloading).
+- **4-Tab CLI TUI (`Tokyo Night Storm`)**: `Current`, `Sessions`, `Prompts`, and `Settings` tabs with slash commands (`/model`, `/think`, `/temp`, `/sys`, `/drive`, `/ready`, `/exit`), `Ctrl+M` Model Picker, and footer `● Ready` / `● Warming` / `● Error` session probe.
+- **Hardened Zero-Site RPC**: Codec-independent `ListModels` discovery, passive `fetch`/`XHR` sniffer, internal-first `CountTokens` with `SAPISIDHASH` Direct REST fallback, 240s stream stall watchdog, Thinking `OFF` fallback, and wired `Temperature` / `Top-P` / `Max Output Tokens` / `Stop sequences` / `Media Resolution` / `Safety Settings`.
+- **Local IndexedDB + Manual Drive Sync**: Isolated `ais_reremake_db_v1` storage with one-time read-only prompt migration from upstream `ais_zero_db_v1`, plus explicit Drive `.prompt` pull/push preserving `application/vnd.google-makersuite.prompt` and `/u/N/` URLs.
+- **De-Bloated & TrustedHTML-Safe**: Removes wallpaper/image/TTS/STT studios (`1,379,173 B`, **`-32.1%`** vs upstream `2,031,941 B`). Zero `innerHTML` / `eval` / `new Function`, `@grant none`, zero `@downloadURL`/`@updateURL`.
+
+## Install
+
+### Option 1: GitHub Release (Recommended)
+1. Download `RE-Remake_for_AI_Studio.user.js` from [GitHub Releases](https://github.com/wires-are-crossed/RE-Remake-AI-Studio/releases).
+2. Open or drag it into Tampermonkey / Violentmonkey and confirm installation.
+
+### Option 2: Build from Source
+Requires **Node.js** (standard library only; zero `npm` dependencies):
+
+```powershell
+node core/build.mjs
+```
+
+Output is written to `dist/RE-Remake_for_AI_Studio.user.js`.
 
 ## Project Layout
 
@@ -13,64 +49,37 @@ A de-bloated, hardened, and independent Copilot CLI-style 4-tab TUI mode switche
 RE-Remake-AI-Studio/
 +-- AGENTS.md                        # Concise AI contributor rules
 +-- CHANGELOG.md
-+-- LICENSE.txt                      # Upstream PolyForm-Noncommercial-1.0.0 + Required Notice
++-- LICENSE.txt                      # PolyForm-Noncommercial-1.0.0 + Required Notice
 +-- README.md
-+-- .gitattributes                   # Enforces LF on docs/JS, CRLF on .bat/.cmd/.ps1
-+-- .gitignore                       # Isolates .local/, dist/, and binaries
++-- .gitattributes                   # LF on docs/JS, CRLF on .bat/.cmd/.ps1
++-- .gitignore                       # Ignores .local/, dist/, logs/
 +-- core/
-|   +-- build.mjs                    # Zero-dependency Node ESM bundler -> dist/
-|   +-- header.js                    # ==UserScript== metadata + verbatim upstream license
-|   \-- modules/                     # 13 modular userscript sources (00_core..11_pdf_tools, split 07a/07b)
+|   +-- build.mjs                    # Zero-dep ESM bundler with extension auto-discovery
+|   +-- header.js                    # ==UserScript== metadata + verbatim license
+|   \-- modules/                     # 15 core modules (00_core..11_pdf_tools, 07a-07d)
 +-- docs/
-|   \-- REFERENCES.md                # Upstream baseline, module inventory & technical quirks
+|   +-- REFERENCES.md                # Upstream baseline & technical quirks
+|   \-- images/                      # README screenshots
 +-- tests/
-|   +-- check_invariants.mjs         # CSP/TrustedHTML, header/license & strict-no-cyrillic check
-|   +-- test_idb_and_prefs.mjs       # Isolated IDB, legacy prompt migration & UI/toggle tests
-|   +-- test_rpc_engine.mjs          # Hardened ListModels, CountTokens, WAA & Run Settings tests
-|   \-- Verify-Project.ps1           # Hygiene, encoding, EOL & AST verification script
-\-- dist/                            # Generated userscript output (gitignored; run build.mjs)
+|   +-- check_invariants.mjs         # CSP/TrustedHTML, header/license & ASCII/no-Cyrillic check
+|   +-- test_idb_and_prefs.mjs       # Isolated IDB, migration & CLI shell tests
+|   +-- test_rpc_engine.mjs          # ListModels, CountTokens, WAA & Run Settings tests
+|   \-- Verify-Project.ps1           # Hygiene, EOL, encoding & AST verification
+\-- dist/                            # Generated bundle (gitignored)
 ```
 
----
+## Verify
 
-## Key Changes from Upstream `v2.0.0`
+```powershell
+node --check dist/RE-Remake_for_AI_Studio.user.js
+node tests/check_invariants.mjs --strict-no-cyrillic
+node --test tests/test_rpc_engine.mjs tests/test_idb_and_prefs.mjs
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tests\Verify-Project.ps1" -Normalize
+```
 
-* **13-Module Scope (De-Bloated, Split UI)**: Removed Wallpaper/Background/Blur studios, Image Generation (`13_image_gen.js`), Speech/TTS (`14_speech_tts.js`), STT, YouTube/timecode helpers, and custom Theme Studio color pickers while retaining Zero-Site RPC, anti-lag virtualization, Markdown/code rendering, export/import, token counting, and Optical Chat-to-PDF. Split the monolithic workspace UI into `07a_workspace_controller.js` and `07b_cli_shell_ui.js`.
-* **Standard 4-Tab Copilot CLI TUI (`Tokyo Night Storm`, `#1a1b26`)**:
-  * **`Current`**: Frameless Neofetch-style boot banner (2-line FIGlet `Google` / `AI Studio` ASCII art, live specs, clickable command list, 2×8 Storm swatches), fixed `34px` slim session sub-bar outside the scroll container (`.zs-scroller` holds only the chat stream with zero bottom fade mask), and a 3-tier prompt dock with `/` slash-command autocomplete (13 commands including `/exit` with `/ais` alias), focus-guarded `Tab`, `Alt+1..4`, `Ctrl+M` Model Picker, and tier-colored `Think:` chip (`Temp:` hidden from footer; Settings default `null` preserved).
-  * **`Sessions`**: Full-screen monospace table replacing the redundant quick sidebar, with `Source: All | Local | Linked | Drive | Pinned`, `+ New` / `Import` buttons, live remote Google Drive prompt listing, and 1:1 keyboard shortcuts (`/`, `↑/↓`, `Enter`, `←/→`, `n`, `r`, `d`, `p`, `u`, `Tab`, `Esc`).
-  * **`Prompts`**: 2-pane library and real-time System Instructions editor with sharp `2px` CLI rows, hover preview overlay removed (`pointer-events: none !important`), and unclipped header actions.
-  * **`Settings`**: Categorized cards for `Run Parameters` (including `Stop sequences` wired to RPC `cfg[1]`, max 5), `Tools`, `Workspace & Behavior` (optional `Monospace prose`), `Data & Storage`, and **7+1 default-OFF opt-in `Extensions`** (manual turns, A|B dual generation, slim `4px` overview ruler minimap, bookmarks + selection popup, quick snippets, `Ctrl+K` Command Palette, and `/u/N/` Google Multi-Account Switcher with one-shot `sessionStorage` auto-reopen).
-* **Hardened RPC Engine (`03_rpc_engine.js`)**: Codec-independent `ListModels` discovery, passive `fetch`/`XHR` gRPC-web base64 sniffer + retry backoff, direct REST `CountTokens` (`SAPISIDHASH` + key rotation), 240s stream stall watchdog, Thinking `OFF` fallback, cold WAA 403 classification, and live wiring for `Run Settings` payloads (`Temperature`, `Top-P`, `Max Output Tokens`, `Stop sequences`, `Media Resolution`, and `Safety Settings`).
-* **Isolated Storage (`ais_reremake_db_v1`)**: Prevents collisions with upstream `ais_zero_db_v1`, checks `indexedDB.databases()` before performing a one-time read-only migration of prompts and prompt folders only, adds `db.onversionchange` safety, and preserves the active system prompt when creating new chats.
-* **Manual Native AI Studio Drive Pull/Push (`linkedDriveId` / `linkedDriveOwner`)**: Adds explicit, non-destructive session hand-off between local IndexedDB chats and Google Drive `.prompt` files (`application/vnd.google-makersuite.prompt`) via a reverse serializer (`serializeToNativeAiStudioPromptAsync`, emitting `systemInstruction.parts[]`, `chunkedPrompt.pendingInputs`, valid model guard, merged text attachments), structural `appProperties`/`properties` template cloning (`findAiStudioDriveTemplateMeta`), `mimeType`-preserving multipart `POST`/`PATCH` (`saveDrivePromptFile`), `cache: 'no-store'` reads, synchronous concurrency locking (`withDriveSyncLock`), linked-chat import deduplication, `/u/N/` URL preservation, a `linkedDriveOwner` mismatch confirm guard on multi-account Drive pushes, and always-new empty session entry (`ensureFreshSessionOnEnter`, reusing a clean empty root chat while preserving unsent drafts or active streams).
+## Status & License
 
----
-
-## Build & Verify
-
-Requires **Node.js** (built-in standard library only; zero external `npm` dependencies).
-
-1. Build the userscript bundle (`dist/RE-Remake_for_AI_Studio.user.js`):
-   ```powershell
-   node core/build.mjs
-   ```
-2. Run syntax, static CSP/TrustedHTML/English invariants, and unit tests:
-   ```powershell
-   node --check dist/RE-Remake_for_AI_Studio.user.js
-   node tests/check_invariants.mjs --strict-no-cyrillic
-   node --test tests/test_rpc_engine.mjs tests/test_idb_and_prefs.mjs
-   ```
-3. Run repository hygiene & Dual-Zone checks (Windows PowerShell):
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tests\Verify-Project.ps1" -Normalize
-   ```
-
----
-
-## Tested Scope & Licensing
-
-* **Unit / Mock Verification**: **PASS** — `node --check`, `tests/check_invariants.mjs --strict-no-cyrillic`, `tests/test_rpc_engine.mjs` (11/11), `tests/test_idb_and_prefs.mjs` (10/10), and `tests/Verify-Project.ps1 -Normalize` (`ALL CHECKS PASSED!`).
-* **Browser Visual / DOM Verification**: **PASS (Local Trusted-Types Native-Shell Mock Harness)** — Verified end-to-end scenarios (`S0`–`S5`, including pure native AIS boot, top-left `RE-Remake` launcher docked in `ms-navbar-v2 nav`, hotkey isolation when closed, 4-tab CLI navigation, Neofetch FIGlet `Google` / `AI Studio` boot banner, fixed `34px` session sub-bar, unclipped `.zs-scroller` bottom output, `Prompts` overlay-free 2-pane editing with unclipped `Delete`, `/exit` return, slim `4px` overview ruler minimap, `Stop sequences` RPC payload, `Save` + `PATCH` Update preserving `application/vnd.google-makersuite.prompt` in Drive list, and all 8 default-OFF extensions) in isolated headless Google Chrome under `Content-Security-Policy: require-trusted-types-for 'script';` against local mock RPC/Drive/IndexedDB fixtures (`13` screenshots, `0` console/CDP/CSP errors, `0` horizontal overflow at `1440x900` and `900x760`, `0` Cyrillic UI strings, `0` legacy promo strings).
-* **Live AI Studio (`https://aistudio.google.com/`)**: **PARTIAL / RE-TEST PENDING** — User validated core pre-polish `v0.7.0-exp.1` flows in live AI Studio (4-tab UI, Drive History browsing, account switching) and approved promoting this design as the `main` standard. The final `v0.7.0` post-polish build, unauthenticated login-state handling, and the full Live RPC matrix (`countMediaTokensExact`, Thinking/WAA edge cases, non-default Run Settings) remain `UNTESTED`.
-* **License / Attribution**: Upstream `Remake for AI Studio` is licensed under `PolyForm-Noncommercial-1.0.0` (`Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014`, `https://github.com/darthalex2014/Remake-For-Ai-Studio`). All distributed builds retain `@grant none`, zero `@downloadURL`/`@updateURL`, the verbatim `PolyForm-Noncommercial-1.0.0` license block, and the upstream `Required Notice:`.
+- **Unit & Local Mock E2E**: **PASS** (`21/21` Node tests, `check_invariants.mjs --strict-no-cyrillic`, Headless Chrome Trusted-Types `S0`–`S5`, `Verify-Project.ps1 -Normalize`).
+- **Live Google AI Studio (`v0.8.0`)**: **UNTESTED / re-verification pending** (pre-refactor `v0.7.0-exp.1` core UI and Drive flows were previously validated live; final `v0.8.0` RPC/WAA/`● Ready` matrix remains unverified in live Tampermonkey).
+- **License**: `PolyForm-Noncommercial-1.0.0` (see [LICENSE.txt](LICENSE.txt)).
+- `Required Notice: Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014 (https://github.com/darthalex2014/Remake-For-Ai-Studio)`

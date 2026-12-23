@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RE-Remake for AI Studio
 // @namespace    RE-Remake-AI-Studio
-// @version      0.7.0
+// @version      0.8.0
 // @description  Independent Copilot CLI-style local workspace mode switcher for Google AI Studio — de-bloated, TrustedHTML-safe, and RPC-hardened fork of Remake for AI Studio (upstream v2.0.0).
 // @author       RE-Remake-AI-Studio (based on Remake for AI Studio by WyccStreams / darthalex2014)
 // @copyright    2026, RE-Remake-AI-Studio; upstream Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014

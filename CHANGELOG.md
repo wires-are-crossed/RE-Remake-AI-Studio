@@ -4,9 +4,12 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
-## [Unreleased]
+## [0.8.0] - 2026-12-24
 
 ### Added
+- **Release Docs & Internal Screenshots (`README.md`, `docs/images/`, `docs/personal/`)**:
+  - Refreshed `README.md` with concise English overview, unofficial/ToS/noncommercial disclaimer, install/build steps, and 7 freshly captured `en-US` mock-harness screenshots (`docs/images/`).
+  - Added compact `docs/personal/README.md` and 2 `en-US` screenshots (`docs/personal/images/`) documenting the optional `personal` branch extensions (`12_ext_account_switcher.js`, `13_ext_dual_gen.js`).
 - **Footer Session Ready Probe (`● Ready` / `● Warming` / `● Error`) & `/ready` (`/status`) Command (`core/modules/03_rpc_engine.js`, `core/modules/07d_cli_shell_ui.js`, `core/modules/01_css_themes.js`)**:
   - Restored the interactive WAA session warmup/readiness indicator at the right edge of the bottom footer status bar using plain status labels (`Ready` / `Warming` / `Error`) with technical WAA details in the hover tooltip.
   - Added `Z.rpc.probeSessionReady()` and `/ready` (alias `/status`) to probe the WAA token on demand, clear stale errors once warm, and trigger `fetchModels()` if the model list is empty.
