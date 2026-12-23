@@ -2241,8 +2241,9 @@
         }
       }
     }
-    const ph = (el.classList.contains('zs-turn-pair') && mB)
-      ? Z.turns?.buildPlaceholderTurnPair?.(m, mB, hPx)
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
+    const ph = (el.classList.contains('zs-turn-pair') && mB && pairAdapter?.buildPlaceholderPair)
+      ? pairAdapter.buildPlaceholderPair(m, mB, hPx)
       : Z.turns?.buildPlaceholderTurnCard?.(m, hPx);
     if (!ph) return null;
     el.replaceWith(ph);

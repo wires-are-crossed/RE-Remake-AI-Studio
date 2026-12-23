@@ -13,13 +13,11 @@
   const TOGGLES_KEY = 'ais_reremake_v1_toggles';
   const FEATURE_TOGGLE_DEFAULTS = {
     enableManualTurns: false,
-    enableDualGen: false,
     enableMinimap: false,
     enableBookmarks: false,
     enableBookmarkSelectionPopup: false,
     enableSnippets: false,
     enableCommandPalette: false,
-    enableAccountSwitcher: false,
   };
 
   function loadToggles() {
@@ -44,6 +42,9 @@
   const composerActionProviders = [];
   const topbarActionProviders = [];
   const selectionProviders = [];
+  const settingsExtensions = [];
+  const slashCommands = [];
+  let turnPairAdapter = null;
 
   const ICONS = {
     menu: 'M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z',
@@ -524,10 +525,13 @@
     getTurnActionProviders() {
       return turnActionProviders;
     },
-    registerComposerAction(provider) {
+    registerComposerAction(provider, opts = null) {
       if (typeof provider === 'function') {
-        composerActionProviders.push(provider);
-        Z.emit('composerActions:added', provider);
+        const entry = (opts && typeof opts === 'object')
+          ? { fn: provider, slot: opts.slot || 'beforeAttach' }
+          : provider;
+        composerActionProviders.push(entry);
+        Z.emit('composerActions:added', entry);
       }
     },
     getComposerActionProviders() {
@@ -548,6 +552,63 @@
     getSelectionProviders() {
       return selectionProviders;
     },
+    registerSettingsExtension(ext) {
+      if (!ext || typeof ext !== 'object' || !ext.key || !ext.label) return false;
+      const key = String(ext.key);
+      if (!Object.prototype.hasOwnProperty.call(FEATURE_TOGGLE_DEFAULTS, key)) {
+        FEATURE_TOGGLE_DEFAULTS[key] = Boolean(ext.defaultVal);
+      }
+      const existingIdx = settingsExtensions.findIndex((x) => x.key === key);
+      const entry = {
+        key,
+        label: String(ext.label),
+        desc: ext.desc ? String(ext.desc) : '',
+        defaultVal: Boolean(ext.defaultVal),
+        indent: Boolean(ext.indent),
+        isDisabled: typeof ext.isDisabled === 'function' ? ext.isDisabled : null,
+        onChange: typeof ext.onChange === 'function' ? ext.onChange : null,
+      };
+      if (existingIdx >= 0) settingsExtensions[existingIdx] = entry;
+      else settingsExtensions.push(entry);
+      Z.emit('settingsExtensions:added', entry);
+      return true;
+    },
+    getSettingsExtensions() {
+      return settingsExtensions;
+    },
+    isExtensionRegistered(key) {
+      return settingsExtensions.some((x) => x.key === key);
+    },
+    registerSlashCommand(def) {
+      if (!def || typeof def !== 'object' || !def.cmd || typeof def.handler !== 'function') return false;
+      const cmd = String(def.cmd).trim().toLowerCase();
+      if (!cmd.startsWith('/')) return false;
+      const entry = {
+        cmd,
+        arg: def.arg ? String(def.arg) : '',
+        desc: def.desc ? String(def.desc) : '',
+        aliases: Array.isArray(def.aliases) ? def.aliases.map((a) => String(a).trim().toLowerCase()).filter(Boolean) : [],
+        handler: def.handler,
+      };
+      const existingIdx = slashCommands.findIndex((x) => x.cmd === cmd);
+      if (existingIdx >= 0) slashCommands[existingIdx] = entry;
+      else slashCommands.push(entry);
+      Z.emit('slashCommands:added', entry);
+      return true;
+    },
+    getSlashCommands() {
+      return slashCommands;
+    },
+    registerTurnPairAdapter(adapter) {
+      turnPairAdapter = (adapter && typeof adapter === 'object') ? adapter : null;
+      Z.turnPairAdapter = turnPairAdapter;
+      Z.emit('turnPairAdapter:changed', turnPairAdapter);
+      return turnPairAdapter;
+    },
+    getTurnPairAdapter() {
+      return turnPairAdapter;
+    },
+    turnPairAdapter: null,
 
     confirm(opts = {}) {
       const {

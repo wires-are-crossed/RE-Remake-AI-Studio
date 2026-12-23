@@ -15,7 +15,9 @@ const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_st
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
 const SRC_07A = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07a_workspace_controller.js'), 'utf8');
-const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_cli_shell_ui.js'), 'utf8');
+const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_media_and_modals.js'), 'utf8');
+const SRC_07C = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07c_context_manager.js'), 'utf8');
+const SRC_07D = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07d_cli_shell_ui.js'), 'utf8');
 const SRC_09 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '09_export_import.js'), 'utf8');
 
 function cloneIdbVal(v) {
@@ -663,7 +665,9 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
     vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
     vm.runInContext(SRC_07A, ctx, { filename: '07a_workspace_controller.js' });
-    vm.runInContext(SRC_07B, ctx, { filename: '07b_cli_shell_ui.js' });
+    vm.runInContext(SRC_07B, ctx, { filename: '07b_media_and_modals.js' });
+    vm.runInContext(SRC_07C, ctx, { filename: '07c_context_manager.js' });
+    vm.runInContext(SRC_07D, ctx, { filename: '07d_cli_shell_ui.js' });
   }
   if (withIo) {
     vm.runInContext(SRC_09, ctx, { filename: '09_export_import.js' });
@@ -838,17 +842,19 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal(prefs.persistLastSystemPrompt, true);
   assert.equal(prefs.lastSystemPromptId, null);
   assert.equal(prefs.enableManualTurns, false);
-  assert.equal(prefs.enableDualGen, false);
   assert.equal(prefs.enableMinimap, false);
   assert.equal(prefs.enableBookmarks, false);
   assert.equal(prefs.enableBookmarkSelectionPopup, false);
   assert.equal(prefs.enableSnippets, false);
   assert.equal(prefs.enableCommandPalette, false);
-  assert.equal(prefs.enableAccountSwitcher, false);
+  assert.equal(prefs.enableDualGen, undefined);
+  assert.equal(prefs.enableAccountSwitcher, undefined);
+  assert.equal(prefs.leftCollapsed, undefined);
+  assert.equal(prefs.rightCollapsed, undefined);
+  assert.equal(prefs.runSettingsCollapsed, undefined);
   assert.equal(prefs.monospaceProse, false);
   assert.deepEqual(Array.from(prefs.stopSequences || []), []);
   assert.equal(prefs.themeId, 'tokyo-night');
-  assert.equal(prefs.runSettingsCollapsed, false);
   assert.equal(prefs.temperature, null);
   assert.equal(prefs.topP, null);
   assert.equal(prefs.maxOutputTokens, null);
@@ -888,7 +894,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   // Feature toggles default OFF state: zero controls/listeners mounted
   const uiRefs = h.Z.uiRefs;
   assert.equal(uiRefs.manualTurnsStack.isConnected, false);
-  assert.equal(uiRefs.dualSendBtn.isConnected, false);
+  assert.equal(uiRefs.dualSendBtn, undefined);
   assert.equal(uiRefs.bookmarksBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksPop.isConnected, false);
   assert.equal(uiRefs.snippetsBtn.isConnected, false);
@@ -914,15 +920,13 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   const selOutOff = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
   assert.equal(selOutOff, null);
 
-  // Toggle all 5 ON
+  // Toggle built-in features ON
   h.Z.setFeatureEnabled('enableManualTurns', true);
-  h.Z.setFeatureEnabled('enableDualGen', true);
   h.Z.setFeatureEnabled('enableMinimap', true);
   h.Z.setFeatureEnabled('enableBookmarks', true);
   h.Z.setFeatureEnabled('enableSnippets', true);
 
   assert.equal(uiRefs.manualTurnsStack.isConnected, true);
-  assert.equal(uiRefs.dualSendBtn.isConnected, true);
   assert.equal(uiRefs.bookmarksBtn.isConnected, true);
   assert.equal(uiRefs.bookmarksPop.isConnected, true);
   assert.equal(uiRefs.snippetsBtn.isConnected, true);
@@ -940,20 +944,18 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
     chat4,
     [{ id: 'm_test', role: 'model', text: 'hello' }]
   );
-  assert.ok(sampleTurnOn.querySelector('[data-act="rerunAb"]'));
+  assert.equal(sampleTurnOn.querySelector('[data-act="rerunAb"]'), null);
   assert.ok(sampleTurnOn.querySelector('[data-act="bookmark"]'));
   const selOutOn = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
   assert.ok(selOutOn);
 
   // Toggle all back OFF cleanly removes DOM nodes & listeners
   h.Z.setFeatureEnabled('enableManualTurns', false);
-  h.Z.setFeatureEnabled('enableDualGen', false);
   h.Z.setFeatureEnabled('enableMinimap', false);
   h.Z.setFeatureEnabled('enableBookmarks', false);
   h.Z.setFeatureEnabled('enableSnippets', false);
 
   assert.equal(uiRefs.manualTurnsStack.isConnected, false);
-  assert.equal(uiRefs.dualSendBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksBtn.isConnected, false);
   assert.equal(uiRefs.bookmarksPop.isConnected, false);
   assert.equal(uiRefs.snippetsBtn.isConnected, false);
@@ -966,7 +968,7 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
   assert.equal((h.docListeners.get('mouseup')?.size || 0), 0);
 });
 
-test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed header, unclipped scroller, no sidebar, clean prompts, /exit & /ais, account reopen flag', async () => {
+test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed header, no preview popup, Ready chip & /ready, extension hooks', async () => {
   const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withIo: true });
   await h.Z.db.initDb();
   await new Promise(r => setTimeout(r, 15));
@@ -994,7 +996,7 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
 
   // Quick sidebar removed; Sessions tab filter bar exposes + New and Import
   assert.equal(zeroRoot.querySelector('#__zero_left_rail'), null);
-  assert.equal(h.Z.uiRefs.chatsListBox, null);
+  assert.equal(h.Z.uiRefs.chatsListBox, undefined);
   assert.equal(/open sidebar|hide sidebar/i.test(zeroRoot.querySelector('.cli-footer-bar')?.textContent || ''), false);
 
   // Footer hides Temp: and exposes tier-colored Think: chip
@@ -1021,6 +1023,17 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   assert.ok(neo.textContent.includes('/exit'));
   assert.equal(neo.querySelectorAll('.cli-neo-sw').length, 16);
 
+  // Zero dead side preview element in portal; main has zero personal extension UI
+  assert.equal(portalEl.querySelector('.zs-side-preview'), null);
+  assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
+  assert.equal(zeroRoot.querySelector('.zs-dual-run-btn'), null);
+
+  // Ready chip sits at right edge of footer bar and responds to rpc:status + /ready + /status
+  const readyBtn = footerBar.querySelector('.cli-fb-ready');
+  assert.ok(readyBtn);
+  assert.equal(footerBar.querySelector('.cli-fb-right').children[footerBar.querySelector('.cli-fb-right').children.length - 1], readyBtn);
+  assert.equal(readyBtn.dataset.readyState, 'wait');
+
   // Tab focus guard: blocked inside TEXTAREA/INPUT, works when focused outside inputs
   h.ctx.document.activeElement = h.Z.uiRefs.composerTa;
   assert.equal(dispatchWinKey({ key: 'Tab' }), false);
@@ -1035,7 +1048,7 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   assert.equal(h.Z.uiState.settingsOpen, true);
   dispatchWinKey({ altKey: true, key: '3' });
   assert.equal(h.Z.uiState.activeTab, 'prompts');
-  assert.equal(portalEl.querySelector('.zs-side-preview')?.classList?.contains('visible'), false);
+  assert.equal(portalEl.querySelector('.zs-side-preview'), null);
   dispatchWinKey({ altKey: true, key: '1' });
   assert.equal(h.Z.uiState.activeTab, 'current');
 
@@ -1055,18 +1068,14 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   h.Z.ui.openWorkspace();
   dispatchWinKey({ altKey: true, key: '4' });
 
-  // Settings tab: Extensions default OFF, Account Switcher pill hidden until enabled
+  // Settings tab: 6 built-in extensions default OFF; personal extensions absent on main
   assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
-  h.Z.setFeatureEnabled('enableAccountSwitcher', true);
   h.Z.setFeatureEnabled('enableBookmarks', true);
   h.Z.setFeatureEnabled('enableCommandPalette', true);
-  assert.ok(zeroRoot.querySelector('.cli-acct-pill'));
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, true);
-  h.Z.setFeatureEnabled('enableAccountSwitcher', false);
   h.Z.setFeatureEnabled('enableBookmarks', false);
   h.Z.setFeatureEnabled('enableCommandPalette', false);
-  assert.equal(zeroRoot.querySelector('.cli-acct-pill'), null);
   assert.equal(h.Z.uiRefs.bookmarksBtn.isConnected, false);
 
   // Stop sequences editor adds/removes cleanly on prefs.stopSequences
@@ -1077,13 +1086,57 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   assert.deepEqual(Array.from(h.Z.db.store.prefs.stopSequences), ['END_TURN']);
 
   // Sessions tab Source filter includes Drive and queries listDrivePromptFiles
+  let probeCalls = 0;
   h.Z.rpc = {
-    state: { models: [{ id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' }], errorText: '' },
+    state: { models: [{ id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' }], errorText: '', statusTone: 'wait', statusText: 'Warming' },
     getAccountInfo: () => ({ email: 'acct2@example.com', uIndex: '1' }),
     getModelMeta: () => ({ defaultTemp: 1, defaultTopP: 0.95, maxOutTokens: 65536 }),
     normalizeStopSequences: (raw) => (Array.isArray(raw) ? raw : []).slice(0, 5),
     listDrivePromptFiles: async () => [{ id: 'drv_remote_1', name: 'Remote AIS Prompt', size: 1200, modifiedTime: new Date().toISOString() }],
+    probeSessionReady: async () => {
+      probeCalls++;
+      h.Z.rpc.state.statusTone = 'ok';
+      h.Z.rpc.state.statusText = 'Ready · WAA 1620b';
+      h.Z.emit('rpc:status');
+      return { ok: true, ready: true, tokenLen: 1620, delta: 60, modelsCount: 1 };
+    },
   };
+  await h.Z.ui.runSlashCommand('/ready');
+  assert.equal(probeCalls, 1);
+  assert.equal(readyBtn.dataset.readyState, 'ok');
+  assert.equal(readyBtn.textContent.includes('Ready'), true);
+  await h.Z.ui.runSlashCommand('/status');
+  assert.equal(probeCalls, 2);
+  readyBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(probeCalls, 3);
+  h.Z.rpc.state.statusTone = 'err';
+  h.Z.rpc.state.errorText = 'Mock failure';
+  h.Z.emit('rpc:status');
+  assert.equal(readyBtn.dataset.readyState, 'err');
+  h.Z.rpc.state.errorText = '';
+  h.Z.rpc.state.statusTone = 'ok';
+  h.Z.emit('rpc:status');
+
+  // Generic extension hooks work end-to-end when registered dynamically
+  let mockSlashArg = '';
+  h.Z.registerSettingsExtension({ key: 'enableMockExt', label: 'Mock Extension', defaultVal: false });
+  assert.equal(h.Z.isExtensionRegistered('enableMockExt'), true);
+  assert.equal(h.Z.isFeatureEnabled('enableMockExt'), false);
+  h.Z.registerSlashCommand({ cmd: '/mockext', arg: '[val]', desc: 'Mock test cmd', aliases: ['/mx'], handler: async ({ arg }) => { mockSlashArg = arg; } });
+  await h.Z.ui.runSlashCommand('/mx hello');
+  assert.equal(mockSlashArg, 'hello');
+  const mockTopBtn = h.ctx.document.createElement('button');
+  mockTopBtn.className = 'mock-top-ext';
+  h.Z.registerTopbarAction(() => mockTopBtn);
+  assert.ok(zeroRoot.querySelector('.mock-top-ext'));
+  const mockCompBtn = h.ctx.document.createElement('button');
+  mockCompBtn.className = 'mock-comp-ext';
+  h.Z.registerComposerAction(() => mockCompBtn, { slot: 'beforeSend' });
+  assert.ok(zeroRoot.querySelector('.mock-comp-ext'));
+  const compChildren = h.Z.uiRefs.composerBarEl.children;
+  assert.ok(compChildren.indexOf(mockCompBtn) < compChildren.indexOf(h.Z.uiRefs.sendBtn));
+
   h.Z.ui.setSessionsSource('drive');
   await new Promise(r => setTimeout(r, 20));
   assert.ok(zeroRoot.querySelector('[data-drive-id="drv_remote_1"]'));
@@ -1108,32 +1161,6 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyR', key: 'R' });
   assert.equal(h.Z.uiState.workspaceOpen, true);
   assert.equal(zeroRoot.classList.contains('ais-re-hidden'), false);
-});
-
-test('CP 6-4 (H): Account switcher one-shot sessionStorage reopen flag auto-reopens workspace and clears immediately', async () => {
-  const h = createIdbHarness({
-    initialDbs: {},
-    supportDatabasesApi: true,
-    withUi: true,
-    initialPathname: '/u/1/prompts/new_chat',
-    mountNativeShell: true,
-  });
-  await h.Z.db.initDb();
-  await new Promise(r => setTimeout(r, 15));
-  assert.equal(h.Z.uiState.workspaceOpen, false);
-
-  // Fresh flag within 30s TTL auto-reopens once and clears immediately
-  h.ctx.sessionStorage.setItem('__ais_reremake_reopen_once_v1', JSON.stringify({ ts: Date.now() }));
-  h.Z.ui.mountUi();
-  assert.equal(h.Z.uiState.workspaceOpen, true);
-  assert.equal(h.ctx.sessionStorage.getItem('__ais_reremake_reopen_once_v1'), null);
-
-  // Stale flag (>30s) must NOT auto-open and must be cleared
-  h.ctx.sessionStorage.setItem('__ais_reremake_reopen_once_v1', JSON.stringify({ ts: Date.now() - 60000 }));
-  h.Z.ui.closeWorkspace({ fromAuto: true });
-  h.Z.ui.mountUi();
-  assert.equal(h.Z.uiState.workspaceOpen, false);
-  assert.equal(h.ctx.sessionStorage.getItem('__ais_reremake_reopen_once_v1'), null);
 });
 
 test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-navbar-v2 nav, isolates hotkeys, falls back when collapsed, and respects autoOpenWorkspace', async () => {
@@ -1192,8 +1219,8 @@ test('CP 5-2: Native-shell Option A boots closed, docks launcher at top of ms-na
   assert.equal(dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyF', key: 'F' }), false);
   assert.equal(dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyS', key: 'S' }), false);
   assert.equal(dispatchWinKey({ key: 'Escape' }), false);
-  assert.equal(h.Z.db.store.prefs.leftCollapsed, false);
-  assert.equal(h.Z.db.store.prefs.rightCollapsed, false);
+  assert.equal(h.Z.db.store.prefs.leftCollapsed, undefined);
+  assert.equal(h.Z.db.store.prefs.rightCollapsed, undefined);
   assert.equal(Boolean(h.Z.uiState.settingsOpen), false);
 
   // Alt+Shift+R opens full-viewport workspace & hides launcher

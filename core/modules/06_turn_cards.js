@@ -68,50 +68,14 @@
     }
     for (const el of chatCol.querySelectorAll('.zs-turn[data-msg-id]')) {
       const msgStreaming = streamingSet.has(el.dataset.msgId);
-      el.querySelectorAll('.zs-act-btn[data-act="rerun"], .zs-act-btn[data-act="rerunAb"]').forEach((b) => {
+      el.querySelectorAll('.zs-act-btn[data-act="rerun"]').forEach((b) => {
         b.disabled = isGenerating;
       });
       el.querySelectorAll('.zs-act-btn[data-act="delete"]').forEach((b) => {
         b.disabled = msgStreaming;
       });
     }
-    for (const pairEl of chatCol.querySelectorAll('.zs-turn-pair[data-msg-id]')) {
-      const idA = pairEl.dataset.msgId || '';
-      const idB = pairEl.dataset.pairBId || '';
-      const pairStreaming = streamingSet.has(idA) || streamingSet.has(idB);
-      pairEl.querySelectorAll('.zs-ab-pick-btn').forEach((b) => {
-        b.disabled = pairStreaming;
-      });
-    }
-  }
-
-  function syncPairWrapperState(pairEl, msgs, msgById = null) {
-    if (!pairEl) return;
-    const idA = pairEl.dataset?.msgId;
-    const idB = pairEl.dataset?.pairBId;
-    const mA = msgById ? msgById.get(idA)?.m : msgs.find(x => x && x.id === idA);
-    const mB = msgById ? msgById.get(idB)?.m : msgs.find(x => x && x.id === idB);
-    const undecided = Boolean(mA && mB && !mA.hidden && !mB.hidden);
-    pairEl.classList.toggle('is-undecided', undecided);
-    const pairStreaming = Boolean(mA?.isStreaming || mB?.isStreaming);
-    const cards = pairEl.querySelectorAll(':scope > .zs-turn[data-msg-id]');
-    for (let k = 0; k < cards.length; k++) {
-      const card = cards[k];
-      const cid = card.dataset.msgId;
-      const self = cid === idA ? mA : (cid === idB ? mB : null);
-      const sib = cid === idA ? mB : (cid === idB ? mA : null);
-      const isWinner = Boolean(self && sib && !self.hidden && sib.hidden);
-      card.classList.toggle('is-ab-winner', isWinner);
-      const pickBtn = card.querySelector('.zs-ab-pick-btn');
-      if (pickBtn) {
-        pickBtn.classList.toggle('is-chosen', isWinner);
-        pickBtn.disabled = pairStreaming;
-        pickBtn.textContent = isWinner ? 'Chosen ✓' : 'Choose';
-        pickBtn.title = isWinner
-          ? 'Selected variant (included in model context)'
-          : 'Choose this variant and hide the other from context';
-      }
-    }
+    Z.getTurnPairAdapter?.()?.syncGenerating?.(chatCol, streamingSet, isGenerating);
   }
 
   function syncTurnContextStates() {
@@ -199,10 +163,11 @@
     };
 
     const cards = chatCol.children;
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
     for (let i = 0; i < cards.length; i++) {
       const el = cards[i];
-      if (el.classList?.contains('zs-turn-pair')) {
-        syncPairWrapperState(el, msgs, msgById);
+      if (el.classList?.contains('zs-turn-pair') || el.dataset?.pairBId) {
+        pairAdapter?.syncPairWrapper?.(el, msgs, msgById);
         if (el.dataset?.zsPlaceholder !== '1') {
           const subCards = el.querySelectorAll(':scope > .zs-turn[data-msg-id]');
           for (let k = 0; k < subCards.length; k++) syncOneCardEl(subCards[k]);
@@ -214,23 +179,6 @@
     Z.ui?.updateComposerButtons?.();
     Z.minimap?.updateLayout?.(true);
     Z.tokens?.scheduleTokenRefresh?.(true);
-  }
-
-  function chooseDualVariant(msgId) {
-    const chat = Z.db.getActiveChat();
-    const msgs = Z.db.getActiveMessages();
-    if (!chat || !msgId) return false;
-    const m = msgs.find(x => x && x.id === msgId);
-    if (!m || !m.abGroupId) return false;
-    const sib = msgs.find(x => x && x.abGroupId === m.abGroupId && x.id !== m.id);
-    if (!sib) return false;
-    if (m.isStreaming || sib.isStreaming) return false;
-    m.hidden = false;
-    sib.hidden = true;
-    Z.db.markChatDirty(chat.id);
-    syncTurnContextStates();
-    Z.emit('rpc:status');
-    return true;
   }
 
   function hideAboveFrom(idx) {
@@ -565,32 +513,13 @@
     else container.textContent = text || '';
   }
 
-  function findPairPartnerInMessages(m, idxHint, messages) {
-    if (!m?.abGroupId || !Array.isArray(messages)) return null;
-    if (idxHint + 1 < messages.length && messages[idxHint + 1]?.abGroupId === m.abGroupId && messages[idxHint + 1] !== m) {
-      return messages[idxHint + 1];
-    }
-    if (idxHint - 1 >= 0 && messages[idxHint - 1]?.abGroupId === m.abGroupId && messages[idxHint - 1] !== m) {
-      return messages[idxHint - 1];
-    }
-    return messages.find(x => x && x.abGroupId === m.abGroupId && x.id !== m.id) || null;
-  }
-
-  function findPairSpanLocal(messages, idx) {
-    const m = messages?.[idx];
-    if (!m || !m.abGroupId) return { start: idx, count: 1, paired: false };
-    if (idx > 0 && messages[idx - 1]?.abGroupId === m.abGroupId) return { start: idx - 1, count: 2, paired: true };
-    if (idx + 1 < messages.length && messages[idx + 1]?.abGroupId === m.abGroupId) return { start: idx, count: 2, paired: true };
-    return { start: idx, count: 1, paired: false };
-  }
-
   function isAboveLastModel(messages, idx) {
     const cur = messages[idx];
-    const skipGrp = cur?.abGroupId || null;
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role === 'model') {
-        if (skipGrp && m.abGroupId === skipGrp) return false;
+        if (pairAdapter?.isSameGroup?.(cur, m)) return false;
         return idx < i;
       }
     }
@@ -612,24 +541,6 @@
       if (!ok) return;
     }
     Z.rpc?.rerunTurn?.(idx);
-  }
-
-  async function requestRerunDualTurn(idx, messages) {
-    const activeChat = Z.db?.getActiveChat?.();
-    if (Z.rpc?.isChatGenerating?.(activeChat?.id)) return;
-    const m = messages[idx];
-    const span = m?.abGroupId ? findPairSpanLocal(messages, idx) : { start: idx, count: 1 };
-    const checkIdx = (m?.role !== 'user') ? (span.start + span.count - 1) : idx;
-    if (m?.role !== 'user' && isAboveLastModel(messages, checkIdx)) {
-      const ok = await Z.confirm({
-        title: 'Regenerate dual A|B?',
-        message: 'This model response is above the last model turn. Regenerate both A and B variants?',
-        confirmLabel: 'Regenerate A|B',
-        danger: true,
-      });
-      if (!ok) return;
-    }
-    Z.rpc?.rerunDualTurn?.(idx);
   }
 
   function watchAttachmentWrapResize(wrapEl, turnEl, chatId, turnId) {
@@ -724,7 +635,7 @@
     oldEl._zsMdCtrl?.clear?.();
     const fresh = buildTurnCard(msgs[idx], idx, chat, msgs);
     oldEl.replaceWith(fresh);
-    if (pairHost) syncPairWrapperState(pairHost, msgs);
+    if (pairHost) Z.getTurnPairAdapter?.()?.syncPairWrapper?.(pairHost, msgs);
     const newStrip = fresh.querySelector('.zs-media-strip');
     if (newStrip) {
       const newCardCount = newStrip.querySelectorAll('.zs-media-card').length;
@@ -868,50 +779,6 @@
     );
   }
 
-  function buildPlaceholderTurnPair(mA, mB, exactH = null) {
-    const chatId = Z.db?.getActiveChat?.()?.id;
-    const cachedH = exactH || Z.perf?.getMeasuredTurnHeight?.(chatId, mA.id) || 0;
-    let styleAttr;
-    if (cachedH > 0) {
-      styleAttr = `height:${cachedH}px; min-height:${cachedH}px; overflow:hidden;`;
-    } else {
-      const estH = Math.max(estimateTurnHeightForPlaceholder(mA, 58), estimateTurnHeightForPlaceholder(mB, 58));
-      styleAttr = `min-height:${estH}px;`;
-    }
-    const undecided = !mA.hidden && !mB.hidden;
-    const makePhCol = (m, label) => h('div', {
-      className: `zs-turn role-${m.role} is-placeholder${m.hidden ? ' is-hidden-ctx' : ''}`,
-      'data-msg-id': m.id,
-    },
-      h('div', { className: 'zs-author-row' },
-        h('span', { className: `zs-ab-pill${label === 'B' ? ' is-b' : ''}`, textContent: label }),
-        h('span', { className: 'zs-author-name', textContent: 'Model' }),
-        h('span', { className: 'zs-turn-time', textContent: `${(m.text || '').length.toLocaleString('en-US')} ch` })
-      )
-    );
-    return h('div', {
-      className: `zs-turn-pair is-placeholder${undecided ? ' is-undecided' : ''}`,
-      'data-ab-group': mA.abGroupId || '',
-      'data-msg-id': mA.id,
-      'data-pair-b-id': mB.id,
-      'data-zs-placeholder': '1',
-      style: styleAttr,
-    }, makePhCol(mA, mA.abSide || 'A'), makePhCol(mB, mB.abSide || 'B'));
-  }
-
-  function buildTurnPair(mA, mB, idxA, chat, messages) {
-    const idxB = (idxA + 1 < messages.length && messages[idxA + 1] === mB) ? idxA + 1 : messages.indexOf(mB);
-    const cardA = buildTurnCard(mA, idxA, chat, messages);
-    const cardB = buildTurnCard(mB, idxB, chat, messages);
-    const undecided = !mA.hidden && !mB.hidden;
-    return h('div', {
-      className: `zs-turn-pair${undecided ? ' is-undecided' : ''}`,
-      'data-ab-group': mA.abGroupId || '',
-      'data-msg-id': mA.id,
-      'data-pair-b-id': mB.id,
-    }, cardA, cardB);
-  }
-
   function hydrateTurnEl(el) {
     if (!el || el.dataset?.zsPlaceholder !== '1') return el;
     const chat = Z.db.getActiveChat();
@@ -922,13 +789,8 @@
     if (idx < 0) return el;
     const pairBId = el.dataset?.pairBId;
     if (pairBId) {
-      const mB = msgs.find(x => x && x.id === pairBId);
-      if (mB) {
-        const freshPair = buildTurnPair(msgs[idx], mB, idx, chat, msgs);
-        el.replaceWith(freshPair);
-        Z.ui?.reapplyActiveFindOnNode?.(freshPair);
-        return freshPair;
-      }
+      const hydratedPair = Z.getTurnPairAdapter?.()?.hydratePair?.(el, idx, chat, msgs);
+      if (hydratedPair) return hydratedPair;
     }
     const fresh = buildTurnCard(msgs[idx], idx, chat, msgs);
     el.replaceWith(fresh);
@@ -1031,25 +893,6 @@
     schedulePinnedSubheads();
     Z.tokens?.scheduleVisualSync?.();
     return node;
-  }
-
-  function appendTurnPair(mA, mB) {
-    const chat = Z.db.getActiveChat();
-    const msgs = Z.db.getActiveMessages();
-    const chatCol = Z.uiRefs?.chatCol;
-    if (!chat || !chatCol || !mA || !mB) return null;
-    const empty = chatCol.querySelector('.zs-empty-state');
-    if (empty) empty.remove();
-    const idxA = msgs.indexOf(mA);
-    const pairNode = buildTurnPair(mA, mB, idxA >= 0 ? idxA : Math.max(0, msgs.length - 2), chat, msgs);
-    chatCol.appendChild(pairNode);
-    const sc = Z.uiRefs?.scroller;
-    if (sc) sc.scrollTop = sc.scrollHeight;
-    Z.perf?.scheduleSyncWindows?.();
-    Z.minimap?.scheduleUpdate?.();
-    schedulePinnedSubheads();
-    Z.tokens?.scheduleVisualSync?.();
-    return pairNode;
   }
 
   function computeInlineEditRoom(cardEl) {
@@ -1714,11 +1557,9 @@
       const i = messages.indexOf(m);
       return i >= 0 ? i : 0;
     };
-    const abPartner = m.abGroupId ? findPairPartnerInMessages(m, _idx, messages) : null;
-    const isAbWinner = Boolean(abPartner && !m.hidden && abPartner.hidden);
 
     const card = h('div', {
-      className: `zs-turn role-${m.role}${isEditing ? ' is-editing' : ''}${m.hidden ? ' is-hidden-ctx' : ''}${m.shielded ? ' is-shielded' : ''}${isAbWinner ? ' is-ab-winner' : ''}`,
+      className: `zs-turn role-${m.role}${isEditing ? ' is-editing' : ''}${m.hidden ? ' is-hidden-ctx' : ''}${m.shielded ? ' is-shielded' : ''}`,
       'data-msg-id': m.id,
     });
 
@@ -1792,21 +1633,9 @@
       onClick: () => requestRerunTurn(getIdx(), messages),
     }, makeSvg(ICONS.rerun, 16));
 
-    const dualEnabled = typeof Z.isFeatureEnabled === 'function'
-      ? Z.isFeatureEnabled('enableDualGen')
-      : Boolean(Z.db?.store?.prefs?.enableDualGen);
     const bookmarksEnabled = typeof Z.isFeatureEnabled === 'function'
       ? Z.isFeatureEnabled('enableBookmarks')
       : Boolean(Z.db?.store?.prefs?.enableBookmarks);
-
-    const abRerunBtn = dualEnabled ? h('button', {
-      type: 'button',
-      'data-act': 'rerunAb',
-      className: 'zs-act-btn',
-      title: 'Regenerate dual A|B split from here',
-      disabled: isGenerating,
-      onClick: () => requestRerunDualTurn(getIdx(), messages),
-    }, makeSvg(ICONS.split, 15)) : null;
 
     const copyBtn = h('button', {
       type: 'button',
@@ -1860,27 +1689,21 @@
           if (!ok) return;
         }
         const pairHost = card.closest('.zs-turn-pair');
-        const oldGrp = m.abGroupId || '';
         const liveIdx = getIdx();
-        if (liveIdx >= 0) messages.splice(liveIdx, 1);
-        const sib = oldGrp ? messages.find(x => x && x.abGroupId === oldGrp) : null;
-        if (sib) {
-          delete sib.abGroupId;
-          delete sib.abSide;
-          delete sib.isDualGen;
+        if (pairHost && Z.getTurnPairAdapter?.()?.onDeleteTurn?.(m, card, chat, messages, pairHost)) {
+          if (!messages.length) Z.emit('chat:render');
+          else {
+            syncTurnContextStates();
+            Z.ui?.renderChatsList?.();
+          }
+          Z.emit('rpc:status');
+          return;
         }
+        if (liveIdx >= 0) messages.splice(liveIdx, 1);
         chat.messageCount = messages.length;
         Z.db.markChatDirty(chat.id);
-        if (pairHost && sib) {
-          Z.perf?.invalidateTurnHeight?.(chat.id, pairHost.dataset?.msgId || m.id);
-          const sibIdx = messages.indexOf(sib);
-          const singleCard = buildTurnCard(sib, sibIdx >= 0 ? sibIdx : 0, chat, messages);
-          pairHost.replaceWith(singleCard);
-        } else if (pairHost) {
-          pairHost.remove();
-        } else {
-          card.remove();
-        }
+        if (pairHost) pairHost.remove();
+        else card.remove();
         if (!messages.length) Z.emit('chat:render');
         else {
           syncTurnContextStates();
@@ -1892,7 +1715,7 @@
 
     card.appendChild(h('div', { className: 'zs-turn-actions-sticky' },
       h('div', { className: 'zs-turn-actions' },
-        ...[shieldBtn, eyeBtn, eyeUpBtn, editBtn, rerunBtn, abRerunBtn, copyBtn, bookmarkBtn, branchBtn, ...extraBtns, delBtn].filter(Boolean)
+        ...[shieldBtn, eyeBtn, eyeUpBtn, editBtn, rerunBtn, ...extraBtns, copyBtn, bookmarkBtn, branchBtn, delBtn].filter(Boolean)
       )
     ));
 
@@ -1900,46 +1723,31 @@
       ? `(${m.modelName || String(m.modelId).replace(/^models\//, '')})`
       : '';
 
-    const abPillEl = m.abGroupId
-      ? h('span', { className: `zs-ab-pill${m.abSide === 'B' ? ' is-b' : ''}`, textContent: m.abSide || 'A' })
-      : null;
+    const roleNameEl = h('span', {
+      className: 'zs-author-name',
+      title: 'Click to switch User / Model',
+      textContent: isUser ? 'User' : 'Model',
+      onClick: () => {
+        if (m.isStreaming || card.dataset.roleSwapLocked === '1') return;
+        m.role = isUser ? 'model' : 'user';
+        Z.db.markChatDirty(chat.id);
+        patchTurnCard(m.id);
+        Z.minimap?.updateLayout?.(true);
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
 
-    const abPickBtnEl = abPartner
-      ? h('button', {
-        type: 'button',
-        className: 'zs-ab-pick-btn' + (isAbWinner ? ' is-chosen' : ''),
-        disabled: Boolean(m.isStreaming || abPartner.isStreaming),
-        title: isAbWinner
-          ? 'Selected variant (included in model context)'
-          : 'Choose this variant and hide the other from context',
-        textContent: isAbWinner ? 'Chosen ✓' : 'Choose',
-        onClick: () => chooseDualVariant(m.id),
-      })
-      : null;
-
-    card.appendChild(h('div', { className: 'zs-author-row' },
-      abPillEl,
+    const authorRow = h('div', { className: 'zs-author-row' },
       h('span', { className: 'cli-turn-glyph ' + (isUser ? 'is-user' : 'is-model'), textContent: isUser ? '\u203a' : '\u25cf' }),
-      h('span', {
-        className: 'zs-author-name',
-        title: m.abGroupId ? 'Dual comparison variant' : 'Click to switch User / Model',
-        textContent: isUser ? 'User' : 'Model',
-        onClick: () => {
-          if (m.abGroupId || m.isStreaming) return;
-          m.role = isUser ? 'model' : 'user';
-          Z.db.markChatDirty(chat.id);
-          patchTurnCard(m.id);
-          Z.minimap?.updateLayout?.(true);
-          Z.tokens?.scheduleTokenRefresh?.(true);
-        },
-      }),
+      roleNameEl,
       modelLabelText ? h('span', { className: 'zs-turn-model-tag', textContent: modelLabelText }) : null,
       m.timestamp ? h('span', { className: 'zs-turn-time', title: fmtFullDateTime(m.timestamp), textContent: fmtTime(m.timestamp) }) : null,
       h('span', { className: 'zs-turn-tok-badge' }),
-      abPickBtnEl,
       m.hidden ? h('span', { className: 'zs-ctx-badge', textContent: 'hidden from context' }) : null,
       m.shielded ? h('span', { className: 'zs-ctx-badge is-shield', textContent: 'protected' }) : null
-    ));
+    );
+    card.appendChild(authorRow);
+    Z.getTurnPairAdapter?.()?.decorateCard?.(card, { msg: m, idx: curIdxInit, chat, messages, authorRow, roleNameEl });
 
     if (isEditing) {
       const origText = m.text || '';
@@ -2331,15 +2139,13 @@
   Z.on('rpc:generating', syncTurnGeneratingStates);
   Z.turns = {
     buildTurnCard,
-    buildTurnPair,
     buildPlaceholderTurnCard,
-    buildPlaceholderTurnPair,
+    estimateTurnHeightForPlaceholder,
     hydrateTurnEl,
     patchTurnCard,
     patchTurnAttachments,
     appendTurnCard,
-    appendTurnPair,
-    chooseDualVariant,
+    isAboveLastModel,
     syncTurnContextStates,
     syncTurnGeneratingStates,
     syncLiveStreamingTurn,

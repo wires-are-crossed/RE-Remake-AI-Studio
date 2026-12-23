@@ -1397,12 +1397,14 @@
     let uIndex = prev.uIndex || '';
     let avatarUrl = prev.avatarUrl || '';
 
-    const urlMatch = location.pathname.match(/^\/u\/(\d+)(?:\/|$)/);
+    const urlMatch = (typeof location !== 'undefined' && typeof location.pathname === 'string')
+      ? location.pathname.match(/^\/u\/(\d+)(?:\/|$)/)
+      : null;
     if (urlMatch) uIndex = urlMatch[1];
 
     if (!email || !uIndex || !gaiaId) {
       try {
-        for (const s of document.scripts) {
+        for (const s of document.scripts || []) {
           if (s.src) continue;
           const txt = s.textContent || '';
           if (!txt || (!txt.includes('"oPEP7c"') && !txt.includes('"CmfRSc"'))) continue;
@@ -1449,24 +1451,6 @@
   function getAccountInfo() {
     if (!state.accountInfo || !state.accountInfo.email) return readPageAccountInfo(false);
     return state.accountInfo;
-  }
-
-  function buildAccountSlotUrl(uIndex) {
-    const idx = String(uIndex ?? '').replace(/\D+/g, '') || '0';
-    let origin = 'https://aistudio.google.com';
-    try {
-      if (typeof location !== 'undefined' && /^https:\/\/aistudio\.google\.com$/i.test(String(location.origin || ''))) {
-        origin = location.origin;
-      }
-    } catch (_) {}
-    return `${origin}/u/${idx}/prompts/new_chat`;
-  }
-
-  function buildSwitchAccountUrl() {
-    const info = getAccountInfo();
-    const idx = info?.uIndex || '0';
-    const contUrl = `${location.origin}/u/${idx}/prompts/new_chat`;
-    return `https://accounts.google.com/v3/signin/accountchooser?continue=${encodeURIComponent(contUrl)}&faa=1&flowName=GlifWebSignIn&flowEntry=AccountChooser`;
   }
 
   function wipeOriginalSite() {
@@ -1518,6 +1502,83 @@
       state.warmupTimer = setTimeout(check, 350);
     };
     check();
+  }
+
+  async function probeSessionReady() {
+    const ns = state.ns || window.default_MakerSuite;
+    if ((!state.liveFy || !state.waaTokenFn || !state.aa) && ns) {
+      try { scanNs(ns); } catch (_) {}
+    }
+    if (!state.liveFy || !state.waaTokenFn || !state.aa) {
+      state.statusTone = 'wait';
+      state.statusText = 'Connecting AI Studio RPC...';
+      Z.emit('rpc:status');
+      return {
+        ok: false,
+        ready: false,
+        tokenLen: state.lastWaaTokenLen || 0,
+        delta: state.warmupDelta || 0,
+        modelsCount: state.models.length,
+        reason: 'rpc-not-ready',
+      };
+    }
+
+    try {
+      const aaReady = getAaReadyPromise(state.aa);
+      if (aaReady) await aaReady;
+    } catch (_) {}
+
+    let len = 0;
+    try {
+      const tok = await state.waaTokenFn(state.aa, '00'.repeat(32));
+      len = String(tok || '').length;
+      state.lastWaaTokenLen = len;
+      if (!state.warmupBaseLen && len > 0) state.warmupBaseLen = len;
+      if (state.warmupBaseLen > 0 && len > 0) {
+        state.warmupDelta = Math.max(state.warmupDelta, len - state.warmupBaseLen);
+      }
+      if (state.warmupDelta >= 45 || len > 1530) {
+        state.waaConfirmedWarm = true;
+      }
+    } catch (err) {
+      state.statusTone = 'err';
+      state.statusText = 'Session check failed';
+      state.errorText = String(err?.message || err || '');
+      Z.emit('rpc:status');
+      return {
+        ok: false,
+        ready: false,
+        tokenLen: state.lastWaaTokenLen || 0,
+        delta: state.warmupDelta || 0,
+        modelsCount: state.models.length,
+        reason: 'probe-error',
+      };
+    }
+
+    state.waaReady = Boolean(state.waaConfirmedWarm || (state.seenTrustedInput && len > 0));
+    if (state.waaReady) {
+      state.errorText = '';
+      if (!state.siteWiped) wipeOriginalSite();
+      state.statusTone = 'ok';
+      state.statusText = `Ready \u00b7 WAA ${len}b`;
+    } else {
+      state.statusTone = 'wait';
+      state.statusText = `Warming up session (${len}b)`;
+    }
+
+    if (state.models.length === 0 && !state.modelsFetchInFlight) {
+      state.modelsNextRetryTs = 0;
+      fetchModels().catch(() => {});
+    }
+
+    Z.emit('rpc:status');
+    return {
+      ok: true,
+      ready: Boolean(state.waaReady),
+      tokenLen: len,
+      delta: state.warmupDelta,
+      modelsCount: state.models.length,
+    };
   }
 
   const BLOCK_FINISH_REASONS = new Set([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
@@ -2514,18 +2575,6 @@
     return cfg;
   }
 
-  function findFirstUndecidedAbGroup(messages) {
-    if (!Array.isArray(messages)) return null;
-    for (let i = 0; i < messages.length - 1; i++) {
-      const a = messages[i];
-      const b = messages[i + 1];
-      if (a && b && a.abGroupId && b.abGroupId === a.abGroupId && !a.hidden && !b.hidden) {
-        return a.abGroupId;
-      }
-    }
-    return null;
-  }
-
   async function runGeneration(sliceEndIdx = null, opts = null) {
     return runGenerationCore({
       sliceEndIdx,
@@ -2534,15 +2583,7 @@
     });
   }
 
-  async function runDualGeneration(sliceEndIdx = null, opts = null) {
-    return runGenerationCore({
-      sliceEndIdx,
-      dual: true,
-      allowWhenUndecided: Boolean(opts?.allowWhenUndecided),
-    });
-  }
-
-  async function runGenerationCore({ sliceEndIdx = null, dual = false, replaceMsgId = null, allowWhenUndecided = false } = {}) {
+  async function runGenerationCore({ sliceEndIdx = null, dual = false, replaceMsgId = null, allowWhenUndecided = false, createTargets = null } = {}) {
     if (!Z.db?.store?.ready) await Z.db.initDb();
     const chat = Z.db.getActiveChat();
     if (!chat) return;
@@ -2561,11 +2602,12 @@
     syncGlobalGeneratingFlag();
     state.errorText = '';
     state.statusTone = 'wait';
-    state.statusText = dual ? 'Preparing dual request...' : 'Preparing request...';
+    state.statusText = dual ? 'Preparing parallel request...' : 'Preparing request...';
     Z.emit('rpc:generating', { chatId: targetChatId, generating: true, dual: Boolean(dual) });
     Z.emit('rpc:status');
 
     let isDualEvent = Boolean(dual);
+    let isMulti = Boolean(dual);
     let anyErr = false;
     let allErr = false;
     let abortEarlyUnlock = false;
@@ -2574,18 +2616,19 @@
       const messages = await Z.db.loadChatBody(targetChatId);
       if (masterJob.cancelled) return;
 
-      if (!allowWhenUndecided) {
-        const undecidedGrp = findFirstUndecidedAbGroup(messages);
+      const pairAdapter = Z.getTurnPairAdapter?.() || null;
+      if (!allowWhenUndecided && pairAdapter?.findUndecidedGroup) {
+        const undecidedGrp = pairAdapter.findUndecidedGroup(messages);
         if (undecidedGrp) {
           abortEarlyUnlock = true;
           state.activeStreams.delete(targetChatId);
           syncGlobalGeneratingFlag();
           state.statusTone = 'ok';
-          state.statusText = 'Pick variant A or B first';
+          state.statusText = 'Pick a variant first';
           Z.emit('rpc:generating', { chatId: targetChatId, generating: false, cancelled: true, dual: isDualEvent });
           Z.emit('rpc:status');
           if (Z.db.store.prefs.activeChatId === targetChatId) {
-            Z.ui?.notifyUndecidedDualPair?.(undecidedGrp);
+            pairAdapter.notifyUndecided?.(undecidedGrp);
           }
           return;
         }
@@ -2643,9 +2686,9 @@
         repIdx = messages.findIndex(m => m && m.id === replaceMsgId);
         if (repIdx < 0) return;
         repMsg = messages[repIdx];
-        if (repMsg.abGroupId) isDualEvent = true;
-        const skipGrp = repMsg.abGroupId || null;
-        rawSlice = messages.slice(0, repIdx).filter(m => m && (!skipGrp || m.abGroupId !== skipGrp));
+        const skipIds = pairAdapter?.getSkipIdsForReplace?.(messages, repMsg) || null;
+        if (skipIds && skipIds.size > 0) isDualEvent = true;
+        rawSlice = messages.slice(0, repIdx).filter(m => m && (!skipIds || !skipIds.has(m.id)));
       } else {
         rawSlice = sliceEndIdx !== null ? messages.slice(0, sliceEndIdx + 1) : messages.slice();
       }
@@ -2704,32 +2747,16 @@
         if (Z.db.store.prefs.activeChatId === targetChatId) {
           if (!Z.turns?.patchTurnCard?.(repMsg.id)) Z.emit('chat:render');
         }
-      } else if (dual) {
-        const abGroupId = uid('ab');
-        const mA = makeFreshModelMsg({ abGroupId, abSide: 'A', isDualGen: true });
-        const mB = makeFreshModelMsg({ abGroupId, abSide: 'B', isDualGen: true });
-        subJobs.push(
-          { stream: null, modelMsg: mA, sideLabel: 'A', cancelled: false, incomingImgPromises: [], hadErr: false, done: false },
-          { stream: null, modelMsg: mB, sideLabel: 'B', cancelled: false, incomingImgPromises: [], hadErr: false, done: false }
-        );
-        masterJob.subJobs = subJobs;
-        masterJob.modelMsg = mA;
-        if (sliceEndIdx !== null) {
-          messages.splice(sliceEndIdx + 1, 0, mA, mB);
-          chat.updatedAt = Date.now();
-          chat.messageCount = messages.length;
-          Z.db.markChatDirty(targetChatId);
-          if (Z.db.store.prefs.activeChatId === targetChatId) Z.emit('chat:render');
-        } else {
-          messages.push(mA, mB);
-          chat.updatedAt = Date.now();
-          chat.messageCount = messages.length;
-          Z.db.markChatDirty(targetChatId);
-          if (Z.turns?.appendTurnPair && Z.uiRefs?.chatCol?.querySelector('.zs-turn, .zs-turn-pair') && Z.db.store.prefs.activeChatId === targetChatId) {
-            Z.turns.appendTurnPair(mA, mB);
-          } else if (Z.db.store.prefs.activeChatId === targetChatId) {
-            Z.emit('chat:render');
+      } else if (typeof createTargets === 'function') {
+        const custom = createTargets({ makeFreshModelMsg, messages, chat, sliceEndIdx, targetChatId });
+        if (custom && Array.isArray(custom.subJobs) && custom.subJobs.length) {
+          subJobs.push(...custom.subJobs);
+          if (custom.isMulti || custom.subJobs.length > 1) {
+            isDualEvent = true;
+            masterJob.isDual = true;
           }
+          masterJob.subJobs = subJobs;
+          masterJob.modelMsg = subJobs[0].modelMsg;
         }
       } else {
         const modelMsg = makeFreshModelMsg();
@@ -2842,7 +2869,8 @@
         reqCtx = [[null, null, tz], null, true];
       }
 
-      state.statusText = dual ? 'Dual streaming (A + B)...' : 'Streaming...';
+      isMulti = subJobs.length > 1 || Boolean(masterJob.isDual);
+      state.statusText = isMulti ? 'Streaming parallel...' : 'Streaming...';
       Z.emit('rpc:status');
 
       const cloneContentsForSubJob = () => (
@@ -2852,11 +2880,11 @@
       );
 
       const syncDualProgressStatus = () => {
-        if (!dual || masterJob.cancelled) return;
-        const left = subJobs.filter(x => !x.done).map(x => x.sideLabel);
+        if (!isMulti || masterJob.cancelled) return;
+        const left = subJobs.filter(x => !x.done).map(x => x.sideLabel || '#');
         if (left.length > 0) {
           state.statusTone = 'wait';
-          state.statusText = left.length === 2 ? 'Dual streaming (A + B)...' : `Dual streaming (${left.join('+')} left)...`;
+          state.statusText = `Streaming (${left.join('+')} left)...`;
           Z.emit('rpc:status');
         }
       };
@@ -2930,7 +2958,7 @@
             dismissed: false,
           };
           delete modelMsg.errorMessage;
-          if (!dual) {
+          if (!isMulti) {
             state.errorText = '';
             state.statusTone = 'err';
             state.statusText = `Blocked · ${codeLabel}`;
@@ -2965,7 +2993,7 @@
             if (masterJob.cancelled || sj.cancelled) { resolve(); return; }
             const st = state.liveFy.generateContent(req2, {});
             sj.stream = st;
-            if (!dual) masterJob.stream = st;
+            if (!isMulti) masterJob.stream = st;
 
             let settled = false;
             let stallTimer = null;
@@ -3159,7 +3187,7 @@
             const isBlocked = BLOCK_FINISH_REASONS.has(fr) || isZeroBlock;
             if (isBlocked) {
               finalizeBlockedTurn(fr || (isZeroBlock ? inferFinishReasonFromText(streamFeedback.finishMessage) : 8));
-            } else if (!dual) {
+            } else if (!isMulti) {
               state.statusTone = 'ok';
               state.statusText = `OK (${(modelMsg.durationMs / 1000).toFixed(2)}s)`;
             }
@@ -3176,7 +3204,7 @@
               sj.hadErr = true;
               anyErr = true;
               modelMsg.errorMessage = errStr;
-              if (!dual) {
+              if (!isMulti) {
                 state.errorText = errStr;
                 state.statusTone = 'err';
                 state.statusText = 'RPC error';
@@ -3190,7 +3218,7 @@
           }
           modelMsg.isStreaming = false;
           if (modelMsg.groundingData?.liveStatus) modelMsg.groundingData.liveStatus = '';
-          if (dual) {
+          if (isMulti) {
             if (Z.db.store.prefs.activeChatId === targetChatId) {
               Z.turns?.patchTurnCard?.(modelMsg.id);
             }
@@ -3201,14 +3229,14 @@
 
       await Promise.all(subJobs.map(sj => executeSubJob(sj)));
       allErr = subJobs.length > 0 && subJobs.every(x => x.hadErr);
-      if (dual && !masterJob.cancelled) {
+      if (isMulti && !masterJob.cancelled) {
         if (allErr) {
           state.statusTone = 'err';
-          state.statusText = 'Dual RPC error';
+          state.statusText = 'RPC error';
         } else {
           const durs = subJobs.map(s => `${((s.modelMsg.durationMs || 0) / 1000).toFixed(2)}s`).join(' / ');
           state.statusTone = 'ok';
-          state.statusText = `Dual OK (${durs})`;
+          state.statusText = `OK (${durs})`;
         }
       }
     } catch (e) {
@@ -3256,7 +3284,7 @@
         }
       }
       if (stillOwnsLock || !state.activeStreams.has(targetChatId)) {
-        Z.emit('rpc:generating', { chatId: targetChatId, generating: false, ok: !allErr && (!anyErr || dual), cancelled: masterJob.cancelled, dual: isDualEvent });
+        Z.emit('rpc:generating', { chatId: targetChatId, generating: false, ok: !allErr && (!anyErr || isMulti), cancelled: masterJob.cancelled, dual: isDualEvent });
         Z.emit('rpc:status');
       }
     }
@@ -3288,25 +3316,14 @@
     }
   }
 
-  function findPairSpanAt(messages, idx) {
-    const m = messages[idx];
-    if (!m || !m.abGroupId) return { start: idx, count: 1, paired: false };
-    if (idx > 0 && messages[idx - 1]?.abGroupId === m.abGroupId) {
-      return { start: idx - 1, count: 2, paired: true };
-    }
-    if (idx + 1 < messages.length && messages[idx + 1]?.abGroupId === m.abGroupId) {
-      return { start: idx, count: 2, paired: true };
-    }
-    return { start: idx, count: 1, paired: false };
-  }
-
   function rerunTurn(idx) {
     const chat = Z.db.getActiveChat();
     const messages = Z.db.getActiveMessages();
     const m = messages[idx];
     if (!m || !chat || state.activeStreams.has(chat.id)) return;
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
     if (m.role === 'model') {
-      const span = findPairSpanAt(messages, idx);
+      const span = pairAdapter?.findSpanAt?.(messages, idx) || { start: idx, count: 1, paired: false };
       if (span.paired) {
         runGenerationCore({ replaceMsgId: m.id, allowWhenUndecided: true });
       } else if (idx > 0) {
@@ -3316,32 +3333,11 @@
       }
     } else {
       if (idx + 1 < messages.length && messages[idx + 1].role === 'model') {
-        const span = findPairSpanAt(messages, idx + 1);
+        const span = pairAdapter?.findSpanAt?.(messages, idx + 1) || { start: idx + 1, count: 1, paired: false };
         messages.splice(idx + 1, span.count);
         Z.db.markChatDirty(chat.id);
       }
       runGenerationCore({ sliceEndIdx: idx });
-    }
-  }
-
-  function rerunDualTurn(idx) {
-    const chat = Z.db.getActiveChat();
-    const messages = Z.db.getActiveMessages();
-    const m = messages[idx];
-    if (!m || !chat || state.activeStreams.has(chat.id)) return;
-    if (m.role === 'model') {
-      const span = findPairSpanAt(messages, idx);
-      if (span.start <= 0) return;
-      messages.splice(span.start, span.count);
-      Z.db.markChatDirty(chat.id);
-      runGenerationCore({ sliceEndIdx: span.start - 1, dual: true, allowWhenUndecided: true });
-    } else {
-      if (idx + 1 < messages.length && messages[idx + 1].role === 'model') {
-        const span = findPairSpanAt(messages, idx + 1);
-        messages.splice(idx + 1, span.count);
-        Z.db.markChatDirty(chat.id);
-      }
-      runGenerationCore({ sliceEndIdx: idx, dual: true, allowWhenUndecided: true });
     }
   }
 
@@ -3585,6 +3581,8 @@
     return hex;
   }
 
+  // Fallback-only exact token counter: used strictly when minified internal countTokensFn
+  // symbols are unavailable or fail. Targets only same-origin MakerSuiteService/CountTokens.
   async function computeSapisidHash(cookieStr = null, origin = null, tsSec = Math.floor(Date.now() / 1000)) {
     const cookies = parseSapisidCookies(cookieStr);
     const targetOrigin = origin || (typeof window !== 'undefined' && window.location?.origin) || 'https://aistudio.google.com';
@@ -3683,30 +3681,32 @@
     if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
 
     const countChunk = async (chunkStr) => {
-      const restCount = await countTokensDirectRest(chunkStr, role, mid);
-      if (restCount !== null) return restCount;
-
-      if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey || !mProto) return null;
-      const chunk = {
-        id: 'ct_' + Math.random().toString(36).slice(2, 8),
-        role: role === 'model' ? 'model' : 'user',
-        text: chunkStr,
-        thought: false,
-        [state.ctTypeKey || 'Bb']: 'text',
-      };
-      const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
-      try {
-        const val = await state.countTokensFn(caller, chunk, mProto, {});
-        const num = Number(val);
-        return (Number.isFinite(num) && num >= 0) ? Math.round(num) : null;
-      } catch (err) {
-        if (isRateLimitErr(err)) {
-          const e = new Error('RATE_LIMIT_429');
-          e.isRateLimit = true;
-          throw e;
+      if (state.liveFy && state.countTokensFn && state.ctClientProp && state.ctTypeKey && mProto) {
+        const chunk = {
+          id: 'ct_' + Math.random().toString(36).slice(2, 8),
+          role: role === 'model' ? 'model' : 'user',
+          text: chunkStr,
+          thought: false,
+          [state.ctTypeKey || 'Bb']: 'text',
+        };
+        const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
+        try {
+          const val = await state.countTokensFn(caller, chunk, mProto, {});
+          if (val !== null && val !== undefined && val !== '') {
+            const num = Number(val);
+            if (Number.isFinite(num) && num >= 0) return Math.round(num);
+          }
+        } catch (err) {
+          if (isRateLimitErr(err)) {
+            const e = new Error('RATE_LIMIT_429');
+            e.isRateLimit = true;
+            throw e;
+          }
         }
-        return null;
       }
+
+      // Fallback to same-origin Direct REST CountTokens only if internal countTokensFn is unavailable or returns null.
+      return await countTokensDirectRest(chunkStr, role, mid);
     };
 
     const MAX_CT_CHUNK = 2900000;
@@ -3893,17 +3893,14 @@
     findAiStudioDriveFolderId,
     saveDrivePromptFile,
     runGeneration,
-    runDualGeneration,
+    runGenerationCore,
     stopGeneration,
     rerunTurn,
-    rerunDualTurn,
-    findFirstUndecidedAbGroup,
+    probeSessionReady,
     streamRawGenerateContent,
     base64ToBlob,
     wipeOriginalSite,
     getAccountInfo,
-    buildAccountSlotUrl,
-    buildSwitchAccountUrl,
     fetchModels,
     ensureListModelsFallback,
     resolveGmDescCodec,

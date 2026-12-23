@@ -1,12 +1,12 @@
-// >>>>>>>>>>>>>>>>>>>> MODULE: 07b_cli_shell_ui.js >>>>>>>>>>>>>>>>>>>>
+// >>>>>>>>>>>>>>>>>>>> MODULE: 07d_cli_shell_ui.js >>>>>>>>>>>>>>>>>>>>
 
-/* === MODULE 07B: OPTION 4 COPILOT CLI-STYLE 4-TAB SHELL UI === */
+/* === MODULE 07D: OPTION 4 COPILOT CLI-STYLE 4-TAB SHELL UI === */
 (() => {
   'use strict';
 
   const Z = window.__aisZero;
   const C = Z?.uiCtrl;
-  if (!Z || !C || !Z.registerModule('07b_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
+  if (!Z || !C || !Z.registerModule('07d_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
 
   const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
   const {
@@ -24,7 +24,6 @@
     clearActiveFind,
     stepToActiveFindHit,
     openSearchResult,
-    hidePreviewNow,
     renderStatus,
     updateComposerButtons,
     renderThinkingLevelSelect,
@@ -36,24 +35,9 @@
     deleteChatInteractive,
     bindListRootDropHandlers,
     renderChatsList,
-    openSnippetEditorModal,
-    formatStorageBytes,
-    downloadAttachmentObj,
-    openImageLightbox,
-    openTextAttachmentModal,
-    openStorageManagerModal,
-    openDriveSplitSettingsModal,
-    openOpticalPdfModal,
-    renderComposerAttachments,
-    maybeHandleLargeComposerPaste,
-    handleComposerFiles,
     renderPromptsList,
     renderChatMessages,
-    closeContextManagerModal,
-    refreshContextManagerIfOpen,
     jumpToTurnById,
-    notifyUndecidedDualPair,
-    openContextManagerModal,
     closeSettingsModal,
     renderStudioPopover,
     openSettingsModal,
@@ -95,32 +79,14 @@
     { cmd: '/export', arg: '[md|zip|pdf]', desc: 'Export active chat or open Chat-to-PDF' },
     { cmd: '/tools', arg: '[search|url|drive]', desc: 'Jump to Tools or toggle a tool' },
     { cmd: '/settings', arg: '', desc: 'Open Settings tab' },
-    { cmd: '/u', arg: '[0..4]', desc: 'Switch Google account slot (requires extension)' },
-    { cmd: '/exit', arg: '', desc: 'Return to native Google AI Studio' },
+    { cmd: '/ready', arg: '', desc: 'Verify AI Studio session & refresh models', aliases: ['/status'] },
+    { cmd: '/exit', arg: '', desc: 'Return to native Google AI Studio', aliases: ['/ais'] },
     { cmd: '/help', arg: '', desc: 'Show shortcuts and slash commands' },
   ];
 
-  const ACCOUNT_REOPEN_KEY = '__ais_reremake_reopen_once_v1';
-  const ACCOUNT_REOPEN_TTL_MS = 30000;
-
-  function markAccountSwitchReopen() {
-    try {
-      sessionStorage.setItem(ACCOUNT_REOPEN_KEY, JSON.stringify({ ts: Date.now() }));
-    } catch (_) {}
-  }
-
-  function consumeAccountSwitchReopen() {
-    try {
-      const raw = sessionStorage.getItem(ACCOUNT_REOPEN_KEY);
-      if (!raw) return false;
-      sessionStorage.removeItem(ACCOUNT_REOPEN_KEY);
-      const parsed = JSON.parse(raw);
-      const ts = Number(parsed?.ts) || 0;
-      return ts > 0 && (Date.now() - ts) <= ACCOUNT_REOPEN_TTL_MS;
-    } catch (_) {
-      try { sessionStorage.removeItem(ACCOUNT_REOPEN_KEY); } catch (_) {}
-      return false;
-    }
+  function getAllSlashCommands() {
+    const ext = Z.getSlashCommands?.() || [];
+    return [...SLASH_COMMANDS, ...ext];
   }
 
   let uiRefs = null;
@@ -368,7 +334,7 @@
       className: 'zs-hdr-tok-pill',
       title: 'Exact context token count — click to open Context Manager',
       textContent: '... tok',
-      onClick: () => openContextManagerModal(false),
+      onClick: () => C.openContextManagerModal?.(false),
     });
 
     // ── Bookmarks Popover (opt-in) ──
@@ -470,7 +436,6 @@
       'aria-label': 'Bookmarks',
       onClick: (e) => {
         e.stopPropagation();
-        hidePreviewNow();
         document.querySelector('.zs-mm-tip')?.classList.remove('visible');
         const nextOpen = !Z.uiState.bookmarksOpen;
         if (nextOpen) {
@@ -507,64 +472,6 @@
       bmListBox
     );
     syncBookmarkBadgeUi();
-
-    // ── Account Switcher Button (opt-in) ──
-    const openAccountSwitcherModal = () => {
-      const info = Z.rpc?.getAccountInfo?.() || {};
-      const curIdx = String(info.uIndex ?? '0');
-      const acctLabel = info.email || `/u/${curIdx}`;
-      const items = [0, 1, 2, 3, 4].map((idx) => {
-        const sIdx = String(idx);
-        const url = Z.rpc?.buildAccountSlotUrl
-          ? Z.rpc.buildAccountSlotUrl(idx)
-          : `https://aistudio.google.com/u/${idx}/prompts/new_chat`;
-        return {
-          label: `/u/${idx}  ${sIdx === curIdx ? '(active)' : ''}`.trim(),
-          sub: sIdx === curIdx ? acctLabel : url,
-          run: () => {
-            if (sIdx === curIdx) {
-              Z.io?.showToast?.(`Already on /u/${idx}`);
-              return;
-            }
-            markAccountSwitchReopen();
-            location.href = url;
-          },
-        };
-      });
-      items.push({
-        label: 'Google Account Chooser...',
-        sub: 'accounts.google.com',
-        run: () => {
-          const chooser = Z.rpc?.buildSwitchAccountUrl?.();
-          if (chooser) window.open(chooser, '_blank', 'noopener');
-        },
-      });
-      openCliPicker({
-        title: `Switch Google Account (Active: ${acctLabel})`,
-        placeholder: null,
-        note: 'Local IndexedDB (ais_reremake_db_v1) is shared across /u/N/ accounts. Google Drive sync and model quotas follow the active account.',
-        items,
-      });
-    };
-
-    const accountBtn = h('button', {
-      type: 'button',
-      className: 'cli-acct-pill',
-      title: 'Switch Google AI Studio account slot (/u/N/)',
-      'aria-label': 'Switch Google account',
-      onClick: (e) => {
-        e.stopPropagation();
-        openAccountSwitcherModal();
-      },
-    });
-    const syncAccountBtn = () => {
-      const info = Z.rpc?.getAccountInfo?.() || {};
-      const label = info.email
-        ? `${info.email}`
-        : `/u/${String(info.uIndex ?? '0')}`;
-      accountBtn.textContent = label;
-    };
-    syncAccountBtn();
 
     // ── Exit Button ──
     const exitBtn = h('button', {
@@ -782,7 +689,7 @@
         closeSlashPop();
         return;
       }
-      slashMatches = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(token));
+      slashMatches = getAllSlashCommands().filter((c) => c.cmd.startsWith(token));
       if (!slashMatches.length) {
         closeSlashPop();
         return;
@@ -837,7 +744,7 @@
 
     const openHelpModal = () => {
       const items = [
-        ...SLASH_COMMANDS.map((c) => ({
+        ...getAllSlashCommands().map((c) => ({
           label: `${c.cmd}${c.arg ? ' ' + c.arg : ''}`,
           sub: c.desc,
           run: () => {
@@ -866,7 +773,7 @@
       if (!isFeatEnabled('enableCommandPalette')) return;
       const items = [
         ...CLI_TABS.map((t) => ({ label: `Tab: ${CLI_TAB_LABELS[t]}`, sub: `Alt+${CLI_TABS.indexOf(t) + 1}`, run: () => switchTab(t) })),
-        ...SLASH_COMMANDS.map((c) => ({ label: c.cmd, sub: c.desc, run: () => runSlashCommand(c.cmd) })),
+        ...getAllSlashCommands().map((c) => ({ label: c.cmd, sub: c.desc, run: () => runSlashCommand(c.cmd) })),
         ...(store.chats || []).slice(0, 12).map((c) => ({
           label: `Session: ${c.title || 'Untitled'}`,
           sub: formatRelativeTime(c.updatedAt),
@@ -1014,7 +921,7 @@
       }
       if (cmd === '/export') {
         const activeChat = Z.db.getActiveChat();
-        if (argLow === 'pdf') { openOpticalPdfModal(activeChat?.id || null); return true; }
+        if (argLow === 'pdf') { C.openOpticalPdfModal?.(activeChat?.id || null); return true; }
         if (argLow === 'zip') { await Z.io?.exportAllChatsZip?.(); return true; }
         if (activeChat) { await Z.io?.exportChatMarkdown?.(activeChat.id); return true; }
         Z.io?.showToast?.('No active session to export');
@@ -1050,20 +957,8 @@
         switchTab('settings');
         return true;
       }
-      if (cmd === '/u') {
-        if (!isFeatEnabled('enableAccountSwitcher')) {
-          Z.io?.showToast?.('Enable "Google Multi-Account Switcher (/u/N/)" in Settings > Extensions');
-          return true;
-        }
-        if (/^[0-9]+$/.test(arg)) {
-          const url = Z.rpc?.buildAccountSlotUrl
-            ? Z.rpc.buildAccountSlotUrl(arg)
-            : `https://aistudio.google.com/u/${arg}/prompts/new_chat`;
-          markAccountSwitchReopen();
-          location.href = url;
-          return true;
-        }
-        openAccountSwitcherModal();
+      if (cmd === '/ready' || cmd === '/status') {
+        await runReadyProbe();
         return true;
       }
       if (cmd === '/exit' || cmd === '/ais') {
@@ -1073,6 +968,12 @@
       if (cmd === '/help') {
         openHelpModal();
         return true;
+      }
+      for (const extCmd of Z.getSlashCommands?.() || []) {
+        if (extCmd.cmd === cmd || (Array.isArray(extCmd.aliases) && extCmd.aliases.includes(cmd))) {
+          await extCmd.handler({ cmd, arg, argLow, rawLine: line });
+          return true;
+        }
       }
       Z.io?.showToast?.(`Unknown command: ${cmd} (type /help)`);
       return true;
@@ -1256,7 +1157,7 @@
                     h('button', { type: 'button', className: 'zs-nav-act cancel-del', title: 'Cancel', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; renderSnippetsPopover(); } }, makeSvg(ICONS.close, 14))
                   )
                 : h('div', { className: 'zs-nav-actions' },
-                    h('button', { type: 'button', className: 'zs-nav-act', title: 'Edit snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; openSnippetEditorModal(sn, false); } }, makeSvg(ICONS.edit, 14)),
+                    h('button', { type: 'button', className: 'zs-nav-act', title: 'Edit snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = null; C.openSnippetEditorModal?.(sn, false); } }, makeSvg(ICONS.edit, 14)),
                     h('button', { type: 'button', className: 'zs-nav-act danger', title: 'Delete snippet', onClick: (e) => { e.stopPropagation(); C.state.confirmingDeleteSnippetId = sn.id; renderSnippetsPopover(); } }, makeSvg(ICONS.trash, 14))
                   )
             )
@@ -1305,7 +1206,7 @@
       h('div', { className: 'zs-snip-head' },
         snipHeadTitleEl,
         h('div', { className: 'zs-snip-head-acts' },
-          h('button', { type: 'button', className: 'zs-pill-btn', onClick: async () => { await Z.db.initDb(); openSnippetEditorModal(null, true); } }, makeSvg(ICONS.add, 14), 'New')
+          h('button', { type: 'button', className: 'zs-pill-btn', onClick: async () => { await Z.db.initDb(); C.openSnippetEditorModal?.(null, true); } }, makeSvg(ICONS.add, 14), 'New')
         )
       ),
       snipSearchInput,
@@ -1313,12 +1214,6 @@
     );
     syncSnippetsBadgeUi();
 
-    const dualSendBtn = h('button', {
-      type: 'button',
-      className: 'zs-pill-btn zs-dual-run-btn',
-      title: 'Generate 2 parallel responses side-by-side (A | B)',
-      onClick: () => Z.rpc?.runDualGeneration?.(null),
-    }, makeSvg(ICONS.split, 14), 'x2');
     const sendBtn = h('button', {
       type: 'button',
       className: 'zs-pill-btn primary',
@@ -1368,7 +1263,7 @@
         composerTa.value = '';
         Z.db.setChatDraft?.(c.id, '', false);
         Z.db.setDraftAttachments?.(c.id, [], true);
-        renderComposerAttachments();
+        C.renderComposerAttachments?.();
         Z.db.markChatDirty(c.id);
         renderChatMessages();
       } finally {
@@ -1387,7 +1282,7 @@
       style: 'display:none;',
       onChange: async (e) => {
         const files = e.target.files;
-        if (files?.length) await handleComposerFiles(files);
+        if (files?.length) await C.handleComposerFiles?.(files);
         e.target.value = '';
       },
     });
@@ -1432,19 +1327,38 @@
     );
 
     const mountedComposerProviders = new Set();
-    const mountComposerProvider = (provider) => {
-      if (typeof provider !== 'function' || mountedComposerProviders.has(provider)) return;
-      mountedComposerProviders.add(provider);
+    const mountComposerProvider = (entry) => {
+      const fn = typeof entry === 'function' ? entry : entry?.fn;
+      const slot = (entry && typeof entry === 'object' && entry.slot) ? entry.slot : 'beforeAttach';
+      if (typeof fn !== 'function' || mountedComposerProviders.has(fn)) return;
+      mountedComposerProviders.add(fn);
       try {
-        const res = provider();
+        const res = fn({ composerBarEl, sendBtn, attachBtn, stopBtn, errLine });
         const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
-        for (const n of nodes) composerBarEl.insertBefore(n, attachBtn);
+        const anchor = slot === 'beforeSend' ? sendBtn : attachBtn;
+        for (const n of nodes) composerBarEl.insertBefore(n, anchor);
       } catch (err) {
         console.error('[AISZero:composerAction]', err);
       }
     };
     for (const provider of Z.getComposerActionProviders?.() || []) mountComposerProvider(provider);
     Z.on('composerActions:added', mountComposerProvider);
+
+    const mountedTopbarProviders = new Set();
+    const mountTopbarProvider = (provider) => {
+      if (typeof provider !== 'function' || mountedTopbarProviders.has(provider)) return;
+      mountedTopbarProviders.add(provider);
+      try {
+        const res = provider({ tabsRightEl, exitBtn, bookmarksBtn });
+        const nodes = Array.isArray(res) ? res.filter(Boolean) : (res ? [res] : []);
+        const anchor = bookmarksBtn.isConnected ? bookmarksBtn : exitBtn;
+        for (const n of nodes) tabsRightEl.insertBefore(n, anchor);
+      } catch (err) {
+        console.error('[AISZero:topbarAction]', err);
+      }
+    };
+    for (const provider of Z.getTopbarActionProviders?.() || []) mountTopbarProvider(provider);
+    Z.on('topbarActions:added', mountTopbarProvider);
 
     const composerBox = h('div', { className: 'zs-composer-box cli-prompt-box' },
       cliSlashPop,
@@ -1472,7 +1386,7 @@
       const files = e.dataTransfer?.files;
       if (!files?.length) return;
       e.preventDefault(); e.stopPropagation();
-      await handleComposerFiles(files);
+      await C.handleComposerFiles?.(files);
     });
     composerTa.addEventListener('paste', async (e) => {
       const dt = e.clipboardData;
@@ -1483,9 +1397,9 @@
           if (it.kind === 'file') { const f = it.getAsFile?.(); if (f) files.push(f); }
         }
       }
-      if (files.length) { e.preventDefault(); e.stopPropagation(); await handleComposerFiles(files); return; }
+      if (files.length) { e.preventDefault(); e.stopPropagation(); await C.handleComposerFiles?.(files); return; }
       const clip = dt.getData('text/plain');
-      if (typeof clip === 'string' && maybeHandleLargeComposerPaste(clip)) { e.preventDefault(); e.stopImmediatePropagation(); }
+      if (typeof clip === 'string' && C.maybeHandleLargeComposerPaste?.(clip)) { e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
 
     pmPathEl = h('span', { className: 'cli-pm-path', textContent: '~/New chat' });
@@ -1528,6 +1442,51 @@
       title: 'Change model (Ctrl+M)',
       onClick: () => openModelPicker(),
     });
+    const fbReadyDotEl = h('span', { className: 'cli-ready-dot' });
+    const fbReadyLblEl = h('span', { textContent: 'Warming' });
+    let readyProbeInFlight = false;
+    const syncReadyChip = () => {
+      const rpc = Z.rpc?.state;
+      const tone = (rpc?.statusTone === 'err' || Boolean(rpc?.errorText)) ? 'err' : (rpc?.statusTone === 'ok' ? 'ok' : 'wait');
+      const label = tone === 'ok' ? 'Ready' : (tone === 'err' ? 'Error' : 'Warming');
+      const detail = rpc?.errorText || rpc?.statusText || (tone === 'ok' ? 'AI Studio session ready' : 'Warming up AI Studio session');
+      fbReadyBtn.dataset.readyState = tone;
+      fbReadyLblEl.textContent = label;
+      fbReadyBtn.title = `${detail} — click or type /ready to verify`;
+    };
+    const runReadyProbe = async () => {
+      if (readyProbeInFlight) return null;
+      if (typeof Z.rpc?.probeSessionReady !== 'function') {
+        Z.io?.showToast?.('AI Studio RPC is still initializing...');
+        return null;
+      }
+      readyProbeInFlight = true;
+      fbReadyBtn.disabled = true;
+      try {
+        const res = await Z.rpc.probeSessionReady();
+        syncReadyChip();
+        if (!res?.ok) {
+          Z.io?.showToast?.(Z.rpc?.state?.statusText || 'AI Studio RPC not ready yet');
+        } else if (res.ready) {
+          Z.io?.showToast?.(`AI Studio session ready (${res.tokenLen}b)`);
+        } else {
+          Z.io?.showToast?.('Session warming up — interact or try again shortly');
+        }
+        return res;
+      } finally {
+        readyProbeInFlight = false;
+        fbReadyBtn.disabled = false;
+      }
+    };
+    const fbReadyBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip cli-fb-ready',
+      'data-ready-state': 'wait',
+      'aria-label': 'Verify AI Studio session',
+      title: 'Warming up AI Studio session — click or type /ready to verify',
+      onClick: () => runReadyProbe(),
+    }, fbReadyDotEl, fbReadyLblEl);
+    syncReadyChip();
     const footerBarEl = h('div', { className: 'cli-footer-bar' },
       h('div', { className: 'cli-fb-left' },
         fbThinkBtn,
@@ -1543,7 +1502,9 @@
       h('div', { className: 'cli-fb-right' },
         hdrTokBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        fbModelRightBtn
+        fbModelRightBtn,
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        fbReadyBtn
       )
     );
 
@@ -1776,7 +1737,7 @@
           const isAct = idx === sessionsSelectedIdx;
           const isLinked = Boolean(ent.local);
           const mTs = ent.item.modifiedTime ? Date.parse(ent.item.modifiedTime) : 0;
-          const szStr = ent.item.size ? formatStorageBytes(Number(ent.item.size)) : '-';
+          const szStr = ent.item.size ? (C.formatStorageBytes?.(Number(ent.item.size)) || '-') : '-';
           return h('div', {
             className: 'cli-s-row' + (isAct ? ' is-active' : ''),
             'data-drive-id': ent.item.id,
@@ -1960,7 +1921,7 @@
       },
     });
     const promptsListBox = h('div', { className: 'zs-side-scroll' });
-    promptsListBox.addEventListener('scroll', () => { hidePreviewNow(); closeMoveMenu(); }, { passive: true });
+    promptsListBox.addEventListener('scroll', () => { closeMoveMenu(); }, { passive: true });
     bindListRootDropHandlers(promptsListBox, 'prompt');
 
     const prTitleIn = h('input', {
@@ -2364,7 +2325,7 @@
     const urlToolCtrl = makeToolToggle({ icon: ICONS.link, name: 'URL Context', sub: 'Fetch links pasted in chat', title: 'Allow model to read URLs mentioned in conversation', prefKey: 'useUrlContext' });
     const driveGearBtn = h('button', {
       type: 'button', className: 'zs-tool-gear', title: 'Configure Drive PDF split settings', 'aria-label': 'Configure Drive PDF split settings',
-      onClick: (e) => { e.preventDefault(); e.stopPropagation(); openDriveSplitSettingsModal(); },
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); C.openDriveSplitSettingsModal?.(); },
     }, makeSvg(ICONS.settings, 14));
     const driveToolCtrl = makeToolToggle({ icon: ICONS.drive, name: 'Upload to Drive', sub: 'Off · local IndexedDB', title: 'Upload media to Google Drive (SHA-256 deduplicated)', prefKey: 'uploadMediaToDrive', extraBtn: driveGearBtn });
 
@@ -2470,12 +2431,12 @@
     const settingsDataCard = h('div', { className: 'cli-set-card', 'data-section': 'data-storage' },
       h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Data & Storage' })),
       h('div', { className: 'ais-re-opts-grid', style: 'grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));' },
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Storage Manager', onClick: () => openStorageManagerModal() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Storage Manager', onClick: () => C.openStorageManagerModal?.() }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Chats (ZIP)', onClick: () => Z.io?.exportAllChatsZip?.() }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => openOpticalPdfModal(null) })
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => C.openOpticalPdfModal?.(null) })
       ),
       h('button', {
         type: 'button',
@@ -2544,15 +2505,27 @@
       );
 
       const bmOn = isFeatEnabled('enableBookmarks');
+      const dynamicExts = (Z.getSettingsExtensions?.() || []).map((ext) => {
+        const disabled = ext.isDisabled ? Boolean(ext.isDisabled()) : false;
+        return makeSwitchRow(
+          ext.label,
+          isFeatEnabled(ext.key),
+          (v) => {
+            setFeatOn(ext.key, v);
+            ext.onChange?.(v);
+            syncSettingsTab();
+          },
+          { desc: ext.desc || '', indent: Boolean(ext.indent), disabled }
+        );
+      });
       settingsExtBody.replaceChildren(
         makeSwitchRow('Manual +User / +Model turns', isFeatEnabled('enableManualTurns'), (v) => setFeatOn('enableManualTurns', v)),
-        makeSwitchRow('A|B Dual Generation', isFeatEnabled('enableDualGen'), (v) => setFeatOn('enableDualGen', v)),
         makeSwitchRow('Canvas Minimap Scrollbar', isFeatEnabled('enableMinimap'), (v) => setFeatOn('enableMinimap', v)),
         makeSwitchRow('Bookmarks', bmOn, (v) => { setFeatOn('enableBookmarks', v); syncSettingsTab(); }),
         makeSwitchRow('Bookmark Selection Popup', isFeatEnabled('enableBookmarkSelectionPopup'), (v) => setFeatOn('enableBookmarkSelectionPopup', v), { indent: true, disabled: !bmOn }),
         makeSwitchRow('Quick Snippets', isFeatEnabled('enableSnippets'), (v) => setFeatOn('enableSnippets', v)),
         makeSwitchRow('Command Palette (Ctrl+K)', isFeatEnabled('enableCommandPalette'), (v) => setFeatOn('enableCommandPalette', v)),
-        makeSwitchRow('Google Multi-Account Switcher (/u/N/)', isFeatEnabled('enableAccountSwitcher'), (v) => setFeatOn('enableAccountSwitcher', v))
+        ...dynamicExts
       );
       syncRunSettingsParams();
     };
@@ -2684,15 +2657,13 @@
       if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) closeBookmarksPop();
       if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) closeSnippetsPop();
       if (cliSlashPop.classList.contains('open') && !composerBox.contains(e.target)) closeSlashPop();
-      if ((C.state.confirmingDeleteChatId || C.state.confirmingDeletePromptId || C.state.confirmingDeleteFolderKey) && !e.target?.closest?.('.zs-nav-actions.is-confirming')) {
+      if ((C.state.confirmingDeletePromptId || C.state.confirmingDeleteFolderKey) && !e.target?.closest?.('.zs-nav-actions.is-confirming')) {
         const res = C.clearConfirmStates();
-        if (res.hadCh) renderChatsList();
         if (res.hadPr) renderPromptsList();
       }
     });
 
-    const sidePreview = h('div', { className: 'zs-side-preview' });
-    const portalEl = h('div', { id: '__zero_portal', className: 'ais-re-hidden' }, sidePreview);
+    const portalEl = h('div', { id: '__zero_portal', className: 'ais-re-hidden' });
     const root = h('div', { id: '__zero_root', className: 'zs-boot-pending ais-re-hidden' }, tabsBarEl, tabPanelsEl);
 
     cachedRootEl = root;
@@ -2704,13 +2675,8 @@
         if (!manualTurnsStack.isConnected) composerBarEl.insertBefore(manualTurnsStack, composerBarEl.firstChild || errLine);
       } else if (manualTurnsStack.isConnected) manualTurnsStack.remove();
 
-      if (isFeatEnabled('enableDualGen')) {
-        if (!dualSendBtn.isConnected) composerBarEl.insertBefore(dualSendBtn, sendBtn);
-      } else if (dualSendBtn.isConnected) dualSendBtn.remove();
-      updateComposerButtons();
-
       if (isFeatEnabled('enableSnippets')) {
-        if (!snippetsBtn.isConnected) composerBarEl.insertBefore(snippetsBtn, dualSendBtn.isConnected ? dualSendBtn : sendBtn);
+        if (!snippetsBtn.isConnected) composerBarEl.insertBefore(snippetsBtn, attachBtn);
         if (!snippetsPop.isConnected) portalEl.appendChild(snippetsPop);
         syncSnippetsBadgeUi();
       } else {
@@ -2729,12 +2695,7 @@
         if (bookmarksPop.isConnected) bookmarksPop.remove();
       }
 
-      if (isFeatEnabled('enableAccountSwitcher')) {
-        if (!accountBtn.isConnected) tabsRightEl.insertBefore(accountBtn, bookmarksBtn.isConnected ? bookmarksBtn : exitBtn);
-        syncAccountBtn();
-      } else if (accountBtn.isConnected) {
-        accountBtn.remove();
-      }
+      updateComposerButtons();
 
       if (isFeatEnabled('enableBookmarkSelectionPopup')) {
         if (!bmSelAbortCtrl) {
@@ -2756,7 +2717,6 @@
     const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
 
     uiRefs = {
-      leftSide: null,
       rightSide: panelSettings,
       headerEl: tabsBarEl,
       toolbarGroupEl: tabsRightEl,
@@ -2764,9 +2724,7 @@
       driveSyncBtn,
       syncDriveSyncBtn,
       closeDriveSyncMenu,
-      reopenNavBtn: null,
       reopenRightBtn: tabBtns.settings,
-      syncPanelReopenBtns: () => {},
       openSystemDrawer: () => switchTab('prompts'),
       closeSystemDrawer: () => { if (Z.uiState.activeTab === 'prompts') switchTab('current'); },
       manualTurnsStack,
@@ -2780,16 +2738,15 @@
       driveToolCtrl,
       runSettingsCard: settingsRunCard,
       runSettingsBadges,
-      syncRunSettingsCollapsed: () => {},
       syncRunSettingsParams,
       syncSystemBar: syncPromptsEditor,
       composerBox,
+      composerBarEl,
       attTray,
       attachBtn,
       largePasteBtn,
       syncLargePasteBtn,
       attachInput,
-      chatsListBox: null,
       promptsListBox,
       chatCol,
       scroller,
@@ -2801,7 +2758,6 @@
       renderSnippetsPopover,
       closeSnippetsPop,
       insertSnippetIntoComposer,
-      dualSendBtn,
       sendBtn,
       stopBtn,
       errLine,
@@ -2813,30 +2769,25 @@
       syncBookmarkBadgeUi,
       renderBookmarksPopover,
       closeBookmarksPop,
-      exactMatchCb: null,
-      caseSearchBtn: null,
-      chatsSearch: null,
       findBarEl,
       findBarQueryEl,
       findBarCntEl,
       findBarPrevBtn,
       findBarNextBtn,
-      sidePreview,
       syncFeatureVisibility,
-      closeLeftOverflowMenu: () => {},
       switchTab,
       cycleTab,
-      setSidebarOpen: () => {},
       setSessionsSource,
       syncSessionsTab: renderSessionsTable,
       syncPromptsEditor,
       syncSettingsTab,
       syncCliFooter,
+      syncReadyChip,
+      runReadyProbe,
       runSlashCommand,
       openModelPicker,
       openCommandPalette,
       openHelpModal,
-      openAccountSwitcherModal,
       studioWidthRange: null,
       studioWidthLabel: null,
     };
@@ -2919,9 +2870,8 @@
             closeSnippetsPop(true);
             return;
           }
-          if (C.state.confirmingDeleteChatId || C.state.confirmingDeletePromptId || C.state.confirmingDeleteSnippetId || C.state.confirmingDeleteFolderKey) {
+          if (C.state.confirmingDeletePromptId || C.state.confirmingDeleteSnippetId || C.state.confirmingDeleteFolderKey) {
             const res = C.clearConfirmStates();
-            if (res.hadCh) renderChatsList();
             if (res.hadPr) renderPromptsList();
             if (res.hadSn && Z.uiState.snippetsOpen) renderSnippetsPopover();
             return;
@@ -3157,24 +3107,26 @@
     const root = ensureUiBuilt();
     if (root && root.parentNode !== document.body) document.body.appendChild(root);
     if (cachedPortalEl && cachedPortalEl.parentNode !== document.body) document.body.appendChild(cachedPortalEl);
-    if (!uiMountedEmitted) {
+    const shouldEmitMounted = !uiMountedEmitted;
+    if (shouldEmitMounted) {
       uiMountedEmitted = true;
       Z.themes?.applyThemeAndLayout?.();
       renderAll();
-      Z.emit('ui:mounted');
     }
     ensureLauncherMounted();
     installLauncherObserver();
     const nativeShell = hasNativeShellContainer();
     const bootSnap = Z.themes?.loadBootPrefsSync?.() || null;
-    const reopenFromAccountSwitch = consumeAccountSwitchReopen();
-    if (!nativeShell || reopenFromAccountSwitch || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
+    if (!nativeShell || (bootSnap?.autoOpenWorkspace && isPlaygroundRoute())) {
       openWorkspace({ fromAuto: true });
     } else {
       Z.uiState.workspaceOpen = false;
       cachedRootEl?.classList?.add('ais-re-hidden');
       cachedPortalEl?.classList?.add('ais-re-hidden');
       cachedLauncherEl?.classList?.remove('ais-re-hidden');
+    }
+    if (shouldEmitMounted) {
+      Z.emit('ui:mounted');
     }
   }
 
@@ -3216,8 +3168,6 @@
   Z.on('bookmarks:changed', () => { uiRefs?.syncBookmarkBadgeUi?.(); if (Z.uiState.bookmarksOpen) uiRefs?.renderBookmarksPopover?.(); });
   Z.on('snippets:changed', () => { uiRefs?.syncSnippetsBadgeUi?.(); if (Z.uiState.snippetsOpen) uiRefs?.renderSnippetsPopover?.(); });
   Z.on('db:ready', () => {
-    if (uiRefs?.exactMatchCb) uiRefs.exactMatchCb.checked = Z.db?.store?.prefs?.chatSearchExact !== false;
-    if (uiRefs?.caseSearchBtn) uiRefs.caseSearchBtn.classList.toggle('active', Boolean(Z.db?.store?.prefs?.chatSearchCase));
     uiRefs?.syncFeatureVisibility?.();
     uiRefs?.syncBookmarkBadgeUi?.();
     uiRefs?.syncSnippetsBadgeUi?.();
@@ -3234,11 +3184,14 @@
   });
   Z.on('features:changed', ({ key } = {}) => {
     uiRefs?.syncFeatureVisibility?.();
-    if (!key || key === 'enableDualGen' || key === 'enableBookmarks') renderChatMessages();
+    if (!key || key === 'enableBookmarks') renderChatMessages();
+    if (Z.uiState.activeTab === 'settings') uiRefs?.syncSettingsTab?.();
+  });
+  Z.on('settingsExtensions:added', () => {
     if (Z.uiState.activeTab === 'settings') uiRefs?.syncSettingsTab?.();
   });
   Z.on('chats:indexed', () => { renderChatsList(); });
-  Z.on('media:changed', () => renderComposerAttachments());
+  Z.on('media:changed', () => C.renderComposerAttachments?.());
   Z.on('sync:chats', (msgId) => {
     renderChatsList();
     if (msgId && msgId === Z.db.store.prefs.activeChatId && !Z.rpc?.isChatGenerating?.(msgId) && !Z.uiState.editingTurnId) {
@@ -3249,18 +3202,11 @@
   });
   Z.on('db:remote-claim', () => renderChatsList());
   Z.on('sync:prompts', () => { renderPromptsList(); uiRefs?.syncPromptsEditor?.(); renderStatus(); });
-  Z.on('ui:renderAll', () => { closeContextManagerModal(); renderAll(); });
+  Z.on('ui:renderAll', () => { C.closeContextManagerModal?.(); renderAll(); });
   Z.on('chat:render', () => { renderChatMessages(); updateComposerButtons(); });
   Z.on('models:loaded', () => { renderModelSelect(); renderStatus(); });
   Z.on('rpc:status', renderStatus);
   Z.on('rpc:generating', () => { updateComposerButtons(); renderChatsList(); });
-  Z.on('account:updated', () => {
-    if (isFeatEnabled('enableAccountSwitcher')) {
-      const btn = uiRefs?.toolbarGroupEl?.querySelector?.('.cli-acct-pill');
-      const info = Z.rpc?.getAccountInfo?.() || {};
-      if (btn) btn.textContent = info.email || `/u/${String(info.uIndex ?? '0')}`;
-    }
-  });
 
   Z.ui = {
     mountUi,
@@ -3268,10 +3214,12 @@
     openWorkspace,
     closeWorkspace,
     toggleWorkspace,
+    openCliPicker,
     switchTab: (t) => uiRefs?.switchTab?.(t),
     cycleTab: (d) => uiRefs?.cycleTab?.(d),
     setSessionsSource: (s) => uiRefs?.setSessionsSource?.(s),
     runSlashCommand: (cmd) => uiRefs?.runSlashCommand?.(cmd),
+    runReadyProbe: () => uiRefs?.runReadyProbe?.(),
     ensureFreshSessionOnEnter,
     commitActiveTitle: (silent = true) => uiRefs?.commitTopTitle?.(silent),
     isPlaygroundRoute,
@@ -3287,21 +3235,20 @@
     openSettingsModal,
     closeSettingsModal,
     renderStudioPopover,
-    renderComposerAttachments,
-    handleComposerFiles,
-    maybeHandleLargeComposerPaste,
-    openImageLightbox,
-    openTextAttachmentModal,
-    openStorageManagerModal,
-    openDriveSplitSettingsModal,
-    openOpticalPdfModal,
-    openContextManagerModal,
-    closeContextManagerModal,
-    refreshContextManagerIfOpen,
-    downloadAttachmentObj,
-    formatStorageBytes,
+    renderComposerAttachments: (...a) => C.renderComposerAttachments?.(...a),
+    handleComposerFiles: (...a) => C.handleComposerFiles?.(...a),
+    maybeHandleLargeComposerPaste: (...a) => C.maybeHandleLargeComposerPaste?.(...a),
+    openImageLightbox: (...a) => C.openImageLightbox?.(...a),
+    openTextAttachmentModal: (...a) => C.openTextAttachmentModal?.(...a),
+    openStorageManagerModal: (...a) => C.openStorageManagerModal?.(...a),
+    openDriveSplitSettingsModal: (...a) => C.openDriveSplitSettingsModal?.(...a),
+    openOpticalPdfModal: (...a) => C.openOpticalPdfModal?.(...a),
+    openContextManagerModal: (...a) => C.openContextManagerModal?.(...a),
+    closeContextManagerModal: (...a) => C.closeContextManagerModal?.(...a),
+    refreshContextManagerIfOpen: (...a) => C.refreshContextManagerIfOpen?.(...a),
+    downloadAttachmentObj: (...a) => C.downloadAttachmentObj?.(...a),
+    formatStorageBytes: (...a) => C.formatStorageBytes?.(...a),
     updateComposerButtons,
-    notifyUndecidedDualPair,
     syncBottomToggles,
     saveActiveDraft,
     flushActiveDraft,
@@ -3328,4 +3275,4 @@
   }
 })();
 
-// <<<<<<<<<<<<<<<<<<<< END MODULE: 07b_cli_shell_ui.js <<<<<<<<<<<<<<<<<<<<
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 07d_cli_shell_ui.js <<<<<<<<<<<<<<<<<<<<

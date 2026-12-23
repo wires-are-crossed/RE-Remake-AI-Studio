@@ -11,7 +11,7 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const OUT_PATH = path.join(DIST_DIR, 'RE-Remake_for_AI_Studio.user.js');
 const UPSTREAM_BYTES = 2031941;
 
-export const MODULES = [
+export const CORE_MODULES = [
   '00_core.js',
   '01_css_themes.js',
   '02_idb_store.js',
@@ -20,12 +20,35 @@ export const MODULES = [
   '05_minimap.js',
   '06_turn_cards.js',
   '07a_workspace_controller.js',
-  '07b_cli_shell_ui.js',
+  '07b_media_and_modals.js',
+  '07c_context_manager.js',
+  '07d_cli_shell_ui.js',
   '08_perf_antilag.js',
   '09_export_import.js',
   '10_tokens_context.js',
   '11_pdf_tools.js',
 ];
+
+export function discoverModules() {
+  const entries = fs.readdirSync(MODULES_DIR, { withFileTypes: true });
+  const jsFiles = entries
+    .filter((e) => e.isFile() && /\.js$/i.test(e.name))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b, 'en'));
+
+  const fileSet = new Set(jsFiles);
+  for (const coreMod of CORE_MODULES) {
+    if (!fileSet.has(coreMod)) {
+      throw new Error(`Missing required core module file: ${path.join(MODULES_DIR, coreMod)}`);
+    }
+  }
+
+  const coreSet = new Set(CORE_MODULES);
+  const extras = jsFiles.filter((name) => !coreSet.has(name));
+  return [...CORE_MODULES, ...extras];
+}
+
+export const MODULES = discoverModules();
 
 function readLf(filePath) {
   const raw = fs.readFileSync(filePath, 'utf8');
@@ -35,12 +58,13 @@ function readLf(filePath) {
 export function build() {
   const parts = [];
   const stats = [];
+  const modulesToBuild = discoverModules();
 
   const headerText = readLf(HEADER_PATH);
   parts.push(headerText);
   stats.push({ name: 'header.js', bytes: Buffer.byteLength(headerText, 'utf8') });
 
-  for (const modName of MODULES) {
+  for (const modName of modulesToBuild) {
     const modPath = path.join(MODULES_DIR, modName);
     if (!fs.existsSync(modPath)) {
       throw new Error(`Missing module file: ${modPath}`);

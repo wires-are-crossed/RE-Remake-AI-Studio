@@ -153,43 +153,17 @@
       if (id) nodeByMsgId.set(id, nodes[i]);
     }
 
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
     let nodeIdx = 0;
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       if (!m) continue;
       const next = i + 1 < msgs.length ? msgs[i + 1] : null;
-      const isPair = Boolean(m.abGroupId && next && next.abGroupId === m.abGroupId);
       const el = nodeByMsgId.get(m.id) || nodes[nodeIdx] || null;
       nodeIdx++;
 
-      if (isPair) {
-        const mA = m;
-        const mB = next;
+      if (pairAdapter?.collectMinimapPair?.(m, next, el, items)) {
         i++;
-        const lenA = (mA.text || '').length;
-        const lenB = (mB.text || '').length;
-        const primary = (mA.hidden && !mB.hidden) ? mB : ((mB.hidden && !mA.hidden) ? mA : (lenB > lenA ? mB : mA));
-        const maxEst = Math.max(40, Math.max(lenA, lenB) * 0.6);
-        const rStart = el ? el.offsetTop : (items.length ? items[items.length - 1].rEnd + 6 : 0);
-        const rSpan = el ? Math.max(40, el.offsetHeight) : maxEst;
-        const attsA = Array.isArray(mA.attachments) ? mA.attachments.filter(Boolean) : [];
-        const attsB = Array.isArray(mB.attachments) ? mB.attachments.filter(Boolean) : [];
-        const atts = (attsA.length || attsB.length) ? [...attsA, ...attsB] : [];
-        items.push({
-          id: mA.id,
-          role: 'model',
-          text: primary.text || '',
-          hidden: Boolean(mA.hidden && mB.hidden),
-          shielded: Boolean((mA.shielded && !mA.hidden) || (mB.shielded && !mB.hidden)),
-          hasFiles: atts.length > 0,
-          atts,
-          isDual: true,
-          undecided: Boolean(!mA.hidden && !mB.hidden),
-          winnerSide: (mB.hidden && !mA.hidden) ? 'A' : ((mA.hidden && !mB.hidden) ? 'B' : ''),
-          rStart,
-          rEnd: rStart + rSpan,
-          span: rSpan,
-        });
         continue;
       }
 
@@ -639,9 +613,8 @@
       }
       const tokPre = tokCount > 0 && !isExact ? '~' : '';
       const pct = total > 1 ? Math.round((idx / (total - 1)) * 100) : 100;
-      const roleBase = s.isDual
-        ? (s.winnerSide ? `Model A|B (${s.winnerSide}✓)` : 'Model A|B (Pick)')
-        : (s.role === 'user' ? 'User' : 'Model');
+      const roleBase = Z.getTurnPairAdapter?.()?.formatMinimapRole?.(s)
+        || (s.role === 'user' ? 'User' : 'Model');
       const headLbl = total > 120
         ? `${roleBase} #${idx + 1} / ${total} · ${pct}%`
         : `${roleBase} #${idx + 1}`;

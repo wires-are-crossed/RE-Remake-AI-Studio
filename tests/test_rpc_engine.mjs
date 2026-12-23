@@ -617,7 +617,7 @@ test('Hardening #6 & RP #1: hookScanTimer backoff, modelsRetryCount (350/650ms m
   }
 });
 
-test('RP #2: Direct REST CountTokens with SAPISIDHASH, 401/403 key rotation, countTokensFn fallback & countMediaTokensExact', async () => {
+test('RP #2: Internal countTokensFn runs first with zero fetch calls; falls back to Direct REST SAPISIDHASH on failure/missing & countMediaTokensExact', async () => {
   const fetchCalls = [];
   const { rpc, cleanup } = createRpcHarness({
     cookie: 'SID=abc; __Secure-3PAPISID=secret3p; SAPISID=secretSapi',
@@ -639,26 +639,28 @@ test('RP #2: Direct REST CountTokens with SAPISIDHASH, 401/403 key rotation, cou
     const auth = await rpc.computeSapisidHash('SAPISID=secretSapi', 'https://aistudio.google.com', ts);
     assert.equal(auth, `SAPISIDHASH ${ts}_${expectedSha1}`);
 
-    // Seed sniffed keys to test 401 -> 403 -> 200 key rotation
-    rpc.state.sniffedApiKeys.push('key_bad_403', 'key_good_200');
-    const count = await rpc.countTokensExact('Hello direct REST', 'user', 'models/gemini-2.5-flash');
-    assert.equal(count, 123);
-    assert.equal(fetchCalls.length, 3);
-    assert.match(fetchCalls[0].url, /MakerSuiteService\/CountTokens$/);
-    assert.match(fetchCalls[0].init.headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
-
-    // When all REST candidates fail with 401/403, fall back to countTokensFn
-    rpc.state.sniffedApiKeys = [];
+    // 1. Internal countTokensFn succeeds -> zero fetch calls (no cookie/SAPISIDHASH access needed)
     rpc.state.liveFy = { ok: true };
     rpc.state.ctClientProp = 'Ra';
     rpc.state.ctTypeKey = 'Bb';
     rpc.state.modelProtos.set('models/gemini-2.5-flash', { getName: () => 'models/gemini-2.5-flash' });
     rpc.state.countTokensFn = async (_caller, chunk) => (chunk.text ? 77 : 512);
 
-    const fallbackCount = await rpc.countTokensExact('Fallback text', 'user', 'models/gemini-2.5-flash');
-    assert.equal(fallbackCount, 77);
+    const internalCount = await rpc.countTokensExact('Internal path text', 'user', 'models/gemini-2.5-flash');
+    assert.equal(internalCount, 77);
+    assert.equal(fetchCalls.length, 0);
+
+    // 2. When internal countTokensFn returns null (or is missing), fall back to Direct REST with 401 -> 403 -> 200 key rotation
+    rpc.state.countTokensFn = async () => null;
+    rpc.state.sniffedApiKeys.push('key_bad_403', 'key_good_200');
+    const fallbackRestCount = await rpc.countTokensExact('Hello direct REST', 'user', 'models/gemini-2.5-flash');
+    assert.equal(fallbackRestCount, 123);
+    assert.equal(fetchCalls.length, 3);
+    assert.match(fetchCalls[0].url, /MakerSuiteService\/CountTokens$/);
+    assert.match(fetchCalls[0].init.headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
 
     // Media attachments remain handled by countMediaTokensExact
+    rpc.state.countTokensFn = async (_caller, chunk) => (chunk.text ? 77 : 512);
     const mediaCount = await rpc.countMediaTokensExact({
       kind: 'image',
       mimeType: 'image/png',
@@ -1224,7 +1226,53 @@ test('Option 4: normalizeStopSequences trims/dedups/caps at 5 and buildGeneratio
     prefs.stopSequences = ['END', '###'];
     const cfg = rpc.buildGenerationConfig('models/gemini-2.5-flash');
     assert.deepEqual(Array.from(cfg[1]), ['END', '###']);
-    assert.equal(rpc.buildAccountSlotUrl(2), 'https://aistudio.google.com/u/2/prompts/new_chat');
+    assert.equal(rpc.buildAccountSlotUrl, undefined);
+    assert.equal(rpc.runDualGeneration, undefined);
+    assert.equal(rpc.rerunDualTurn, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test('probeSessionReady: reports unconnected RPC, cold WAA, warm WAA, and retries fetchModels when empty', async () => {
+  const { rpc, cleanup } = createRpcHarness();
+  try {
+    // 1. Unconnected RPC
+    const unconn = await rpc.probeSessionReady();
+    assert.equal(unconn.ok, false);
+    assert.equal(unconn.ready, false);
+    assert.equal(unconn.reason, 'rpc-not-ready');
+    assert.equal(rpc.state.statusTone, 'wait');
+
+    // 2. Cold WAA (short token, no trusted input)
+    let tokVal = 'W'.repeat(1200);
+    let listCalls = 0;
+    rpc.state.liveFy = { ok: true };
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.waaTokenFn = async () => tokVal;
+    rpc.state.lmReqCls = function () {};
+    rpc.state.listModelsFn = async () => {
+      listCalls++;
+      return [[makeSampleModelRow('models/gemini-2.5-flash')]];
+    };
+    const cold = await rpc.probeSessionReady();
+    assert.equal(cold.ok, true);
+    assert.equal(cold.ready, false);
+    assert.equal(cold.tokenLen, 1200);
+    assert.equal(rpc.state.statusTone, 'wait');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(listCalls, 1);
+
+    // 3. Warm WAA (token length > 1530) clears errorText & marks Ready
+    rpc.state.errorText = 'stale error';
+    tokVal = 'W'.repeat(1620);
+    const warm = await rpc.probeSessionReady();
+    assert.equal(warm.ok, true);
+    assert.equal(warm.ready, true);
+    assert.equal(warm.tokenLen, 1620);
+    assert.equal(rpc.state.waaReady, true);
+    assert.equal(rpc.state.statusTone, 'ok');
+    assert.equal(rpc.state.errorText, '');
   } finally {
     cleanup();
   }

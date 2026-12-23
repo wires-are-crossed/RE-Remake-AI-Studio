@@ -4,6 +4,32 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Footer Session Ready Probe (`● Ready` / `● Warming` / `● Error`) & `/ready` (`/status`) Command (`core/modules/03_rpc_engine.js`, `core/modules/07d_cli_shell_ui.js`, `core/modules/01_css_themes.js`)**:
+  - Restored the interactive WAA session warmup/readiness indicator at the right edge of the bottom footer status bar using plain status labels (`Ready` / `Warming` / `Error`) with technical WAA details in the hover tooltip.
+  - Added `Z.rpc.probeSessionReady()` and `/ready` (alias `/status`) to probe the WAA token on demand, clear stale errors once warm, and trigger `fetchModels()` if the model list is empty.
+- **Pluggable Extension Registry & Auto-Discovery Build (`core/build.mjs`, `core/modules/00_core.js`, `core/modules/07d_cli_shell_ui.js`)**:
+  - Updated `core/build.mjs` to validate the 15 core modules (`00_core.js`..`11_pdf_tools.js`) and auto-discover additional sorted modules (`12_ext_*.js`, `13_ext_*.js`) with zero build-file edits.
+  - Added `Z.registerSettingsExtension`, `Z.registerSlashCommand`, `Z.registerTurnPairAdapter`, slot-aware `Z.registerComposerAction(fn, { slot: 'beforeSend' | 'beforeAttach' })`, wired `Z.getTopbarActionProviders()`, exposed `Z.rpc.runGenerationCore()` and `Z.ui.openCliPicker()`, and emitted `ui:mounted` after the initial open/close state check.
+
+### Changed
+- **Structural Refactoring & Dead Code Removal (13 -> 15 core modules, smaller bundle)**:
+  - Split `07a_workspace_controller.js` (`6,545L`) into `07a_workspace_controller.js` (`~2,290L` core controller), `07b_media_and_modals.js` (`~2,220L` media/attachments/editors/Storage/Drive Split/PDF modals), and `07c_context_manager.js` (`~1,008L` Context Manager modal).
+  - Renamed `07b_cli_shell_ui.js` to `07d_cli_shell_ui.js`, removed legacy null-stub `uiRefs` (`leftSide`, `reopenNavBtn`, `chatsListBox`, `sidePreview`, `exactMatchCb`, `caseSearchBtn`, etc.) and unused prefs (`leftCollapsed`, `rightCollapsed`, `runSettingsCollapsed`).
+  - Removed dead sidebar/preview/settings-modal/light-mode CSS from `01_css_themes.js` and merged `#__zero_css` + `#__zero_cli_css` into a single Tokyo Night Storm stylesheet (`#1a1b26`), reducing the `main` bundle by ~95 KB vs `v0.7.0`.
+- **Clean Public `main` Baseline**:
+  - Removed Multi-Account Switcher (`/u/N/` picker, `/u`, `enableAccountSwitcher`, `buildAccountSlotUrl`/`buildSwitchAccountUrl`) and A|B Dual Generation (`x2` button, `enableDualGen`, `.zs-turn-pair`/`.zs-ab-*` UI & CSS) from `main` (isolated into standalone extension modules on the `personal` branch).
+  - Kept passive `/u/N/` URL preservation and the `linkedDriveOwner` Drive push mismatch confirm guard as safety logic on `main`.
+- **Internal-First `CountTokens` Ordering (`core/modules/03_rpc_engine.js`)**:
+  - Swapped `countTokensExact()` to invoke Google's internal `countTokensFn` first (avoiding `document.cookie` parsing and SHA-1 hashing during normal operation) and fall back to same-origin Direct REST (`SAPISIDHASH`) only when `countTokensFn` is unavailable or returns `null`.
+
+### Fixed
+- Guarded `countTokensExact()` against `Number(null) === 0` so a `null` return from internal `countTokensFn` properly falls back to Direct REST.
+
+---
+
 ## [0.7.0] - 2026-12-23
 
 ### Added
