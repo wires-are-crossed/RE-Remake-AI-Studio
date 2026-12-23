@@ -144,3 +144,16 @@ Verified against live Google AI Studio History and Drive v3 REST API (`v0.6.0`â€
   * Pass `cache: 'no-store'` on Drive `GET` calls (`list`, `get`, `download`, liveness check) to avoid stale reads immediately after a `PATCH` update.
   * Preserve `/u/N/` account path prefixes when constructing native AI Studio URLs (`https://aistudio.google.com/u/N/prompts/{driveId}`) for multi-account browser sessions.
   * Acquire concurrency locks (e.g., `withDriveSyncLock`) **synchronously before the first `await`** so overlapping Push/Pull invocations cannot both pass the guard before yielding.
+
+### 2.8 `v0.7.0` CLI TUI Architecture & CSS/DOM Quirks
+Verified during Phase 6 implementation and live AI Studio review (`v0.7.0`, 2026-12-23):
+* **Inherited Scroller Fade Mask Clips Bottom Output**:
+  * Base styles originally applied a bottom fade mask (`-webkit-mask-image` / `mask-image: linear-gradient(..., transparent ...)`) on `.zs-scroller` sized to `--ais-composer-h` because the composer floated over the scroller.
+  * In a CSS grid layout where the composer sits in a separate row *below* `.zs-scroller`, that leftover mask erases the bottom ~112px of model thoughts and final output. Override both `-webkit-mask-image: none; mask-image: none;` and keep explicit bottom breathing room (`padding-bottom: 36px` on `.zs-chat-column`).
+* **Portal `pointer-events` Specificity Trap**:
+  * `#__zero_portal > * { pointer-events: auto; }` overrides a plain class selector `.zs-side-preview { pointer-events: none; }`, allowing hidden or misplaced preview popups to intercept clicks across underlying panes.
+  * Match or exceed parent specificity (`#__zero_portal > .zs-side-preview { pointer-events: none !important; }`) and remove unused hover previews rather than positioning them against hidden panels.
+* **Keep `.zs-scroller` Pure (`chatCol` Only)**:
+  * Placing header bars inside `.zs-scroller` causes them to scroll away and shifts `offsetTop` math for `05_minimap.js`, `08_perf_antilag.js`, and `stepTurnNavigation`. Keep fixed top chrome (e.g., the `34px` `.cli-session-subbar`) as a sibling grid row above `.zs-chat-stage` so `.zs-scroller` contains solely `.zs-chat-column`.
+* **One-Shot Post-Redirect Reopen Under `@grant none`**:
+  * Switching Google account slots (`/u/N/`) triggers a full page navigation, resetting in-memory workspace state. Writing a short-TTL (30s) `sessionStorage` flag (`__ais_reremake_reopen_once_v1`) before setting `location.href` and consuming/removing it immediately on boot reopens the workspace once without changing the user's persistent `autoOpenWorkspace` default.

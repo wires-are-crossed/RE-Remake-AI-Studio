@@ -4,6 +4,31 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.7.0] - 2026-12-23
+
+### Added
+- **Standard 4-Tab Copilot CLI-Style TUI (`core/modules/07a_workspace_controller.js`, `core/modules/07b_cli_shell_ui.js`, `core/modules/01_css_themes.js`)**:
+  - Split `07_workspace_ui.js` into `07a_workspace_controller.js` (controller/state/rendering) and `07b_cli_shell_ui.js` (4-tab CLI shell & Mode Switcher), bringing the modular build to 13 sources.
+  - Promoted the Option 4 full-screen 4-tab layout (`Current | Sessions | Prompts | Settings` + `← AI Studio`) with the **Tokyo Night Storm** palette (preserving `#1a1b26` main canvas) to `main` as the standard UI.
+  - Added a frameless Neofetch-style boot banner on empty sessions (2-line FIGlet `Small` `Google` / `AI Studio` ASCII art with gradients, live `remake@google-ai-studio` specs, clickable command list, and 2×8 Storm color swatches).
+  - Added 3-tier prompt dock with `/` slash-command autocomplete (13 commands including `/exit` as primary return command with `/ais` alias), focus-guarded `Tab`/`Shift+Tab`, `Alt+1..4` tab jumps, and `Ctrl+M` Model Picker.
+  - Added full-screen monospace **`Sessions`** table with `Source: All | Local | Linked | Drive | Pinned`, live remote Google Drive prompt browsing, `+ New` / `Import` buttons, and 1:1 keyboard shortcuts (`/`, `↑/↓`, `Enter`, `←/→`, `n`, `r`, `d`, `p`, `u`, `Tab`, `Esc`).
+  - Added full-screen 2-pane **`Prompts`** library & real-time editor with `2px` CLI rows and unclipped header actions.
+  - Added categorized **`Settings`** view with `Stop sequences` editor wired to RPC `cfg[1]` (`normalizeStopSequences`, max 5) and **7+1 default-OFF opt-in `Extensions`** including `enableCommandPalette` (`Ctrl+K`) and `enableAccountSwitcher` (`/u/N/` slot switcher with `linkedDriveOwner` Drive push mismatch confirm guard and one-shot 30s `sessionStorage` auto-reopen flag `__ais_reremake_reopen_once_v1`).
+
+### Changed
+- **Removed Redundant Quick Sidebar**: Removed the collapsible `#__zero_left_rail` (`Ctrl+B`, `Alt+Shift+F`, footer sidebar button) and short-circuited `renderChatsList()` when `!Z.uiRefs?.chatsListBox`, eliminating wasted DOM work now that the `Sessions` tab covers session management.
+- **Footer Status Bar & Scroller Chrome**: Removed `Temp:` chip from the bottom footer bar (keeping `Settings > Run Parameters` Temperature default at `null` model default), color-coded `Think:` by tier (`high`/`med`/`low`/`off`), highlighted `Sys:` in cyan, and removed `60FPS` slogans from metadata and UI copy.
+- **Slim Overview Ruler Minimap (`core/modules/05_minimap.js`)**: Restyled the opt-in minimap to a thin `12px` track / `4px` uniform overview ruler (`#7aa2f7`, `#565f89`, `#9ece6a`, `#e0af68`), toggled `.has-minimap` right padding, and isolated it below the fixed session sub-bar.
+- **Version & Verification**: Promoted `@version` to `0.7.0` (`1,474,274 B`, `-557,667 B` / `-27.4%` vs upstream `2,031,941 B`); verified `21/21` unit tests (`test_rpc_engine.mjs` 11/11, `test_idb_and_prefs.mjs` 10/10), `check_invariants.mjs --strict-no-cyrillic`, Headless Chrome Trusted-Types `S0`–`S5` (`13` PNGs, `0` errors, `0` horizontal overflow at `1440x900` & `900x760`), and `Verify-Project.ps1 -Normalize`.
+
+### Fixed
+- **Clipped Model Thoughts & Bottom Output**: Removed the inherited `.zs-scroller` `-webkit-mask-image` / `mask-image` fade mask (`none`) and added `padding-bottom: 36px` on `.zs-chat-column` so content at the bottom of the stream is never erased.
+- **Pinned Session Header & Toast Clearance**: Moved the slim `34px` `.cli-session-subbar` outside `.zs-scroller` (leaving only `.zs-chat-column` inside `.zs-scroller`) so the session title, Drive sync chip, and quick commands remain pinned during scrolling, and adjusted `.zs-toast` to `top: 90px` so notifications never overlap secondary bars.
+- **Prompts Hover Overlay Blocking Clicks**: Removed `showSidePreview` hover handlers from prompt list items and enforced `#__zero_portal > .zs-side-preview { pointer-events: none !important; }`. Set `.cli-pr-ed-head` to `flex-wrap: nowrap` with `flex: 1 1 0; min-width: 0` on the title input so `Delete` is never clipped.
+
+---
+
 ## [0.6.1] - 2026-12-22
 
 ### Fixed
