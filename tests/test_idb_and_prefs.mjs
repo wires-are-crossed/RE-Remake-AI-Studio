@@ -2184,8 +2184,11 @@ test('CP 2-3: Local prompt file resync, KV helpers, storage overview skip, prDel
     const ovBefore = await h.Z.db.getStorageOverview();
     assert.equal(await h.Z.db.saveKvImmediate(`prompt_sync:${prompt.id}`, mockHandle), true);
     assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${prompt.id}`), mockHandle);
+    assert.equal(await h.Z.db.saveKvImmediate('local_files:root_v1', mockHandle), true);
+    assert.equal(await h.Z.db.getKvImmediate('local_files:root_v1'), mockHandle);
     const ovAfter = await h.Z.db.getStorageOverview();
     assert.equal(ovAfter.otherKvBytes, ovBefore.otherKvBytes);
+    assert.equal(await h.Z.db.deleteKvImmediate('local_files:root_v1'), true);
 
     // 2. Chromium showOpenFilePicker: link -> 1-click resync -> NotFoundError -> AbortError -> Unlink
     let pickerBehavior = 'return';

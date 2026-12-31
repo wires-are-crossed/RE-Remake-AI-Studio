@@ -2266,3 +2266,125 @@ test('Step 1 compact RPC guards: leading model anchor, rerunTurn protection, and
     cleanup();
   }
 });
+
+test('Step 2 beforeSend hook: sync pre-first-await execution, extraAttachments/draft mutation, non-composer skip, and clean abort/cancel', async () => {
+  const { rpc, ctx, activeMessages, cleanup } = createRpcHarness();
+  try {
+    const Z = ctx.window.__aisZero;
+    const chat = Z.db.getActiveChat();
+    ctx.AbortController = AbortController;
+    Z.db.store.prefs.activeChatId = chat.id;
+    activeMessages.length = 0;
+    Z.db.store.bodies = Z.db.store.bodies || new Map();
+    Z.db.store.bodies.set(chat.id, activeMessages);
+    Z.db.getActiveMessages = () => activeMessages;
+    let draftAtts = [];
+    Z.db.getDraftAttachments = () => draftAtts;
+    Z.db.setDraftAttachments = (_cid, arr) => { draftAtts = arr; };
+    Z.db.setChatDraft = () => {};
+    Z.db.serializeAttachment = (a) => (a ? { ...a } : null);
+    const toasts = [];
+    Z.io = { showToast: (m) => toasts.push(String(m)) };
+
+    Z.dom.autoResize = () => {};
+    const composerTa = { value: 'Check @a.js', dataset: {}, style: {}, scrollHeight: 24, focus() {} };
+    Z.uiRefs = { composerTa };
+
+    const sentContents = [];
+    rpc.state.aa = { J: Promise.resolve() };
+    rpc.state.reqCls = function (args) { this.args = args; };
+    rpc.state.zaFn = async () => 'h';
+    rpc.state.waaTokenFn = async () => 'W'.repeat(1600);
+    rpc.state.liveFy = {
+      generateContent(req2) {
+        sentContents.push(req2.args[1]);
+        const handlers = {};
+        setImmediate(() => {
+          const cand = [[[[null, 'ok']]], 1];
+          handlers.data?.([[cand]]);
+          handlers.end?.();
+        });
+        return { on(ev, fn) { handlers[ev] = fn; }, cancel() {} };
+      },
+    };
+
+    let hookCalls = 0;
+    let syncInsideCaller = false;
+    let nextMode = 'inject';
+    let hookAbortSignal = null;
+    Z.registerBeforeSendHook((hookCtx) => {
+      hookCalls++;
+      syncInsideCaller = true;
+      hookAbortSignal = hookCtx.signal;
+      if (nextMode === 'inject') {
+        return {
+          draft: 'Modified prompt @a.js',
+          extraAttachments: [{ id: 'att_1', kind: 'text', name: 'a.js', mimeType: 'text/plain', size: 12, text: 'const x = 1;' }],
+        };
+      }
+      if (nextMode === 'abort') {
+        return { abort: true, toast: 'Blocked by hook' };
+      }
+      if (nextMode === 'false') {
+        return false;
+      }
+      if (nextMode === 'throw') {
+        throw new Error('Hook boom');
+      }
+      if (nextMode === 'wait-cancel') {
+        return new Promise((resolve) => {
+          hookCtx.signal.addEventListener('abort', () => resolve({ abort: true }), { once: true });
+        });
+      }
+      return null;
+    });
+
+    // 1. Hook runs synchronously BEFORE first await & injects extraAttachments + draft mutation
+    const p1 = rpc.runGenerationCore({ sliceEndIdx: null });
+    assert.equal(syncInsideCaller, true, 'beforeSend hook must run synchronously before first await when body is cached');
+    await p1;
+    assert.equal(hookCalls, 1);
+    assert.equal(activeMessages.length, 2);
+    assert.equal(activeMessages[0].text, 'Modified prompt @a.js');
+    assert.equal(activeMessages[0].attachments.length, 1);
+    assert.equal(activeMessages[0].attachments[0].name, 'a.js');
+    assert.ok(JSON.stringify(sentContents[0]).includes('const x = 1;'));
+
+    // 2. Non-composer callers (sliceEndIdx !== null / replaceMsgId) MUST skip beforeSend
+    const beforeNonComposer = hookCalls;
+    await rpc.runGenerationCore({ sliceEndIdx: 0 });
+    assert.equal(hookCalls, beforeNonComposer);
+
+    // 3. { abort: true, toast }, false, and thrown error leave zero ghost user turn & preserve draft
+    for (const mode of ['abort', 'false', 'throw']) {
+      nextMode = mode;
+      composerTa.value = 'Keep my draft';
+      const countBefore = activeMessages.length;
+      rpc.state.statusTone = 'ok';
+      rpc.state.statusText = 'Ready';
+      await rpc.runGenerationCore({ sliceEndIdx: null });
+      assert.equal(activeMessages.length, countBefore, `mode=${mode} must not push user turn`);
+      assert.equal(composerTa.value, 'Keep my draft', `mode=${mode} must preserve draft`);
+      assert.equal(rpc.state.activeStreams.size, 0, `mode=${mode} must release lock`);
+      assert.equal(rpc.state.statusTone, 'ok');
+      assert.equal(rpc.state.statusText, 'Ready');
+    }
+    assert.ok(toasts.includes('Blocked by hook'));
+    assert.ok(toasts.includes('Hook boom'));
+
+    // 4. stopGeneration() aborts signal and releases lock during async beforeSend
+    nextMode = 'wait-cancel';
+    composerTa.value = 'Waiting prompt';
+    const countBeforeCancel = activeMessages.length;
+    const pCancel = rpc.runGenerationCore({ sliceEndIdx: null });
+    assert.equal(rpc.state.activeStreams.size, 1);
+    rpc.stopGeneration(chat.id);
+    await pCancel;
+    assert.equal(hookAbortSignal.aborted, true);
+    assert.equal(activeMessages.length, countBeforeCancel);
+    assert.equal(composerTa.value, 'Waiting prompt');
+    assert.equal(rpc.state.activeStreams.size, 0);
+  } finally {
+    cleanup();
+  }
+});

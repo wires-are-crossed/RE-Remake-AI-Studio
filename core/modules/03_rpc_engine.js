@@ -2993,7 +2993,15 @@
     const prevStatusTone = state.statusTone;
     const prevStatusText = state.statusText;
     const prevErrorText = state.errorText;
-    const masterJob = { isDual: Boolean(dual), subJobs: [], stream: null, modelMsg: null, cancelled: false, chatId: targetChatId };
+    const masterJob = {
+      isDual: Boolean(dual),
+      subJobs: [],
+      stream: null,
+      modelMsg: null,
+      cancelled: false,
+      chatId: targetChatId,
+      abortCtrl: typeof AbortController === 'function' ? new AbortController() : null,
+    };
     state.activeStreams.set(targetChatId, masterJob);
     syncGlobalGeneratingFlag();
     state.errorText = '';
@@ -3009,7 +3017,8 @@
     let abortEarlyUnlock = false;
 
     try {
-      const messages = await Z.db.loadChatBody(targetChatId);
+      const cachedMsgs = Z.db.store?.bodies?.get?.(targetChatId);
+      const messages = Array.isArray(cachedMsgs) ? cachedMsgs : await Z.db.loadChatBody(targetChatId);
       if (masterJob.cancelled) return;
 
       const pairAdapter = Z.getTurnPairAdapter?.() || null;
@@ -3035,7 +3044,68 @@
       const draftAtts = Z.db.getDraftAttachments?.(targetChatId) || [];
       let draftAppendedFast = false;
       if (sliceEndIdx === null && !replaceMsgId && (draft.trim() || draftAtts.length > 0)) {
-        for (const a of draftAtts) {
+        let draftText = draft;
+        let workingDraftAtts = [...draftAtts];
+        const beforeSendHooks = Z.getBeforeSendHooks?.() || [];
+        if (beforeSendHooks.length) {
+          const hookCtx = {
+            chatId: targetChatId,
+            chat,
+            messages,
+            draft: draftText,
+            attachments: workingDraftAtts,
+            dual: Boolean(dual),
+            signal: masterJob.abortCtrl?.signal || null,
+            masterJob,
+            setStatus: (txt) => {
+              if (state.activeStreams.get(targetChatId) === masterJob) {
+                state.statusText = String(txt || '');
+                Z.emit('rpc:status');
+              }
+            },
+          };
+          for (const hook of beforeSendHooks) {
+            let res;
+            try {
+              const maybeRes = hook(hookCtx);
+              res = (maybeRes && typeof maybeRes.then === 'function') ? await maybeRes : maybeRes;
+            } catch (hookErr) {
+              res = { abort: true, toast: String(hookErr?.message || hookErr || 'Send cancelled') };
+            }
+            if (masterJob.cancelled || res === false || (res && res.abort)) {
+              abortEarlyUnlock = true;
+              const stillOwned = state.activeStreams.get(targetChatId) === masterJob;
+              if (stillOwned) {
+                state.activeStreams.delete(targetChatId);
+                syncGlobalGeneratingFlag();
+              }
+              if (state.statusTone === 'wait') {
+                state.statusTone = prevStatusTone;
+                state.statusText = prevStatusText;
+                state.errorText = prevErrorText;
+              }
+              if (stillOwned) {
+                Z.emit('rpc:generating', { chatId: targetChatId, generating: false, cancelled: true, dual: isDualEvent });
+              }
+              Z.emit('rpc:status');
+              if (!masterJob.cancelled && Z.db.store.prefs.activeChatId === targetChatId) {
+                if (res && typeof res === 'object' && res.toast) Z.io?.showToast?.(String(res.toast));
+                Z.uiRefs?.composerTa?.focus?.();
+              }
+              return;
+            }
+            if (res && typeof res === 'object') {
+              if (typeof res.draft === 'string') hookCtx.draft = res.draft;
+              if (Array.isArray(res.attachments)) hookCtx.attachments = res.attachments;
+              if (Array.isArray(res.extraAttachments) && res.extraAttachments.length) {
+                hookCtx.attachments = [...hookCtx.attachments, ...res.extraAttachments];
+              }
+            }
+          }
+          draftText = hookCtx.draft;
+          workingDraftAtts = hookCtx.attachments;
+        }
+        for (const a of workingDraftAtts) {
           if (a?._uploadPromise) {
             state.statusText = `Uploading ${a.name || 'file'} to Drive...`;
             Z.emit('rpc:status');
@@ -3043,8 +3113,8 @@
             if (masterJob.cancelled) return;
           }
         }
-        const finalAtts = draftAtts.map(a => Z.db.serializeAttachment(a)).filter(Boolean);
-        const hasDraftPayload = draft.trim().length > 0 || finalAtts.some(a => a && !a.hidden);
+        const finalAtts = workingDraftAtts.map(a => Z.db.serializeAttachment(a)).filter(Boolean);
+        const hasDraftPayload = draftText.trim().length > 0 || finalAtts.some(a => a && !a.hidden);
         if (!hasDraftPayload) {
           abortEarlyUnlock = true;
           state.activeStreams.delete(targetChatId);
@@ -3065,7 +3135,7 @@
         const userMsg = {
           id: uid('msg'),
           role: 'user',
-          text: draft,
+          text: draftText,
           timestamp: Date.now(),
         };
         if (finalAtts.length) userMsg.attachments = finalAtts;
@@ -3774,6 +3844,7 @@
     const job = targetChatId ? state.activeStreams.get(targetChatId) : null;
     if (!job) return;
     job.cancelled = true;
+    try { job.abortCtrl?.abort(); } catch (_) {}
     const list = Array.isArray(job.subJobs) && job.subJobs.length ? job.subJobs : [job];
     for (const sj of list) {
       sj.cancelled = true;

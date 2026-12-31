@@ -142,6 +142,7 @@
   const DRAFT_KEY_PREFIX = 'draft:';
   const DRAFT_ATT_KEY_PREFIX = 'draft_att:';
   const PROMPT_SYNC_KEY_PREFIX = 'prompt_sync:';
+  const LOCAL_FILES_KEY_PREFIX = 'local_files:';
   const TOKCACHE_KV_KEY = 'tokcache_v1';
   const DRIVE_MAP_KV_KEY = 'drive_map_v1';
   const SNIPPETS_KV_KEY = 'quick_snippets_v1';
@@ -2105,7 +2106,7 @@
     let otherKvBytes = 0;
     for (const kv of kvItems) {
       const k = String(kv?.key || '');
-      if (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX) || k.startsWith(PROMPT_SYNC_KEY_PREFIX)) continue;
+      if (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX) || k.startsWith(PROMPT_SYNC_KEY_PREFIX) || k.startsWith(LOCAL_FILES_KEY_PREFIX)) continue;
       const sz = jsonByteLen(kv);
       if (k === TOKCACHE_KV_KEY) tokCacheBytes += sz;
       else otherKvBytes += sz;

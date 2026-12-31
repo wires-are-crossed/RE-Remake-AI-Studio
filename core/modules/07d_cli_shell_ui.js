@@ -1225,8 +1225,18 @@
         saveActiveDraft(e.target.value, false);
         Z.tokens?.scheduleDraftTokenRefresh?.();
         renderSlashPop();
+        for (const fn of Z.getComposerInputHooks?.() || []) {
+          try { fn(e, e.target); } catch (err) { console.error('[AISZero:composerInput]', err); }
+        }
       },
       onKeydown: (e) => {
+        for (const fn of Z.getComposerKeydownHooks?.() || []) {
+          try {
+            if (fn(e, composerTa) === true || e.defaultPrevented) return;
+          } catch (err) {
+            console.error('[AISZero:composerKeydown]', err);
+          }
+        }
         if (cliSlashPop.classList.contains('open') && slashMatches.length) {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
@@ -3097,6 +3107,8 @@
       syncReadyChip,
       runReadyProbe,
       runSlashCommand,
+      closeSlashPop,
+      isSlashPopOpen: () => cliSlashPop.classList.contains('open'),
       openModelPicker,
       openCommandPalette,
       openHelpModal,
@@ -3542,6 +3554,8 @@
     toggleWorkspace,
     openCliPicker,
     openExportPicker,
+    closeSlashPop: () => uiRefs?.closeSlashPop?.(),
+    isSlashPopOpen: () => Boolean(uiRefs?.isSlashPopOpen?.()),
     syncPromptFromLocalFile,
     unlinkPromptLocalFile,
     switchTab: (t) => uiRefs?.switchTab?.(t),

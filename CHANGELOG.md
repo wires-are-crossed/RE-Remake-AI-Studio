@@ -4,6 +4,28 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.4.0-personal.1] - 2027-01-01 *(personal branch)*
+
+### Added
+- **Read-Only Local Files (`@file`) & `Copy AGY Handoff` Extension (`core/modules/16_ext_local_files.js`, default OFF `enableLocalFiles`)**:
+  - Mount a read-only local folder via Chromium `showDirectoryPicker({ mode: 'read' })` (persisted in IDB `kv` under `local_files:root_v1`; zero disk writes, zero external daemon, zero Native FC schema overhead).
+  - Added `@file` composer autocomplete popup (`.zs-lf-at-pop`) mutually excluded with `/ commands`, supporting quoted `@"path with spaces"`, CJK/fullwidth boundary punctuation, IME composition (`isComposing` / `keyCode 229`), and explicit popup close after `Z.perf.insertTextareaText()`.
+  - Added live fresh-disk re-read on send (fixed ignore set: `.git`, `node_modules`, `dist`, `build`, `.venv`, `.local`, `__pycache__`, `target`; `256 KB`/file cap, `8 KB` null-byte binary sniff, `4,000` files / depth `12` / `20,000` visited-entry index caps, `12` files & `1 MB` per-send caps, BOM strip + CRLF->LF normalization, and deduplication).
+  - Added `#__zero_portal` `[role="dialog"][aria-modal="true"]` 1-click permission re-grant gate modal (with `denied` state switching primary action to `Pick Folder Again`), Folder Manager modal, and `/files [mount | refresh | unmount | status]` slash command (alias `/folder`).
+  - Added 1-click `Copy AGY Handoff` button on settled body code cards (suppressed during streaming and inside thoughts) and model turn `···` overflow menu, with dynamic backtick fencing, `SEARCH/REPLACE` / unified diff detection, preceding user-turn file context, and safe inline-code metadata escaping.
+- **Minimal Generic Core Hooks (`00_core.js`, `02_idb_store.js`, `03_rpc_engine.js`, `04_markdown.js`, `07d_cli_shell_ui.js`)**:
+  - Added `registerCodeCardAction`, `registerBeforeSendHook`, `registerComposerKeydownHook`, and `registerComposerInputHook` registries in `00_core.js` with zero references to Extension 16 in `core/modules/00..11`.
+  - Excluded `local_files:` KV prefix from `getStorageOverview()` byte counting in `02_idb_store.js`.
+  - Added `masterJob.abortCtrl`, cache-first `store.bodies` lookup before the first `await`, and synchronous-entry `beforeSend` hook execution with clean early-abort cleanup (lock release, status restore, single `rpc:generating` emit, zero ghost user turn, draft preserved) in `03_rpc_engine.js`.
+  - Added zero-overhead `codeCardAction` button slot in `04_markdown.js` (`Download`/`Copy` preserved on the right) and composer input/keydown hook dispatch + `closeSlashPop`/`isSlashPopOpen` exposure in `07d_cli_shell_ui.js`.
+- **Unit & Browser E2E Coverage**:
+  - Added `beforeSend` hook tests in `tests/test_rpc_engine.mjs`, `local_files:` storage-overview skip check in `tests/test_idb_and_prefs.mjs`, and comprehensive Extension 16 boundary/review tests in `tests/test_personal_extensions.mjs`.
+
+### Changed
+- **Version Bump (`core/header.js`, `07a_workspace_controller.js`)**: Bumped `@version` and Neofetch `App:` label to `0.4.0-personal.1` on the `personal` branch (`main` stays on `v0.3.0`).
+
+---
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

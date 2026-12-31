@@ -37,6 +37,7 @@ Available on the `personal` branch under `Settings -> Extensions`:
 | Command | Parameters | Description |
 | :--- | :--- | :--- |
 | `/u` | `[0..4]` | Switch Google multi-account slot (`/u/N/`) with 30s one-shot workspace reopen |
+| `/files` | `[mount \| refresh \| unmount \| status]` | Manage read-only local workspace folder for `@file` context *(alias: `/folder`)* |
 
 > Tip: Click the bottom-left `/? help` chip (or run `/help` / `/?`) at any time to open the Commands & Shortcuts modal.
 

@@ -1829,7 +1829,7 @@
           h('span', { className: 'cli-neo-dom', textContent: 'google-ai-studio' })
         ),
         h('div', { className: 'cli-neo-rule', textContent: '------------------------' }),
-        specRow('App', 'RE-Remake v0.3.0', 'is-cyan'),
+        specRow('App', 'RE-Remake v0.4.0-personal.1', 'is-cyan'),
         specRow('Model', activeModelName),
         specRow('Thinking', thinkLabel, '', { 'data-think-tier': thinkTier }),
         specRow('System', activeSys?.title || 'None', activeSys?.title ? 'is-cyan' : 'is-muted'),

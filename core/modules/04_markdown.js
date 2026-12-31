@@ -1689,6 +1689,34 @@
         setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy'; }, 1200);
       },
     });
+    const codeCardProviders = Z.getCodeCardActionProviders?.();
+    if (codeCardProviders && codeCardProviders.length) {
+      const actionCtx = {
+        lang: cleanLang,
+        rawLang: String(lang || ''),
+        code: trimmed,
+        suggestedFileName: suggested,
+        card,
+        stateKey,
+        msg: ctx?.msg || null,
+        cbIdx: Number.isInteger(ctx?.cbIdx) ? ctx.cbIdx : null,
+        isBody: Boolean(ctx?.isBody),
+        isThought: Boolean(ctx?.isThought),
+        isStreaming: Boolean(ctx?.isStreaming),
+      };
+      for (const provider of codeCardProviders) {
+        try {
+          const res = provider(actionCtx);
+          if (Array.isArray(res)) {
+            for (const node of res) if (node) actions.push(node);
+          } else if (res) {
+            actions.push(res);
+          }
+        } catch (err) {
+          console.error('[AISZero:codeCardAction]', err);
+        }
+      }
+    }
     actions.push(dlBtn, copyBtn);
 
     const head = h('div', {

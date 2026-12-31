@@ -45,6 +45,10 @@
   const settingsExtensions = [];
   const slashCommands = [];
   const thoughtDecorators = [];
+  const codeCardActionProviders = [];
+  const beforeSendHooks = [];
+  const composerKeydownHooks = [];
+  const composerInputHooks = [];
   let turnPairAdapter = null;
 
   const ICONS = {
@@ -610,6 +614,38 @@
     },
     getThoughtDecorators() {
       return thoughtDecorators;
+    },
+    registerCodeCardAction(provider) {
+      if (typeof provider !== 'function') return false;
+      if (!codeCardActionProviders.includes(provider)) codeCardActionProviders.push(provider);
+      return true;
+    },
+    getCodeCardActionProviders() {
+      return codeCardActionProviders;
+    },
+    registerBeforeSendHook(hook) {
+      if (typeof hook !== 'function') return false;
+      if (!beforeSendHooks.includes(hook)) beforeSendHooks.push(hook);
+      return true;
+    },
+    getBeforeSendHooks() {
+      return beforeSendHooks;
+    },
+    registerComposerKeydownHook(hook) {
+      if (typeof hook !== 'function') return false;
+      if (!composerKeydownHooks.includes(hook)) composerKeydownHooks.push(hook);
+      return true;
+    },
+    getComposerKeydownHooks() {
+      return composerKeydownHooks;
+    },
+    registerComposerInputHook(hook) {
+      if (typeof hook !== 'function') return false;
+      if (!composerInputHooks.includes(hook)) composerInputHooks.push(hook);
+      return true;
+    },
+    getComposerInputHooks() {
+      return composerInputHooks;
     },
     registerTurnPairAdapter(adapter) {
       turnPairAdapter = (adapter && typeof adapter === 'object') ? adapter : null;
