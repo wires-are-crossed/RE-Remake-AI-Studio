@@ -12,6 +12,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const SRC_00 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '00_core.js'), 'utf8');
 const SRC_01 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '01_css_themes.js'), 'utf8');
 const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_store.js'), 'utf8');
+const SRC_04 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '04_markdown.js'), 'utf8');
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
 const SRC_07A = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07a_workspace_controller.js'), 'utf8');
@@ -19,9 +20,16 @@ const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_medi
 const SRC_07C = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07c_context_manager.js'), 'utf8');
 const SRC_07D = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07d_cli_shell_ui.js'), 'utf8');
 const SRC_09 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '09_export_import.js'), 'utf8');
+const SRC_10 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '10_tokens_context.js'), 'utf8');
 
 function cloneIdbVal(v) {
   if (v === null || v === undefined || typeof v !== 'object') return v;
+  if (v.__isMockFileHandle) return v;
+  if (v.value && typeof v.value === 'object' && v.value.__isMockFileHandle) {
+    const rest = structuredClone({ ...v, value: null });
+    rest.value = v.value;
+    return rest;
+  }
   return structuredClone(v);
 }
 
@@ -272,6 +280,11 @@ class MockElement {
   }
   appendChild(child) {
     if (!child) return child;
+    if (child.nodeType === 11) {
+      for (const fc of [...child.children]) this.appendChild(fc);
+      child.children = [];
+      return child;
+    }
     if (child.parentNode && child.parentNode !== this) {
       child.remove();
     }
@@ -405,6 +418,7 @@ class MockElement {
     this.dispatchEvent({ type: 'click' });
   }
   focus() {}
+  blur() {}
 }
 
 function matchesSimpleSelector(el, sel) {
@@ -439,8 +453,10 @@ function matchesSimpleSelector(el, sel) {
   return true;
 }
 
-function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, withIo = false, initialPathname = '', mountNativeShell = false } = {}) {
+function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi = false, withIo = false, withMd = false, withTokens = false, enableIntervals = false, initialPathname = '', mountNativeShell = false } = {}) {
   const mockIdb = createMockIndexedDB({ initialDbs, supportDatabasesApi });
+  const liveIntervals = new Set();
+  const liveTimeouts = new Set();
   const localMap = new Map();
   const sessionMap = new Map();
   const docListeners = new Map();
@@ -458,8 +474,43 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     documentElement,
     activeElement: null,
     visibilityState: 'visible',
-    createElement(tag) { return new MockElement(tag); },
+    createElement(tag) {
+      const el = new MockElement(tag);
+      const low = String(tag || '').toLowerCase();
+      if (low === 'a') {
+        const origClick = el.click.bind(el);
+        el.click = () => {
+          const blob = blobUrlMap.get(el.href);
+          if (blob || el.download) downloads.push({ filename: el.download || '', blob: blob || null, href: el.href || '' });
+          origClick();
+        };
+      } else if (low === 'input') {
+        const origClick = el.click.bind(el);
+        el.click = () => {
+          if (el.type === 'file' && mockFileInputQueue.length) {
+            const next = mockFileInputQueue.shift();
+            if (next?.cancel) el.dispatchEvent({ type: 'cancel' });
+            else {
+              el.files = next?.file ? [next.file] : [];
+              el.dispatchEvent({ type: 'change' });
+            }
+            return;
+          }
+          origClick();
+        };
+      }
+      return el;
+    },
     createElementNS(_ns, tag) { return new MockElement(tag); },
+    createDocumentFragment() {
+      const frag = {
+        nodeType: 11,
+        children: [],
+        appendChild(c) { if (c) this.children.push(c); return c; },
+        append(...nodes) { for (const n of nodes) if (n) this.children.push(n); },
+      };
+      return frag;
+    },
     createTextNode(txt) { return { nodeType: 3, textContent: String(txt || ''), parentNode: null, remove() {} }; },
     getElementById(id) { return documentElement.querySelector(`#${id}`); },
     querySelector(sel) { return documentElement.querySelector(sel); },
@@ -592,6 +643,10 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     body.appendChild(appRoot);
   }
 
+  const downloads = [];
+  const blobUrlMap = new Map();
+  let blobUrlSeq = 1;
+  const mockFileInputQueue = [];
   const sandbox = {
     console,
     Date,
@@ -620,7 +675,15 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     history: historyObj,
     open: (url) => { sandbox.__openedUrls.push(url); return {}; },
     __openedUrls: [],
-    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    __downloads: downloads,
+    URL: {
+      createObjectURL: (blob) => {
+        const u = `blob:mock_${blobUrlSeq++}`;
+        blobUrlMap.set(u, blob);
+        return u;
+      },
+      revokeObjectURL: () => {},
+    },
     indexedDB: mockIdb.indexedDB,
     localStorage: {
       getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
@@ -634,13 +697,32 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     },
     navigator: {},
     document: mockDocument,
-    requestAnimationFrame: (fn) => setTimeout(fn, 0),
-    cancelAnimationFrame: (id) => clearTimeout(id),
-    setTimeout,
-    clearTimeout,
+    requestAnimationFrame: (fn) => {
+      const id = setTimeout(() => { liveTimeouts.delete(id); fn(); }, 0);
+      liveTimeouts.add(id);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      if (liveTimeouts.delete(id)) clearTimeout(id);
+    },
+    setTimeout: (fn, ms, ...args) => {
+      const id = setTimeout(() => { liveTimeouts.delete(id); fn(...args); }, ms);
+      liveTimeouts.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      if (liveTimeouts.delete(id)) clearTimeout(id);
+    },
     queueMicrotask,
-    setInterval: () => 0,
-    clearInterval() {},
+    setInterval: (fn, ms) => {
+      if (!enableIntervals) return 0;
+      const id = setInterval(fn, ms);
+      liveIntervals.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      if (liveIntervals.delete(id)) clearInterval(id);
+    },
     getComputedStyle: () => ({ lineHeight: '20px', fontSize: '14px', boxSizing: 'border-box', borderTopWidth: '0', borderBottomWidth: '0', paddingTop: '0', paddingBottom: '0' }),
     ResizeObserver: class { observe() {} disconnect() {} },
   };
@@ -661,6 +743,7 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   vm.runInContext(SRC_00, ctx, { filename: '00_core.js' });
   if (withUi) vm.runInContext(SRC_01, ctx, { filename: '01_css_themes.js' });
   vm.runInContext(SRC_02, ctx, { filename: '02_idb_store.js' });
+  if (withMd) vm.runInContext(SRC_04, ctx, { filename: '04_markdown.js' });
   if (withUi) {
     vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
     vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
@@ -671,6 +754,9 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   }
   if (withIo) {
     vm.runInContext(SRC_09, ctx, { filename: '09_export_import.js' });
+  }
+  if (withTokens) {
+    vm.runInContext(SRC_10, ctx, { filename: '10_tokens_context.js' });
   }
 
   return {
@@ -684,6 +770,15 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
     documentElement,
     locationObj,
     historyObj,
+    downloads,
+    mockFileInputQueue,
+    liveIntervals,
+    cleanupTimers() {
+      for (const id of liveIntervals) clearInterval(id);
+      liveIntervals.clear();
+      for (const id of liveTimeouts) clearTimeout(id);
+      liveTimeouts.clear();
+    },
   };
 }
 
@@ -910,8 +1005,12 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
     chat4,
     [{ id: 'm_test', role: 'model', text: 'hello' }]
   );
+  h.Z.db.store.bodies.set(chat4Id, [{ id: 'm_test', role: 'model', text: 'hello' }]);
   assert.equal(sampleTurn.querySelector('[data-act="rerunAb"]'), null);
   assert.equal(sampleTurn.querySelector('[data-act="bookmark"]'), null);
+  sampleTurn.querySelector('[data-act="more"]').click();
+  assert.equal(h.ctx.document.querySelector('.zs-turn-more-menu [data-act="bookmark"]'), null);
+  h.Z.turns.closeActiveTurnMoreMenu();
 
   // Selection popup stays inactive if enableBookmarkSelectionPopup=true while enableBookmarks=false
   h.Z.setFeatureEnabled('enableBookmarkSelectionPopup', true);
@@ -945,7 +1044,10 @@ test('Default prefs, createNewChatHelper prompt persistence, and 4 default-OFF f
     [{ id: 'm_test', role: 'model', text: 'hello' }]
   );
   assert.equal(sampleTurnOn.querySelector('[data-act="rerunAb"]'), null);
-  assert.ok(sampleTurnOn.querySelector('[data-act="bookmark"]'));
+  assert.equal(sampleTurnOn.querySelector('[data-act="bookmark"]'), null); // lives inside ··· menu now
+  sampleTurnOn.querySelector('[data-act="more"]').click();
+  assert.ok(h.ctx.document.querySelector('.zs-turn-more-menu [data-act="bookmark"]'));
+  h.Z.turns.closeActiveTurnMoreMenu();
   const selOutOn = h.Z.getSelectionProviders()[0]({ selectedText: 'hello', chatId: chat4Id, turnId: 'm_test' });
   assert.ok(selOutOn);
 
@@ -999,12 +1101,14 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   assert.equal(h.Z.uiRefs.chatsListBox, undefined);
   assert.equal(/open sidebar|hide sidebar/i.test(zeroRoot.querySelector('.cli-footer-bar')?.textContent || ''), false);
 
-  // Footer hides Temp: and exposes tier-colored Think: chip
+  // Footer hides Temp: and old Think: chip; plain-text Think: control sits beside Model: in prompt meta
   const footerBar = zeroRoot.querySelector('.cli-footer-bar');
   assert.equal(footerBar.textContent.includes('Temp:'), false);
-  const thinkChip = footerBar.querySelector('.cli-fb-think');
-  assert.ok(thinkChip);
-  assert.ok(thinkChip.dataset.thinkTier);
+  assert.equal(footerBar.querySelector('.cli-fb-think'), null);
+  assert.equal(footerBar.textContent.includes('Think:'), false);
+  const thinkBtn = zeroRoot.querySelector('.cli-prompt-meta .cli-pm-right .cli-pm-think-btn');
+  assert.ok(thinkBtn);
+  assert.ok(thinkBtn.dataset.thinkTier);
 
   // Fixed slim session sub-bar sits ABOVE .zs-chat-stage, and .zs-scroller holds ONLY chatCol
   const currentMain = zeroRoot.querySelector('.cli-current-main');
@@ -1031,16 +1135,48 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   // Ready chip sits at right edge of footer bar and responds to rpc:status + /ready + /status
   const readyBtn = footerBar.querySelector('.cli-fb-ready');
   assert.ok(readyBtn);
-  assert.equal(footerBar.querySelector('.cli-fb-right').children[footerBar.querySelector('.cli-fb-right').children.length - 1], readyBtn);
+  const fbRightKids = footerBar.querySelector('.cli-fb-right').children;
+  assert.equal(fbRightKids.length, 3); // hdrTokBtn, sep, fbReadyBtn (fbModelRightBtn removed)
+  assert.equal(fbRightKids[fbRightKids.length - 1], readyBtn);
+  assert.equal(footerBar.querySelector('.cli-fb-right').querySelectorAll('button').length, 2);
   assert.equal(readyBtn.dataset.readyState, 'wait');
 
-  // Tab focus guard: blocked inside TEXTAREA/INPUT, works when focused outside inputs
+  // Tab focus guard: empty composer cycles tabs immediately; non-empty composer or input stays guarded
   h.ctx.document.activeElement = h.Z.uiRefs.composerTa;
+  h.Z.uiRefs.composerTa.value = 'draft text';
+  assert.equal(dispatchWinKey({ key: 'Tab' }), false);
+  assert.equal(h.Z.uiState.activeTab, 'current');
+  h.Z.uiRefs.composerTa.value = '';
+  assert.equal(dispatchWinKey({ key: 'Tab' }), true);
+  assert.equal(h.Z.uiState.activeTab, 'sessions');
+  dispatchWinKey({ altKey: true, key: '1' });
+  h.ctx.document.activeElement = h.ctx.document.createElement('input');
   assert.equal(dispatchWinKey({ key: 'Tab' }), false);
   assert.equal(h.Z.uiState.activeTab, 'current');
   h.ctx.document.activeElement = null;
   assert.equal(dispatchWinKey({ key: 'Tab' }), true);
   assert.equal(h.Z.uiState.activeTab, 'sessions');
+
+  // Footer /? help chip restored & clickable; composer cleaned (no collapseCode/hideThoughts, TXT chip); /? opens help modal
+  const helpChip = footerBar.querySelector('.cli-fb-help');
+  assert.ok(helpChip);
+  assert.equal(helpChip.textContent.trim(), '/? help');
+  helpChip.click();
+  assert.ok(portalEl.querySelector('.cli-picker-box'));
+  assert.ok(portalEl.querySelector('.cli-picker-head').textContent.includes('Commands & Shortcuts'));
+  dispatchWinKey({ key: 'Escape' });
+  assert.equal(portalEl.querySelector('.cli-picker-box'), null);
+  assert.equal(h.Z.uiRefs.collapseCodeBtn, undefined);
+  assert.equal(h.Z.uiRefs.hideThoughtsBtn, undefined);
+  assert.equal(h.Z.uiRefs.largePasteBtn.textContent, 'TXT');
+  assert.equal(await h.Z.ui.runSlashCommand('/?'), true);
+  assert.ok(portalEl.querySelector('.cli-picker-box'));
+  assert.ok(portalEl.querySelector('.cli-picker-head').textContent.includes('Commands & Shortcuts'));
+  dispatchWinKey({ key: 'Escape' });
+  assert.equal(portalEl.querySelector('.cli-picker-box'), null);
+  assert.equal(await h.Z.ui.runSlashCommand('/help think'), true);
+  assert.ok(portalEl.querySelector('.cli-picker-note')?.textContent?.includes('/think'));
+  dispatchWinKey({ key: 'Escape' });
 
   // Alt+1..4 jump directly to tabs
   dispatchWinKey({ altKey: true, key: '4' });
@@ -1152,6 +1288,56 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   assert.equal(confirmShown, true);
   assert.equal(guardedRes.ok, false);
   assert.equal(guardedRes.accountMismatch, true);
+
+  // Subbar exposes /new and footer `/ commands` stays open after bubbling click (toggles closed on 2nd click)
+  const subCmdLinks = zeroRoot.querySelectorAll('.cli-session-subbar .cli-cmd-link');
+  const newLink = subCmdLinks.find((b) => b.textContent.trim() === '/new');
+  assert.ok(newLink, 'Expected /new quick link in session subbar');
+  const chatsBeforeNew = h.Z.db.store.chats.length;
+  newLink.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(h.Z.db.store.chats.length, chatsBeforeNew + 1);
+
+  const footerChips = zeroRoot.querySelectorAll('.cli-footer-bar .cli-fb-chip');
+  const cmdChip = footerChips.find((b) => b.textContent.trim() === '/ commands');
+  assert.ok(cmdChip, 'Expected / commands footer chip');
+  const slashPop = zeroRoot.querySelector('.cli-slash-pop');
+  assert.ok(slashPop);
+  let stoppedOnFirst = false;
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() { stoppedOnFirst = true; } });
+  // Simulate bubbling click reaching document when stopPropagation was not called
+  if (!stoppedOnFirst) h.ctx.document.dispatchEvent?.({ type: 'click', target: cmdChip });
+  assert.equal(slashPop.classList.contains('open'), true);
+  assert.equal(slashPop.querySelector('.cli-slash-cmd')?.textContent, '/new');
+  // Second click closes popup cleanly
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), false);
+  // Outside click closes popup cleanly
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), true);
+  const docClickHandlers = [...(h.docListeners.get('click') || [])];
+  assert.ok(docClickHandlers.length > 0);
+  if (typeof h.ctx.document.contains !== 'function') {
+    h.ctx.document.contains = (node) => Boolean(node?.isConnected);
+  }
+  for (const fn of docClickHandlers) fn({ target: zeroRoot });
+  assert.equal(slashPop.classList.contains('open'), false);
+  // Bubbling click on cmdChip itself (even if stopPropagation were omitted) must NOT close popup
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), true);
+  for (const fn of docClickHandlers) fn({ target: cmdChip });
+  assert.equal(slashPop.classList.contains('open'), true);
+  // Closing `/ commands` restores an in-progress draft without wiping it
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), false);
+  h.Z.uiRefs.composerTa.value = 'keep my draft';
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), true);
+  assert.equal(h.Z.uiRefs.composerTa.value, '/');
+  cmdChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(slashPop.classList.contains('open'), false);
+  assert.equal(h.Z.uiRefs.composerTa.value, 'keep my draft');
+  h.Z.uiRefs.composerTa.value = '';
 
   // Alt+Shift+R closes and re-opens cleanly preserving DOM
   dispatchWinKey({ altKey: true, shiftKey: true, code: 'KeyR', key: 'R' });
@@ -1532,4 +1718,874 @@ test('v0.6.1: Entering RE-Remake always opens a fresh empty session, reuses exis
   h.Z.ui.openWorkspace();
   await new Promise(r => setTimeout(r, 20));
   assert.equal(h.Z.db.getActiveChat().id, fresh1.id);
+});
+
+test('CP 7-2 & 7-3 UI/Prefs: useCodeExecution persistence/Gemma/export, diff & output fences, thinking timer, and error card Copy/Retry', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    withIo: true,
+    withMd: true,
+    enableIntervals: true,
+  });
+  try {
+    await h.Z.db.initDb();
+    await new Promise(r => setTimeout(r, 15));
+    const store = h.Z.db.store;
+
+    // 1. useCodeExecution defaults to false, toggles via /tools code, disables on Gemma, and exports properly
+    assert.equal(store.prefs.useCodeExecution, false);
+    assert.ok(h.Z.uiRefs.codeExecToolCtrl);
+    await h.Z.ui.runSlashCommand('/tools code');
+    assert.equal(store.prefs.useCodeExecution, true);
+    assert.equal(h.Z.uiRefs.codeExecToolCtrl.input.checked, true);
+
+    store.prefs.modelId = 'models/gemma-3-27b-it';
+    h.Z.ui.renderModelSelect();
+    assert.equal(h.Z.uiRefs.codeExecToolCtrl.input.disabled, true);
+    assert.equal(h.Z.uiRefs.codeExecToolCtrl.input.checked, false);
+
+    store.prefs.modelId = 'models/gemini-2.5-flash';
+    h.Z.ui.renderModelSelect();
+    assert.equal(h.Z.uiRefs.codeExecToolCtrl.input.disabled, false);
+    assert.equal(h.Z.uiRefs.codeExecToolCtrl.input.checked, true);
+
+    const activeChat = h.Z.db.getActiveChat();
+    const serOn = await h.Z.io.serializeToNativeAiStudioPromptAsync(activeChat.id);
+    assert.equal(serOn.jsonObj.runSettings.enableCodeExecution, true);
+    store.prefs.useCodeExecution = false;
+    const serOff = await h.Z.io.serializeToNativeAiStudioPromptAsync(activeChat.id);
+    assert.equal(serOff.jsonObj.runSettings.enableCodeExecution, false);
+
+    // Verify persistence across IDB reload
+    store.prefs.useCodeExecution = true;
+    await h.Z.db.markPrefsDirty(true);
+    const exportedStores = {};
+    for (const [sName, sDef] of h.mockIdb.dbDefs.get('ais_reremake_db_v1').stores.entries()) {
+      exportedStores[sName] = { keyPath: sDef.keyPath, records: Array.from(sDef.records.values()) };
+    }
+    const hReload = createIdbHarness({
+      initialDbs: { ais_reremake_db_v1: { version: 2, stores: exportedStores } },
+      supportDatabasesApi: true,
+    });
+    await hReload.Z.db.initDb();
+    assert.equal(hReload.Z.db.store.prefs.useCodeExecution, true);
+
+    // 2. diff highlighting (escaped HTML textContent) & output/output-error/output-timeout fences
+    assert.equal(h.Z.md.isDiffLang('diff'), true);
+    assert.equal(h.Z.md.isDiffLang('PATCH'), true);
+    assert.equal(h.Z.md.isDiffLang('javascript'), false);
+
+    const diffCard = h.Z.md.buildCodeBlockCard('diff', 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,2 +1,2 @@\n----\n++++\n-const x = "<script>";\n+const x = "safe";');
+    assert.equal(diffCard.classList.contains('zs-diff-card'), true);
+    assert.equal(diffCard.querySelectorAll('.tok-diff-meta').length, 3);
+    assert.ok(diffCard.querySelector('.tok-diff-hunk'));
+    assert.equal(diffCard.querySelectorAll('.tok-diff-del').length, 2);
+    assert.equal(diffCard.querySelectorAll('.tok-diff-add').length, 2);
+    assert.ok(diffCard.textContent.includes('<script>'));
+    assert.equal(diffCard.querySelector('script'), null);
+
+    const outCard = h.Z.md.buildCodeBlockCard('output', 'const return 42');
+    assert.equal(outCard.classList.contains('zs-exec-out'), true);
+    assert.equal(outCard.querySelector('.zs-code-lang')?.textContent, 'Output');
+    assert.equal(outCard.querySelector('.tok-kw'), null);
+
+    const outErrCard = h.Z.md.buildCodeBlockCard('output-error', 'Traceback...');
+    assert.equal(outErrCard.classList.contains('zs-exec-err'), true);
+    assert.equal(outErrCard.querySelector('.zs-code-lang')?.textContent, 'Output (Error)');
+
+    const outToCard = h.Z.md.buildCodeBlockCard('output-timeout', 'Timed out');
+    assert.equal(outToCard.classList.contains('zs-exec-err'), true);
+    assert.equal(outToCard.querySelector('.zs-code-lang')?.textContent, 'Output (Timeout)');
+
+    // 3. Thinking elapsed timer formatting & self-clearing shared 1s interval
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: true, text: '', thoughtStartAt: 10000 }, 22500), 'Thinking \u00b7 12s...');
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: true, text: '', thoughtStartAt: 10000 }, 9000), 'Thinking \u00b7 0s...');
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: true, text: '' }, 22500), 'Thinking...');
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: false, thoughtStartAt: 1000, firstTextAt: 15200 }), 'Thought for 14.2s');
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: false, thoughtStartAt: 1000, thoughtEndAt: 3500 }), 'Thought for 2.5s');
+    assert.equal(h.Z.turns.formatThoughtHeaderLabel({ isStreaming: false }), 'Thought');
+
+    const liveMsg = { id: 'm_live_th', role: 'model', text: '', thought: 'Analyzing...', thoughtStartAt: Date.now() - 3000, isStreaming: true };
+    const liveCard = h.Z.turns.buildTurnCard(liveMsg, 0, activeChat, [liveMsg]);
+    h.Z.uiRefs.chatCol.appendChild(liveCard);
+    assert.ok(h.Z.turns.getActiveThinkTimerCount() >= 1);
+    assert.equal(h.Z.turns.hasThinkTimerInterval(), true);
+    liveCard.remove();
+    await new Promise(r => setTimeout(r, 1150));
+    assert.equal(h.Z.turns.getActiveThinkTimerCount(), 0);
+    assert.equal(h.Z.turns.hasThinkTimerInterval(), false);
+
+    // 4. Error card Copy error & Retry buttons (including active-stream guard)
+    let copiedText = '';
+    h.ctx.navigator.clipboard = { writeText: async (t) => { copiedText = t; } };
+    let rerunIdx = -1;
+    let mockGenerating = false;
+    h.Z.rpc = {
+      isChatGenerating: () => mockGenerating,
+      rerunTurn: (idx) => { rerunIdx = idx; },
+    };
+
+    const errMsgs = [
+      { id: 'u_e1', role: 'user', text: 'Run test' },
+      { id: 'm_e1', role: 'model', text: '', isStreaming: false, errorMessage: 'HTTP 429: Quota exceeded' },
+    ];
+    const errCard = h.Z.turns.buildTurnCard(errMsgs[1], 1, activeChat, errMsgs);
+    const copyBtn = errCard.querySelector('[data-act="copy-error"]');
+    const retryBtn = errCard.querySelector('[data-act="retry-error"]');
+    assert.ok(copyBtn);
+    assert.ok(retryBtn);
+    assert.equal(retryBtn.disabled, false);
+    copyBtn.click();
+    assert.equal(copiedText, 'HTTP 429: Quota exceeded');
+    retryBtn.click();
+    assert.equal(rerunIdx, 1);
+
+    rerunIdx = -1;
+    mockGenerating = true;
+    const busyErrCard = h.Z.turns.buildTurnCard(errMsgs[1], 1, activeChat, errMsgs);
+    const busyRetryBtn = busyErrCard.querySelector('[data-act="retry-error"]');
+    assert.equal(busyRetryBtn.disabled, true);
+    busyRetryBtn.click();
+    assert.equal(rerunIdx, -1);
+
+    // Dynamic TC-3 step 5 guard: mounted error Retry button toggles disabled/enabled on rpc:generating
+    mockGenerating = false;
+    h.Z.uiRefs.chatCol.appendChild(errCard);
+    h.Z.emit('rpc:generating', { chatId: activeChat.id, generating: false });
+    assert.equal(retryBtn.disabled, false);
+    mockGenerating = true;
+    h.Z.emit('rpc:generating', { chatId: activeChat.id, generating: true });
+    assert.equal(retryBtn.disabled, true);
+    mockGenerating = false;
+    h.Z.emit('rpc:generating', { chatId: activeChat.id, generating: false });
+    assert.equal(retryBtn.disabled, false);
+    errCard.remove();
+
+    // Copy error rejection path shows graceful fallback
+    h.ctx.navigator.clipboard = { writeText: async () => { throw new Error('denied'); } };
+    const failCopyCard = h.Z.turns.buildTurnCard(errMsgs[1], 1, activeChat, errMsgs);
+    const failCopyBtn = failCopyCard.querySelector('[data-act="copy-error"]');
+    failCopyBtn.click();
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(failCopyBtn.textContent, 'Copy failed');
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('CP 2-1: GFM table parser hardening, multi-backtick inline code, alignments, and non-table guards', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withMd: true });
+  try {
+    const md = h.Z.md;
+
+    // 1. splitTableRow: escaped pipes, backslashes before pipe, single & multi-backtick code spans, LaTeX, empty cells
+    assert.deepEqual(Array.from(md.splitTableRow('| a | b \\| c | d \\\\|')), ['a', 'b | c', 'd \\']);
+    assert.deepEqual(Array.from(md.splitTableRow('| a | b \\\\\\| c |')), ['a', 'b \\| c']);
+    assert.deepEqual(Array.from(md.splitTableRow('| `a | b` | ``c | d`` | \\(\\alpha\\) | |')), ['`a | b`', '``c | d``', '\\(\\alpha\\)', '']);
+    assert.deepEqual(Array.from(md.splitTableRow('| left | trailing \\|')), ['left', 'trailing |']);
+    assert.deepEqual(Array.from(md.splitTableRow('Col A | Col B')), ['Col A', 'Col B']);
+
+    // 2. isTableSeparatorRow rejects bare HR and non-separator pipes
+    assert.equal(md.isTableSeparatorRow('---'), false);
+    assert.equal(md.isTableSeparatorRow('foo | bar'), false);
+    assert.equal(md.isTableSeparatorRow('--- | :---: | ---: | :---'), true);
+    assert.deepEqual(Array.from(md.parseTableAlignments('| --- | :---: | ---: | :--- |')), ['', 'center', 'right', 'left']);
+
+    // 3. Full renderMarkdownInto: semantic thead/th + tbody/td, alignments, outer-pipeless GFM table
+    const host1 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host1, [
+      'Name | Score | Ratio',
+      ':--- | :---: | ---:',
+      '``a | b`` | \\|val\\| | 100%',
+      'only one |',
+    ].join('\n'));
+    const tbl1 = host1.querySelector('table');
+    assert.ok(tbl1);
+    const ths = tbl1.querySelectorAll('thead th');
+    assert.equal(ths.length, 3);
+    assert.deepEqual(ths.map(t => t.textContent), ['Name', 'Score', 'Ratio']);
+    assert.deepEqual(ths.map(t => t.style.textAlign || ''), ['left', 'center', 'right']);
+    const tds = tbl1.querySelectorAll('tbody tr td');
+    assert.equal(tds.length, 6);
+    assert.equal(tds[0].querySelector('.inline-code')?.textContent, 'a | b');
+    assert.equal(tds[1].textContent, '|val|');
+    assert.equal(tds[2].style.textAlign, 'right');
+    assert.equal(tds[3].textContent, 'only one');
+    assert.equal(tds[4].textContent, '');
+
+    // 4. Stray pipe prose is NOT turned into a table
+    const host2 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host2, 'foo | bar\nbaz | qux');
+    assert.equal(host2.querySelector('table'), null);
+    assert.ok(host2.querySelector('p'));
+
+    // 5. Header-only table emits thead without empty tbody
+    const host3 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host3, '| H1 | H2 |\n| --- | --- |');
+    assert.equal(host3.querySelectorAll('thead th').length, 2);
+    assert.equal(host3.querySelector('tbody'), null);
+
+    // 6. Multi-backtick inline code in prose & unmatched double-backtick guard
+    const host4 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host4, 'Use `` `inner` `` and ignore ``unmatched');
+    const codes = host4.querySelectorAll('.inline-code');
+    assert.equal(codes.length, 1);
+    assert.equal(codes[0].textContent, '`inner`');
+    assert.ok(host4.textContent.includes('``unmatched'));
+
+    // 7. Hyperlinks: explicit (title, angle dest, uppercase), <autolink>, bare URLs w/ punctuation & parens, code exclusion, javascript: blocked
+    const host5 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host5, [
+      'Bare https://example.com/path?a=1&b=2, and (https://en.wikipedia.org/wiki/Foo_(bar)).',
+      'Angle <https://example.org/auto> and [Docs](https://docs.example.com "Title") and [Up](HTTPS://EXAMPLE.NET) and [Angle](<https://a.example/b>).',
+      'Code `https://code.example` and bad [x](javascript:alert(1)).',
+    ].join('\n'));
+    const links5 = host5.querySelectorAll('a');
+    assert.deepEqual(
+      Array.from(links5.map(a => a.getAttribute('href'))),
+      [
+        'https://example.com/path?a=1&b=2',
+        'https://en.wikipedia.org/wiki/Foo_(bar)',
+        'https://example.org/auto',
+        'https://docs.example.com',
+        'HTTPS://EXAMPLE.NET',
+        'https://a.example/b',
+      ]
+    );
+    assert.equal(links5.some(a => a.getAttribute('href').includes('code.example')), false);
+    assert.equal(links5.some(a => /^javascript:/i.test(a.getAttribute('href') || '')), false);
+
+    // 8. Nested lists, ordered list start continuity (including start="0"), and root switch/dedent preservation
+    const host6 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host6, '1. First\n   - Sub A\n   - Sub B\n2. Second\n\n5. Fifth\n\n0. Zero');
+    const ols6 = host6.querySelectorAll('ol');
+    assert.equal(ols6.length, 3);
+    assert.equal(ols6[0].querySelectorAll('li').length >= 2, true);
+    assert.ok(ols6[0].querySelector('ul'));
+    assert.equal(ols6[1].getAttribute('start'), '5');
+    assert.equal(ols6[2].getAttribute('start'), '0');
+
+    const host7 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host7, '- Item A\n1. Item One');
+    assert.ok(host7.textContent.includes('Item A'));
+    assert.ok(host7.textContent.includes('Item One'));
+
+    const host8 = h.ctx.document.createElement('div');
+    md.renderMarkdownInto(host8, '  - Indented first\n- Outer second');
+    assert.ok(host8.textContent.includes('Indented first'));
+    assert.ok(host8.textContent.includes('Outer second'));
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('CP 2-2: Pure-client TXT/HTML export, code/XSS protection, portal ZIP dialog, /export & Sessions e key', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withIo: true, withMd: true });
+  try {
+    await h.Z.db.initDb();
+    await new Promise(r => setTimeout(r, 15));
+    const store = h.Z.db.store;
+    const chat = h.Z.db.getActiveChat();
+    chat.title = 'Export Test';
+    h.Z.db.setChatSystemPrompt('pr_coder');
+    store.bodies.set(chat.id, [
+      {
+        id: 'u1',
+        role: 'user',
+        text: '',
+        attachments: [
+          { id: 'a1', kind: 'text', name: 'notes.py', text: 'x = 1' },
+          { id: 'a2', kind: 'image', name: 'hidden.png', hidden: true },
+        ],
+      },
+      { id: 'u_hid', role: 'user', text: 'SECRET_HIDDEN_TURN', hidden: true },
+      {
+        id: 'm1',
+        role: 'model',
+        modelName: 'Gemini',
+        text: [
+          'Check `foo_bar_baz` and ``a * b`` and snake_case_var.',
+          '',
+          '<script>alert(1)</script> [bad](javascript:alert(2)) [good](https://example.com/a_b)',
+          '',
+          'Col1 | Col2 | Col3',
+          ':--- | :---: | ---:',
+          'x \\| y | **bold** | 42',
+          '',
+          '```js',
+          'const keep_me = 1 < 2;',
+          '```',
+        ].join('\n'),
+      },
+    ]);
+    chat.messageCount = 3;
+
+    // 1. Readable markdown skips hidden turns/attachments and keeps attachment-only notes
+    const readable = h.Z.io.buildReadableChatMarkdown(chat, store.bodies.get(chat.id));
+    assert.equal(readable.includes('SECRET_HIDDEN_TURN'), false);
+    assert.equal(readable.includes('ais-turn:'), false);
+    assert.equal(readable.includes('hidden.png'), false);
+    assert.ok(readable.includes('[Attached: notes.py (text)]'));
+    assert.ok(readable.includes('## System Instructions'));
+
+    // 2. Plain text preserves inline code, snake_case, and HTML comments inside fenced code blocks
+    const mdWithCodeComment = readable + '\n\n```html\n<!-- keep-in-code -->\n<div>ok</div>\n```\n';
+    const plain = h.Z.io.stripMarkdownToPlainText(mdWithCodeComment);
+    assert.ok(plain.includes('foo_bar_baz'));
+    assert.ok(plain.includes('a * b'));
+    assert.ok(plain.includes('snake_case_var'));
+    assert.ok(plain.includes('const keep_me = 1 < 2;'));
+    assert.ok(plain.includes('<!-- keep-in-code -->'));
+    assert.equal(plain.includes('```'), false);
+    assert.ok(plain.includes('x | y | bold | 42'));
+
+    // 3. Printable HTML escapes XSS, blocks javascript: links, strips images to alt, protects code, avoids ReDoS
+    const redosProbe = '[x](https://a.com/' + 'a'.repeat(32) + 'X';
+    const extraMd = [
+      '',
+      '![alt](https://example.com/img.png)',
+      'Visit https://bare.example.com/page_(1). and <https://auto.example.org/x?a=1&b=2>.',
+      "Also https://example.com/it's-a-test and https://example.com/a& and [link](https://example.com/foo_(a&b=1)).",
+      'Inline code `https://ignore-me.example/` stays literal.',
+      '',
+      '1. One',
+      '   - Sub 1',
+      '   - Sub 2',
+      '2. Two',
+      '',
+      '4. Four',
+      '',
+      '0. Zero',
+      '',
+      redosProbe,
+    ].join('\n');
+    const t0 = Date.now();
+    const html = h.Z.io.markdownToExportHtml(readable + extraMd, 'Export Test', 'Sub');
+    assert.ok((Date.now() - t0) < 500, 'URL link regex must not backtrack exponentially');
+    assert.equal(html.includes('<script>'), false);
+    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+    assert.equal(html.includes('href="javascript:'), false);
+    assert.equal(html.includes('!<a href='), false);
+    assert.ok(html.includes('<a href="https://example.com/a_b">good</a>'));
+    assert.ok(html.includes('<a href="https://bare.example.com/page_(1)">https://bare.example.com/page_(1)</a>.'));
+    assert.ok(html.includes('<a href="https://auto.example.org/x?a=1&amp;b=2">https://auto.example.org/x?a=1&amp;b=2</a>'));
+    assert.ok(html.includes('<a href="https://example.com/it&#39;s-a-test">https://example.com/it&#39;s-a-test</a>'));
+    assert.ok(html.includes('<a href="https://example.com/a&amp;">https://example.com/a&amp;</a>'));
+    assert.equal(html.includes('&amp</a>;'), false);
+    assert.ok(html.includes('<a href="https://example.com/foo_(a&amp;b=1)">link</a>'));
+    assert.equal(html.includes('href="https://ignore-me.example/"'), false);
+    assert.ok(html.includes('<ol><li>One<ul><li>Sub 1</li><li>Sub 2</li></ul></li><li>Two</li></ol>'));
+    assert.ok(html.includes('<ol start="4"><li>Four</li></ol>'));
+    assert.ok(html.includes('<ol start="0"><li>Zero</li></ol>'));
+    assert.ok(html.includes('<code class="inline-code">foo_bar_baz</code>'));
+    assert.ok(html.includes('<code class="inline-code">a * b</code>'));
+    assert.ok(html.includes('text-align:center;'));
+    assert.ok(html.includes('text-align:right;'));
+    assert.ok(html.includes('@media print'));
+    assert.ok(html.includes('.code-block{overflow:visible;break-inside:auto;}'));
+    assert.ok(html.includes('tr,blockquote{break-inside:avoid;}'));
+
+    // 4. /export md (readable default) vs /export md-backup (lossless), txt, html, zip, all-zip, bare picker
+    h.downloads.length = 0;
+    await h.Z.ui.runSlashCommand('/export md');
+    assert.equal(h.downloads[0]?.filename, 'Export Test.md');
+    const readableMdDl = await h.downloads[0].blob.text();
+    assert.equal(readableMdDl.includes('SECRET_HIDDEN_TURN'), false);
+    assert.equal(readableMdDl.includes('ais-turn:'), false);
+
+    await h.Z.ui.runSlashCommand('/export md-backup');
+    assert.equal(h.downloads[1]?.filename, 'Export Test.md');
+    const backupMdDl = await h.downloads[1].blob.text();
+    assert.ok(backupMdDl.includes('SECRET_HIDDEN_TURN'));
+    assert.ok(backupMdDl.includes('ais-turn:'));
+
+    await h.Z.ui.runSlashCommand('/export txt');
+    assert.equal(h.downloads[2]?.filename, 'Export Test.txt');
+    assert.ok((await h.downloads[2].blob.text()).includes('foo_bar_baz'));
+
+    await h.Z.ui.runSlashCommand('/export html');
+    assert.equal(h.downloads[3]?.filename, 'Export Test.html');
+    const dlHtml = await h.downloads[3].blob.text();
+    assert.ok(dlHtml.includes('@media print'));
+    assert.equal(dlHtml.includes('<script>'), false);
+
+    // /export zip opens single-chat modal mounted in #__zero_portal
+    const zipProm = h.Z.ui.runSlashCommand('/export zip');
+    await new Promise(r => setTimeout(r, 15));
+    const portal = h.documentElement.querySelector('#__zero_portal');
+    const zipBackdrop = portal.querySelector('.zs-confirm-backdrop');
+    assert.ok(zipBackdrop);
+    assert.ok(zipBackdrop.textContent.includes('Export "Export Test"'));
+    zipBackdrop.querySelector('button')?.click(); // Cancel
+    await zipProm;
+
+    // /export all-zip opens all-chats modal in #__zero_portal
+    const allZipProm = h.Z.ui.runSlashCommand('/export all-zip');
+    await new Promise(r => setTimeout(r, 15));
+    const allBackdrop = portal.querySelector('.zs-confirm-backdrop');
+    assert.ok(allBackdrop);
+    assert.ok(allBackdrop.textContent.includes('Export all local chats'));
+    allBackdrop.querySelector('button')?.click(); // Cancel
+    await allZipProm;
+
+    // Bare /export opens 6-item format picker
+    await h.Z.ui.runSlashCommand('/export');
+    const picker = portal.querySelector('.cli-picker-box');
+    assert.ok(picker);
+    const pickerItems = picker.querySelectorAll('.cli-picker-item');
+    assert.equal(pickerItems.length, 6);
+    picker.querySelector('.cli-btn')?.click(); // Esc button
+
+    // Sessions tab `e` key opens export picker for local row and shows toast on Drive row
+    h.Z.ui.switchTab('sessions');
+    await new Promise(r => setTimeout(r, 15));
+    const ev = { key: 'e', ctrlKey: false, metaKey: false, altKey: false, preventDefault() {}, stopPropagation() {} };
+    for (const fn of [...(h.winListeners.get('keydown') || [])]) fn(ev);
+    await new Promise(r => setTimeout(r, 15));
+    const sPicker = portal.querySelector('.cli-picker-box');
+    assert.ok(sPicker);
+    sPicker.querySelector('.cli-btn')?.click();
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('CP 2-3: Local prompt file resync, KV helpers, storage overview skip, prDelBtn ghost-delete fix, and fallback', async () => {
+  const h = createIdbHarness({ initialDbs: {}, supportDatabasesApi: true, withUi: true, withIo: true });
+  try {
+    await h.Z.db.initDb();
+    await new Promise(r => setTimeout(r, 15));
+    const store = h.Z.db.store;
+    const chat = h.Z.db.getActiveChat();
+    const prompt = store.prompts[0];
+    assert.ok(prompt);
+    h.Z.db.setChatSystemPrompt(prompt.id);
+    h.Z.ui.switchTab('prompts');
+    h.Z.uiRefs.syncPromptsEditor();
+
+    // 1. KV helpers + getStorageOverview skips prompt_sync:
+    const mockHandleState = { text: '\uFEFFLine 1\r\nLine 2\r\n', mode: 'granted', missing: false };
+    const mockHandle = {
+      __isMockFileHandle: true,
+      name: 'sys_prompt.txt',
+      queryPermission: async () => mockHandleState.mode,
+      requestPermission: async () => mockHandleState.mode,
+      getFile: async () => {
+        if (mockHandleState.missing) {
+          const e = new Error('not found');
+          e.name = 'NotFoundError';
+          throw e;
+        }
+        return { name: 'sys_prompt.txt', text: async () => mockHandleState.text };
+      },
+    };
+    const ovBefore = await h.Z.db.getStorageOverview();
+    assert.equal(await h.Z.db.saveKvImmediate(`prompt_sync:${prompt.id}`, mockHandle), true);
+    assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${prompt.id}`), mockHandle);
+    const ovAfter = await h.Z.db.getStorageOverview();
+    assert.equal(ovAfter.otherKvBytes, ovBefore.otherKvBytes);
+
+    // 2. Chromium showOpenFilePicker: link -> 1-click resync -> NotFoundError -> AbortError -> Unlink
+    let pickerBehavior = 'return';
+    let pickerCalls = 0;
+    let lastPickerOpts = null;
+    h.ctx.showOpenFilePicker = async (opts) => {
+      pickerCalls++;
+      lastPickerOpts = opts;
+      if (pickerBehavior === 'abort') {
+        const e = new Error('aborted');
+        e.name = 'AbortError';
+        throw e;
+      }
+      return [mockHandle];
+    };
+
+    const rLink = await h.Z.ui.syncPromptFromLocalFile(prompt, { forcePick: true });
+    assert.equal(rLink.ok, true);
+    assert.equal(rLink.persistent, true);
+    assert.equal(lastPickerOpts?.id, 'reremake-prompt-sync');
+    assert.deepEqual(Array.from(lastPickerOpts?.types?.[0]?.accept?.['text/markdown']), ['.md', '.markdown']);
+    assert.equal(prompt.syncFileName, 'sys_prompt.txt');
+    assert.equal(prompt.text, 'Line 1\nLine 2\n'); // BOM stripped + CRLF normalized
+    assert.equal(pickerCalls, 1);
+
+    // KV helpers recover after store.db is closed/cleared WITHOUT replacing live store.chats/store.prompts
+    const chatsRefBefore = store.chats;
+    const promptsRefBefore = store.prompts;
+    store.db = null;
+    store.initPromise = null;
+    assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${prompt.id}`), mockHandle);
+    assert.equal(store.chats, chatsRefBefore);
+    assert.equal(store.prompts, promptsRefBefore);
+    assert.equal(h.Z.db.getActiveChat(), chat);
+
+    // 1-click resync reuses stored handle without re-opening picker
+    mockHandleState.text = 'Line 1\nLine 2\nLine 3';
+    const rResync = await h.Z.ui.syncPromptFromLocalFile(prompt);
+    assert.equal(rResync.ok, true);
+    assert.equal(rResync.changed, true);
+    assert.equal(pickerCalls, 1);
+    assert.equal(prompt.text, 'Line 1\nLine 2\nLine 3');
+    assert.ok(h.Z.uiRefs.prSyncBtn.textContent.includes('Resync'));
+
+    // Permission denied falls back to picker; AbortError returns cancelled gracefully
+    mockHandleState.mode = 'denied';
+    pickerBehavior = 'abort';
+    const rAbort = await h.Z.ui.syncPromptFromLocalFile(prompt);
+    assert.equal(rAbort.ok, false);
+    assert.equal(rAbort.cancelled, true);
+
+    // NotFoundError falls back to picker and re-links
+    mockHandleState.mode = 'granted';
+    mockHandleState.missing = true;
+    pickerBehavior = 'return';
+    let failedGetFile = false;
+    const origGetFile = mockHandle.getFile;
+    mockHandle.getFile = async () => {
+      if (!failedGetFile) {
+        failedGetFile = true;
+        const e = new Error('missing');
+        e.name = 'NotFoundError';
+        throw e;
+      }
+      return { name: 'relocated.txt', text: async () => 'Relocated body' };
+    };
+    const rRelink = await h.Z.ui.syncPromptFromLocalFile(prompt);
+    assert.equal(rRelink.ok, true);
+    assert.equal(prompt.syncFileName, 'relocated.txt');
+    assert.equal(prompt.text, 'Relocated body');
+    mockHandle.getFile = origGetFile;
+
+    // Unlink clears sync metadata and KV handle
+    assert.equal(await h.Z.ui.unlinkPromptLocalFile(prompt), true);
+    assert.equal(prompt.syncFileName, undefined);
+    assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${prompt.id}`), null);
+
+    // 3. Non-Chromium <input type="file"> fallback labels honestly and does NOT persist syncFileName
+    delete h.ctx.showOpenFilePicker;
+    h.Z.uiRefs.syncPromptsEditor();
+    assert.equal(h.Z.uiRefs.prSyncBtn.textContent, 'Load file...');
+    h.mockFileInputQueue.push({ file: { name: 'oneshot.txt', text: async () => '\uFEFFOne\r\nShot' } });
+    const rFallback = await h.Z.ui.syncPromptFromLocalFile(prompt);
+    assert.equal(rFallback.ok, true);
+    assert.equal(rFallback.persistent, false);
+    assert.equal(prompt.syncFileName, undefined);
+    assert.equal(prompt.text, 'One\nShot');
+
+    // 4. prDelBtn ghost-delete bugfix: removes from store.prompts, clears chat.systemPromptId, deletes prompt_sync:<id>
+    await h.Z.db.saveKvImmediate(`prompt_sync:${prompt.id}`, mockHandle);
+    h.Z.confirm = async () => true;
+    const deletedId = prompt.id;
+    h.Z.uiRefs.prDelBtn.click();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(store.prompts.some(p => p.id === deletedId), false);
+    assert.equal(chat.systemPromptId, null);
+    assert.equal(store.prefs.activeSystemId, null);
+    assert.equal(store.prefs.lastSystemPromptId, null);
+    assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${deletedId}`), null);
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('v0.2.0-personal.2: legacy chatMaxWidthPx 1000 migrates once to 1800, and token cache rejects/purges 0 & handles rpc:generating object', async () => {
+  // 1. Legacy record without migratedCliStreamWidthV1 migrates 1000 -> 1800
+  const legacyDb = {
+    ais_reremake_db_v1: {
+      version: 2,
+      stores: {
+        chats: { keyPath: 'id', records: [{ id: 'c1', title: 'Old', sortOrder: 1, updatedAt: 1, messageCount: 0 }] },
+        chat_bodies: { keyPath: 'id', records: [{ id: 'c1', messages: [] }] },
+        prompts: { keyPath: 'id', records: [] },
+        kv: {
+          keyPath: 'key',
+          records: [
+            { key: 'prefs', value: { activeChatId: 'c1', chatMaxWidthPx: 1000, migratedLegacyPrompts: true } },
+            { key: 'tokcache_v1', value: [['bad_zero_key', 0], ['neg_key', -5], ['nan_key', 'bad'], ['good_key', 42]] },
+          ],
+        },
+        media: { keyPath: 'id', records: [] },
+      },
+    },
+  };
+  const h1 = createIdbHarness({ initialDbs: legacyDb, supportDatabasesApi: true, withUi: true, withTokens: true });
+  try {
+    h1.Z.rpc = {
+      state: { liveFy: { ok: true }, countTokensFn: async () => null, modelProtos: new Map([['m', {}]]) },
+      countTokensExact: async () => null,
+    };
+    await h1.Z.db.initDb();
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(h1.Z.db.store.prefs.chatMaxWidthPx, 1800);
+    assert.equal(h1.Z.db.store.prefs.migratedCliStreamWidthV1, true);
+
+    // Poisoned 0 entry must be purged from tokcache_v1 while positive entry survives
+    const cleaned = await h1.Z.db.getKvImmediate('tokcache_v1');
+    assert.deepEqual(cleaned, [['good_key', 42]]);
+
+    // rpc:generating object { generating: false } must trigger token refresh without poisoning cache with 0
+    const chat = h1.Z.db.getActiveChat();
+    h1.Z.db.store.bodies.set(chat.id, [{ id: 'u1', role: 'user', text: 'Uncached test message' }]);
+    chat.messageCount = 1;
+    let countCalls = 0;
+    h1.Z.rpc.countTokensExact = async () => { countCalls++; return null; };
+    h1.Z.emit('rpc:generating', { chatId: chat.id, generating: false });
+    await new Promise(r => setTimeout(r, 120));
+    assert.ok(countCalls >= 1, 'rpc:generating object with generating:false must trigger countTokensExact');
+    const info = h1.Z.tokens.getMessageTokenInfo(h1.Z.db.getActiveMessages()[0]);
+    assert.equal(info.exact, false);
+    assert.ok(info.sent > 0);
+  } finally {
+    h1.cleanupTimers();
+  }
+
+  // 2. Explicit 1000 WITH migratedCliStreamWidthV1: true must stay 1000
+  const explicitDb = {
+    ais_reremake_db_v1: {
+      version: 2,
+      stores: {
+        chats: { keyPath: 'id', records: [{ id: 'c1', title: 'New', sortOrder: 1, updatedAt: 1, messageCount: 0 }] },
+        chat_bodies: { keyPath: 'id', records: [{ id: 'c1', messages: [] }] },
+        prompts: { keyPath: 'id', records: [] },
+        kv: {
+          keyPath: 'key',
+          records: [{ key: 'prefs', value: { activeChatId: 'c1', chatMaxWidthPx: 1000, migratedCliStreamWidthV1: true, migratedLegacyPrompts: true } }],
+        },
+        media: { keyPath: 'id', records: [] },
+      },
+    },
+  };
+  const h2 = createIdbHarness({ initialDbs: explicitDb, supportDatabasesApi: true });
+  try {
+    await h2.Z.db.initDb();
+    assert.equal(h2.Z.db.store.prefs.chatMaxWidthPx, 1000);
+  } finally {
+    h2.cleanupTimers();
+  }
+});
+
+test('Step 1 core compaction integrity guards: Z.compactLinks, 06 turn cards, 07c context manager, and 09 export/duplicate/Drive', async () => {
+  const h = createIdbHarness({ withUi: true, withIo: true, withTokens: true });
+  try {
+    let contCalls = 0;
+    h.Z.rpc = {
+      state: { liveFy: { ok: true }, models: [{ id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' }] },
+      isChatGenerating: () => false,
+      getModelMeta: () => ({ id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' }),
+      getEffectiveThinkingLevel: () => 2,
+      countTokensExact: async () => null,
+      continueMaxTokensTurn: (id) => { contCalls++; return Boolean(id); },
+    };
+    await h.Z.db.initDb();
+    const chat = h.Z.db.getActiveChat();
+    const msgs = [
+      { id: 'u1', role: 'user', text: 'turn 1', hidden: true, compactedIntoId: 's1', preCompactHidden: false, omittedCodeBlocks: [0] },
+      { id: 'm1', role: 'model', text: 'turn 2', hidden: true, compactedIntoId: 's1', preCompactHidden: true },
+      { id: 'u2', role: 'user', text: 'turn 3 plain hidden', hidden: true },
+      { id: 's1', role: 'model', text: 'Summary 1', isCompactSummary: true, compactMeta: { compactedIds: ['u1', 'm1'], compactedCount: 2 } },
+      { id: 'u3', role: 'user', text: 'Latest question' },
+      { id: 'm3', role: 'model', text: 'Truncated reply', finishReason: 2, promptFeedback: { finishReason: 8, dismissed: true, ratings: [{ category: 7, probability: 1 }] } },
+    ];
+    h.Z.db.store.bodies.set(chat.id, msgs);
+    chat.messageCount = msgs.length;
+    h.Z.ui.renderChatMessages();
+
+    // 1. Summary card role swap locked & omits primary rerun (+ ··· omits rerun); MAX_TOKENS Continue card renders
+    const doc = h.ctx.document;
+    const s1Card = doc.querySelector('.zs-turn[data-msg-id="s1"]');
+    assert.equal(s1Card.dataset.roleSwapLocked, '1');
+    assert.equal(s1Card.querySelector('.zs-act-btn[data-act="rerun"]'), null);
+    s1Card.querySelector('[data-act="more"]').click();
+    assert.equal(doc.querySelector('.zs-turn-more-menu [data-act="rerun"]'), null);
+    h.Z.turns.closeActiveTurnMoreMenu();
+    s1Card.querySelector('.zs-author-name').click();
+    assert.equal(msgs[3].role, 'model');
+
+    // Primary hover bar: earlier turns omit rerun (5 btns); hidden u1 omits rerun even in ···; visible earlier u3 shows rerun in ···; latest m3 keeps rerun (6 btns)
+    const u1PreCard = doc.querySelector('.zs-turn[data-msg-id="u1"]');
+    assert.equal(u1PreCard.querySelector('.zs-turn-actions').children.length, 5);
+    assert.equal(u1PreCard.querySelector('.zs-act-btn[data-act="eye"]').getAttribute('title'), 'Hidden from context — click to show');
+    u1PreCard.querySelector('[data-act="more"]').click();
+    assert.equal(doc.querySelector('.zs-turn-more-menu [data-act="rerun"]'), null);
+    assert.ok(doc.querySelector('.zs-turn-more-menu [data-act="shield"]'));
+    assert.ok(doc.querySelector('.zs-turn-more-menu [data-act="branch"]'));
+    assert.ok(doc.querySelector('.zs-turn-more-menu [data-act="eyeUp"]'));
+    h.Z.turns.closeActiveTurnMoreMenu();
+
+    const u3PreCard = doc.querySelector('.zs-turn[data-msg-id="u3"]');
+    assert.equal(u3PreCard.querySelector('.zs-turn-actions').children.length, 5);
+    assert.equal(u3PreCard.querySelector('.zs-act-btn[data-act="eye"]').getAttribute('title'), 'In context — click to hide');
+    u3PreCard.querySelector('[data-act="more"]').click();
+    assert.ok(doc.querySelector('.zs-turn-more-menu [data-act="rerun"]'));
+    h.Z.turns.closeActiveTurnMoreMenu();
+
+    const m3Card = doc.querySelector('.zs-turn[data-msg-id="m3"]');
+    assert.equal(m3Card.querySelector('.zs-turn-actions').children.length, 6);
+    assert.ok(m3Card.querySelector('.zs-act-btn[data-act="rerun"]'));
+    const contBtn = m3Card.querySelector('.zs-max-tok-continue-btn');
+    assert.ok(contBtn);
+    assert.equal(contBtn.disabled, false);
+    contBtn.click();
+    assert.equal(contCalls, 1);
+
+    // appendTurnCard moves primary rerun off m3 onto the newly appended turn
+    const m4 = { id: 'm4', role: 'model', text: 'New latest reply' };
+    msgs.push(m4);
+    h.Z.turns.appendTurnCard(m4);
+    assert.equal(m3Card.querySelector('.zs-act-btn[data-act="rerun"]'), null);
+    assert.ok(doc.querySelector('.zs-turn[data-msg-id="m4"] .zs-act-btn[data-act="rerun"]'));
+    msgs.pop();
+    doc.querySelector('.zs-turn[data-msg-id="m4"]')?.remove();
+    h.Z.turns.syncPrimaryRerunStates();
+
+    // 2. hideAboveFrom unhide-all keeps compacted sources hidden under live summary
+    h.Z.turns.hideAboveFrom(2);
+    assert.equal(msgs[0].hidden, true);
+    assert.equal(msgs[1].hidden, true);
+    assert.equal(msgs[2].hidden, false);
+
+    // 3. 07c Reset filters preserves compacted sources' hidden flag & heals orphaned refs
+    msgs.push({ id: 'u_orphan', role: 'user', text: 'orphan', hidden: true, compactedIntoId: 'missing_sum', preCompactHidden: false });
+    h.Z.ui.openContextManagerModal();
+    const ctxReset = doc.querySelectorAll('.zs-ctx-pill-btn').find((b) => b.textContent === 'Reset filters');
+    assert.ok(ctxReset);
+    ctxReset.click();
+    assert.equal(msgs[0].hidden, true);
+    assert.equal(msgs[0].compactedIntoId, 's1');
+    assert.equal(msgs[1].hidden, true);
+    assert.equal(msgs[6].hidden, undefined);
+    assert.equal(msgs[6].compactedIntoId, undefined);
+
+    // 4. 06 eyeBtn unhiding a compacted source detaches compactedIntoId & updates compactMeta
+    const u1Card = doc.querySelector('.zs-turn[data-msg-id="u1"]');
+    u1Card.querySelector('.zs-act-btn[data-act="eye"]').click();
+    assert.equal(msgs[0].hidden, false);
+    assert.equal(msgs[0].compactedIntoId, undefined);
+    assert.equal(msgs[3].compactMeta.compactedCount, 1);
+
+    // Re-link u1 so branch/duplicate/backup tests cover both preCompactHidden false & true
+    msgs[0].hidden = true;
+    msgs[0].compactedIntoId = 's1';
+    msgs[0].preCompactHidden = false;
+    msgs[3].compactMeta.compactedIds = ['u1', 'm1'];
+    msgs[3].compactMeta.compactedCount = 2;
+
+    // 5. branchChatFrom BEFORE summary heals/unhides; branchChatFrom INCLUDING summary remaps & deep-clones
+    await h.Z.turns.branchChatFrom(1);
+    const branchBefore = h.Z.db.getActiveMessages();
+    assert.equal(branchBefore[0].compactedIntoId, undefined);
+    assert.equal(branchBefore[0].hidden, undefined); // preCompactHidden was false
+    assert.equal(branchBefore[1].hidden, true); // preCompactHidden was true
+    branchBefore[0].omittedCodeBlocks.push(99);
+    assert.deepEqual(msgs[0].omittedCodeBlocks, [0]); // deep-cloned!
+
+    await h.Z.db.selectChat(chat.id);
+    await h.Z.turns.branchChatFrom(5);
+    const branchFull = h.Z.db.getActiveMessages();
+    assert.equal(branchFull[0].compactedIntoId, branchFull[3].id);
+    assert.notEqual(branchFull[3].id, 's1');
+    assert.deepEqual(Array.from(branchFull[3].compactMeta.compactedIds), [branchFull[0].id, branchFull[1].id]);
+    branchFull[5].promptFeedback.ratings[0].probability = 9;
+    assert.equal(msgs[5].promptFeedback.ratings[0].probability, 1);
+
+    // 6. 09 duplicateChat remaps compaction links & deep-clones omittedCodeBlocks
+    await h.Z.db.selectChat(chat.id);
+    const dupId = await h.Z.io.duplicateChat(chat.id);
+    const dupMsgs = h.Z.db.store.bodies.get(dupId);
+    assert.equal(dupMsgs[0].compactedIntoId, dupMsgs[3].id);
+    assert.notEqual(dupMsgs[3].id, 's1');
+    dupMsgs[0].omittedCodeBlocks.push(42);
+    assert.deepEqual(msgs[0].omittedCodeBlocks, [0]);
+
+    // 7. 09 buildChatMarkdown -> importChatsFromFiles round-trips compaction links & remaps IDs
+    const mdBackup = h.Z.io.buildChatMarkdown(chat, msgs);
+    const parsedBackup = h.Z.io.parseChatMarkdown(mdBackup);
+    assert.equal(parsedBackup.messages[3].isCompactSummary, true);
+    assert.equal(parsedBackup.messages[0].compactedIntoId, parsedBackup.messages[3].origId);
+    const impRes = await h.Z.io.importChatsFromFiles([{ name: 'backup.md', text: async () => mdBackup }]);
+    assert.equal(impRes.count, 1);
+    const importedChat = h.Z.db.store.chats.find((c) => c.id === impRes.chatIds[0]);
+    assert.ok(importedChat);
+    const impMsgs = await h.Z.db.loadChatBody(importedChat.id);
+    assert.equal(impMsgs[3].isCompactSummary, true);
+    assert.equal(impMsgs[0].compactedIntoId, impMsgs[3].id);
+    assert.equal(impMsgs[1].compactedIntoId, impMsgs[3].id);
+    assert.notEqual(impMsgs[3].id, 's1');
+    assert.deepEqual(Array.from(impMsgs[0].omittedCodeBlocks), [0]);
+    assert.deepEqual(Array.from(impMsgs[3].compactMeta.compactedIds), [impMsgs[0].id, impMsgs[1].id]);
+
+    // 8. Readable markdown excludes hidden sources and keeps summary
+    const readableMd = h.Z.io.buildReadableChatMarkdown(chat, msgs);
+    assert.equal(readableMd.includes('turn 1'), false);
+    assert.equal(readableMd.includes('Summary 1'), true);
+
+    // 9. Drive .prompt serialization skips hidden sources & prepends user anchor when summary leads
+    msgs[2].hidden = true;
+    const promptPayload = await h.Z.io.serializeToNativeAiStudioPromptAsync(chat.id);
+    assert.equal(promptPayload.jsonObj.chunkedPrompt.chunks[0].role, 'user');
+    assert.equal(promptPayload.jsonObj.chunkedPrompt.chunks[0].text, '[Compacted conversation history]');
+    assert.equal(promptPayload.jsonObj.chunkedPrompt.chunks[1].role, 'model');
+    assert.equal(promptPayload.jsonObj.chunkedPrompt.chunks[1].text, 'Summary 1');
+
+    // 10. 06 single-turn delBtn deleting summary restores sources via preCompactHidden
+    await h.Z.db.selectChat(chat.id);
+    h.Z.confirm = async () => true;
+    h.Z.ui.renderChatMessages();
+    const s1DelCard = doc.querySelector('.zs-turn[data-msg-id="s1"]');
+    s1DelCard.querySelector('.zs-act-btn[data-act="delete"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(msgs.some((m) => m.id === 's1'), false);
+    assert.equal(msgs[0].compactedIntoId, undefined);
+    assert.equal(msgs[0].hidden, undefined);
+    assert.equal(msgs[1].hidden, true);
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('Step 1 07c confirmDelBtn restores compacted turns via preCompactHidden when summary is bulk-deleted', async () => {
+  const h = createIdbHarness({ withUi: true, withTokens: true });
+  try {
+    h.Z.rpc = { state: { liveFy: { ok: true } }, isChatGenerating: () => false, countTokensExact: async () => null };
+    await h.Z.db.initDb();
+    const chat = h.Z.db.getActiveChat();
+    const msgs = [
+      { id: 'u1', role: 'user', text: 'src visible', hidden: true, compactedIntoId: 's1', preCompactHidden: false },
+      { id: 'm1', role: 'model', text: 'src prehidden', hidden: true, compactedIntoId: 's1', preCompactHidden: true },
+      { id: 's1', role: 'model', text: 'Summary turn', isCompactSummary: true, compactMeta: { compactedIds: ['u1', 'm1'], compactedCount: 2 } },
+      { id: 'u2', role: 'user', text: 'Keep me' },
+    ];
+    h.Z.db.store.bodies.set(chat.id, msgs);
+    chat.messageCount = msgs.length;
+
+    const doc = h.ctx.document;
+    h.Z.ui.openContextManagerModal();
+    const delToggleBtn = doc.querySelectorAll('.zs-ctx-pill-btn').find((b) => /Delete/i.test(b.textContent));
+    assert.ok(delToggleBtn);
+    delToggleBtn.click();
+
+    const s1Card = doc.querySelectorAll('.zs-ctx-item').find((el) => el.textContent.includes('Summary turn'));
+    assert.ok(s1Card);
+    const s1Chk = s1Card.querySelector('.zs-ctx-chk') || s1Card.querySelector('button');
+    assert.ok(s1Chk);
+    s1Chk.click();
+
+    const delSelectedBtn = doc.querySelector('.zs-ctx-del-btn.is-exec');
+    assert.ok(delSelectedBtn);
+    delSelectedBtn.click();
+
+    const confirmBtn = doc.querySelector('.zs-ctx-del-btn.is-confirm-yes');
+    assert.ok(confirmBtn);
+    confirmBtn.click();
+
+    assert.equal(msgs.some((m) => m.id === 's1'), false);
+    assert.equal(msgs[0].compactedIntoId, undefined);
+    assert.equal(msgs[0].hidden, undefined);
+    assert.equal(msgs[1].compactedIntoId, undefined);
+    assert.equal(msgs[1].hidden, true);
+  } finally {
+    h.cleanupTimers();
+  }
 });

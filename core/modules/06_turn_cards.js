@@ -10,6 +10,65 @@
   const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
   let lastLiveRenderTs = 0;
   let lastThoughtRenderTs = 0;
+  const activeThinkEls = new Set();
+  let thinkTimerInterval = null;
+
+  function formatThoughtHeaderLabel(msg, nowMs = Date.now()) {
+    const startTs = Number(msg?.thoughtStartAt || 0);
+    if (msg?.isStreaming && !msg?.text) {
+      if (Number.isFinite(startTs) && startTs > 0) {
+        const sec = Math.max(0, Math.floor((nowMs - startTs) / 1000));
+        return `Thinking \u00b7 ${sec}s...`;
+      }
+      return 'Thinking...';
+    }
+    const endTs = Number(msg?.firstTextAt || msg?.thoughtEndAt || 0);
+    if (Number.isFinite(startTs) && startTs > 0 && Number.isFinite(endTs) && endTs >= startTs) {
+      return `Thought for ${((endTs - startTs) / 1000).toFixed(1)}s`;
+    }
+    return 'Thought';
+  }
+
+  function tickLiveThinkTimers() {
+    const nowMs = Date.now();
+    for (const el of Array.from(activeThinkEls)) {
+      const startTs = Number(el?._zsThinkStartAt || 0);
+      if (!el || !el.isConnected || !Number.isFinite(startTs) || startTs <= 0) {
+        activeThinkEls.delete(el);
+        continue;
+      }
+      const sec = Math.max(0, Math.floor((nowMs - startTs) / 1000));
+      el.textContent = `Thinking \u00b7 ${sec}s...`;
+    }
+    if (activeThinkEls.size === 0 && thinkTimerInterval !== null) {
+      clearInterval(thinkTimerInterval);
+      thinkTimerInterval = null;
+    }
+  }
+
+  function registerLiveThinkTimer(el, startAt) {
+    if (!el) return;
+    const startTs = Number(startAt || 0);
+    if (!Number.isFinite(startTs) || startTs <= 0) {
+      unregisterLiveThinkTimer(el);
+      return;
+    }
+    el._zsThinkStartAt = startTs;
+    activeThinkEls.add(el);
+    if (thinkTimerInterval === null) {
+      thinkTimerInterval = setInterval(tickLiveThinkTimers, 1000);
+    }
+  }
+
+  function unregisterLiveThinkTimer(el) {
+    if (!el) return;
+    delete el._zsThinkStartAt;
+    activeThinkEls.delete(el);
+    if (activeThinkEls.size === 0 && thinkTimerInterval !== null) {
+      clearInterval(thinkTimerInterval);
+      thinkTimerInterval = null;
+    }
+  }
 
   async function branchChatFrom(idx) {
     await Z.db.initDb();
@@ -18,12 +77,18 @@
     const msgs = Z.db.getActiveMessages();
     if (!cur) return;
 
-    const cloned = msgs.slice(0, idx + 1).map(m => {
+    const slice = msgs.slice(0, idx + 1);
+    const oldIds = slice.map((m) => m?.id || '');
+    const cloned = slice.map(m => {
       const copy = { ...m, id: uid('msg'), isStreaming: false };
       if (Array.isArray(m.attachments)) copy.attachments = m.attachments.map(a => ({ ...a }));
+      if (Array.isArray(m.omittedCodeBlocks)) copy.omittedCodeBlocks = m.omittedCodeBlocks.slice();
       if (m.groundingData) copy.groundingData = JSON.parse(JSON.stringify(m.groundingData));
+      if (m.promptFeedback) copy.promptFeedback = JSON.parse(JSON.stringify(m.promptFeedback));
+      if (m.compactMeta && typeof m.compactMeta === 'object') copy.compactMeta = JSON.parse(JSON.stringify(m.compactMeta));
       return copy;
     });
+    Z.compactLinks?.remapCompactionLinks?.(cloned, oldIds);
     const now = Date.now();
     const newId = uid('chat');
     Z.db.store.chats.unshift({
@@ -56,6 +121,270 @@
     });
   }
 
+  function isPrimaryRerunTurn(messages, idx) {
+    if (!Array.isArray(messages) || idx < 0 || idx >= messages.length) return false;
+    const cur = messages[idx];
+    if (!cur || cur.isCompactSummary || cur.hidden) return false;
+    let lastNonHiddenIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i] && !messages[i].hidden) {
+        lastNonHiddenIdx = i;
+        break;
+      }
+    }
+    if (lastNonHiddenIdx < 0) return false;
+    if (idx === lastNonHiddenIdx) return true;
+    const pairAdapter = Z.getTurnPairAdapter?.() || null;
+    return Boolean(pairAdapter?.isSameGroup?.(cur, messages[lastNonHiddenIdx]));
+  }
+
+  let activeTurnMoreMenu = null;
+  function closeActiveTurnMoreMenu() {
+    if (!activeTurnMoreMenu) return;
+    const cur = activeTurnMoreMenu;
+    activeTurnMoreMenu = null;
+    cur.cleanup?.();
+    cur.card?.classList?.remove('is-menu-open');
+    cur.moreBtn?.setAttribute?.('aria-expanded', 'false');
+    cur.menuEl?.remove?.();
+  }
+
+  function makeMenuIcon(pathD, size = 14) {
+    return makeSvg(pathD, size);
+  }
+
+  function openTurnMoreMenu({ m, card, moreBtn, chat, messages, getIdx }) {
+    if (activeTurnMoreMenu?.moreBtn === moreBtn) {
+      closeActiveTurnMoreMenu();
+      return;
+    }
+    closeActiveTurnMoreMenu();
+    const liveMsgs = Z.db?.getActiveMessages?.() || messages || [];
+    const liveIdx = getIdx();
+    if (liveIdx < 0) return;
+    const liveMsg = liveMsgs[liveIdx] || m;
+    const isGenerating = Boolean(chat?.id && Z.rpc?.isChatGenerating?.(chat.id));
+    const liveSumIds = Z.compactLinks?.getLiveSummaryIds?.(liveMsgs) || new Set();
+    const isCompSrc = (x) => Boolean(Z.compactLinks?.isCompactedIntoLiveSummary?.(x, liveSumIds));
+    const aboveSlice = liveMsgs.slice(0, liveIdx + 1).filter((x) => !x.shielded && !isCompSrc(x));
+    const aboveAllHidden = aboveSlice.length > 0 && aboveSlice.every((x) => x.hidden) && liveMsgs.some((x) => x.hidden && !isCompSrc(x));
+    const bookmarksEnabled = typeof Z.isFeatureEnabled === 'function'
+      ? Z.isFeatureEnabled('enableBookmarks')
+      : Boolean(Z.db?.store?.prefs?.enableBookmarks);
+    const isBm = bookmarksEnabled && Boolean(chat?.id && Z.db?.isMsgBookmarked?.(chat.id, liveMsg.id));
+
+    const menuEl = h('div', {
+      className: 'zs-turn-more-menu',
+      role: 'menu',
+      'aria-label': 'More turn actions',
+      onClick: (e) => e.stopPropagation(),
+      onMousedown: (e) => e.stopPropagation(),
+    });
+
+    const addItem = ({ act, label, icon, badge, active, accent, disabled, title, onClick }) => {
+      const lead = badge
+        ? h('span', { className: 'zs-turn-more-badge', textContent: badge })
+        : (icon ? makeMenuIcon(icon, 14) : null);
+      const btn = h('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: `zs-turn-more-item${active ? ' is-active' : ''}${accent ? ' is-accent' : ''}`,
+        'data-act': act || undefined,
+        title: title || label,
+        disabled: Boolean(disabled),
+        onClick: (e) => {
+          e.stopPropagation();
+          closeActiveTurnMoreMenu();
+          if (!disabled) onClick?.();
+        },
+      }, lead, h('span', { className: 'zs-turn-more-lbl', textContent: label }));
+      menuEl.appendChild(btn);
+      return btn;
+    };
+
+    if (!isPrimaryRerunTurn(liveMsgs, liveIdx) && !liveMsg.isCompactSummary && !liveMsg.hidden) {
+      addItem({
+        act: 'rerun',
+        label: 'Rerun from here',
+        icon: ICONS.rerun,
+        disabled: isGenerating,
+        onClick: () => requestRerunTurn(getIdx(), liveMsgs),
+      });
+    }
+
+    addItem({
+      act: 'branch',
+      label: 'Branch chat from here',
+      icon: ICONS.branch,
+      onClick: () => branchChatFrom(getIdx()),
+    });
+
+    addItem({
+      act: 'shield',
+      label: liveMsg.shielded ? 'Unlock (allow "Hide above")' : 'Lock (protect from "Hide above")',
+      icon: liveMsg.shielded ? ICONS.lock : ICONS.lockOpen,
+      active: Boolean(liveMsg.shielded),
+      onClick: () => {
+        liveMsg.shielded = !liveMsg.shielded;
+        let detached = false;
+        if (liveMsg.shielded) {
+          liveMsg.hidden = false;
+          detached = Boolean(Z.compactLinks?.detachCompactedSource?.(liveMsg, liveMsgs));
+        }
+        Z.db.markChatDirty(chat.id);
+        syncTurnContextStates();
+        if (detached) Z.emit('compact:changed', { chatId: chat.id });
+      },
+    });
+
+    addItem({
+      act: 'eyeUp',
+      label: aboveAllHidden ? 'Show all hidden turns' : 'Hide this & all above',
+      icon: ICONS.eyeUp,
+      active: aboveAllHidden,
+      onClick: () => hideAboveFrom(getIdx()),
+    });
+
+    if (bookmarksEnabled) {
+      addItem({
+        act: 'bookmark',
+        label: isBm ? 'Bookmarked (remove)' : 'Bookmark message',
+        icon: isBm ? ICONS.bookmark : ICONS.bookmarkOutline,
+        accent: isBm,
+        onClick: () => Z.ui?.toggleTurnBookmark?.(liveMsg, chat, getIdx()),
+      });
+    }
+
+    const extItems = [];
+    for (const provider of Z.getTurnActionProviders?.() || []) {
+      try {
+        const res = provider({ msg: liveMsg, idx: liveIdx, chat, messages: liveMsgs, inMenu: true });
+        if (Array.isArray(res)) extItems.push(...res.filter(Boolean));
+        else if (res) extItems.push(res);
+      } catch (err) {
+        console.error('[AISZero:turnAction]', err);
+      }
+    }
+    if (extItems.length) {
+      menuEl.appendChild(h('div', { className: 'zs-turn-more-sep', role: 'separator' }));
+      for (const extEl of extItems) {
+        const extAct = extEl.getAttribute?.('data-act') || extEl.dataset?.act || undefined;
+        const extLabel = extEl.getAttribute?.('data-menu-label')
+          || extEl.dataset?.menuLabel
+          || extEl.getAttribute?.('title')
+          || extEl.title
+          || extEl.textContent
+          || 'Action';
+        const svgPathEl = extEl.querySelector?.('path');
+        const extIconPath = svgPathEl?.getAttribute?.('d') || null;
+        const extTextBadge = (!extIconPath && String(extEl.textContent || '').trim())
+          ? String(extEl.textContent).trim().slice(0, 4)
+          : null;
+        addItem({
+          act: extAct,
+          label: extLabel,
+          icon: extIconPath,
+          badge: extTextBadge,
+          disabled: Boolean(extEl.disabled),
+          title: extEl.getAttribute?.('title') || extEl.title || extLabel,
+          onClick: () => extEl.click?.(),
+        });
+      }
+    }
+
+    const host = Z.uiRefs?.portalEl
+      || document.getElementById('__zero_portal')
+      || document.getElementById('__zero_root')
+      || document.body;
+    host.appendChild(menuEl);
+    card?.classList?.add('is-menu-open');
+    moreBtn?.setAttribute?.('aria-expanded', 'true');
+
+    // Position relative to moreBtn within viewport bounds
+    try {
+      const btnRect = moreBtn.getBoundingClientRect?.();
+      const vw = Number(window.innerWidth) || 1280;
+      const vh = Number(window.innerHeight) || 800;
+      const mRect = menuEl.getBoundingClientRect?.() || { width: 220, height: 180 };
+      const mw = mRect.width || 220;
+      const mh = mRect.height || 180;
+      if (btnRect && btnRect.width > 0) {
+        let left = btnRect.right - mw;
+        if (left < 8) left = 8;
+        if (left + mw > vw - 8) left = Math.max(8, vw - mw - 8);
+        let top = btnRect.bottom + 4;
+        if (top + mh > vh - 8 && btnRect.top - mh - 4 >= 8) {
+          top = btnRect.top - mh - 4;
+        } else if (top + mh > vh - 8) {
+          top = Math.max(8, vh - mh - 8);
+        }
+        menuEl.style.left = `${Math.round(left)}px`;
+        menuEl.style.top = `${Math.round(top)}px`;
+      }
+    } catch (_) {}
+
+    const sc = Z.uiRefs?.scroller;
+    const onDocPointer = (ev) => {
+      if (ev?.target === moreBtn || moreBtn?.contains?.(ev?.target)) return;
+      if (menuEl.contains?.(ev?.target)) return;
+      closeActiveTurnMoreMenu();
+    };
+    const onDocKey = (ev) => {
+      if (ev.key === 'Escape') {
+        if (document.querySelector('.zs-confirm-backdrop, .cli-picker-backdrop, .zs-compact-backdrop, .zs-ctx-backdrop, .zs-prompt-modal-backdrop, .zs-lightbox-backdrop, .zs-opdf-backdrop')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeActiveTurnMoreMenu();
+      }
+    };
+    const onScroll = () => closeActiveTurnMoreMenu();
+    const onResize = () => closeActiveTurnMoreMenu();
+    document.addEventListener('mousedown', onDocPointer, true);
+    document.addEventListener('touchstart', onDocPointer, true);
+    document.addEventListener('keydown', onDocKey, true);
+    sc?.addEventListener?.('scroll', onScroll, { passive: true });
+    window.addEventListener?.('resize', onResize, { passive: true });
+    activeTurnMoreMenu = {
+      card,
+      moreBtn,
+      menuEl,
+      cleanup: () => {
+        document.removeEventListener('mousedown', onDocPointer, true);
+        document.removeEventListener('touchstart', onDocPointer, true);
+        document.removeEventListener('keydown', onDocKey, true);
+        sc?.removeEventListener?.('scroll', onScroll);
+        window.removeEventListener?.('resize', onResize);
+      },
+    };
+  }
+
+  function syncPrimaryRerunStates() {
+    const chat = Z.db?.getActiveChat?.();
+    const chatCol = Z.uiRefs?.chatCol;
+    if (!chatCol) return;
+    const isGenerating = Boolean(chat?.id && Z.rpc?.isChatGenerating?.(chat.id));
+    const msgs = Z.db?.getActiveMessages?.() || [];
+    const idxById = new Map();
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i]?.id) idxById.set(msgs[i].id, i);
+    }
+    for (const el of chatCol.querySelectorAll('.zs-turn[data-msg-id]')) {
+      const actionsEl = el._zsActionsEl;
+      const rerunBtn = el._zsRerunBtn;
+      const delBtn = el._zsDelBtn;
+      if (!actionsEl || !rerunBtn || !delBtn) continue;
+      const idx = idxById.has(el.dataset.msgId) ? idxById.get(el.dataset.msgId) : -1;
+      const m = idx >= 0 ? msgs[idx] : null;
+      const shouldShow = idx >= 0 && isPrimaryRerunTurn(msgs, idx);
+      rerunBtn.disabled = isGenerating || Boolean(m?.isCompactSummary);
+      if (shouldShow && !rerunBtn.isConnected) {
+        actionsEl.insertBefore(rerunBtn, delBtn);
+      } else if (!shouldShow && rerunBtn.isConnected) {
+        rerunBtn.remove();
+      }
+    }
+  }
+
   function syncTurnGeneratingStates() {
     const chat = Z.db?.getActiveChat?.();
     const chatCol = Z.uiRefs?.chatCol;
@@ -63,18 +392,26 @@
     const isGenerating = Boolean(chat?.id && Z.rpc?.isChatGenerating?.(chat.id));
     const msgs = Z.db?.getActiveMessages?.() || [];
     const streamingSet = new Set();
+    const summarySet = new Set();
     for (let i = 0; i < msgs.length; i++) {
       if (msgs[i]?.isStreaming) streamingSet.add(msgs[i].id);
+      if (msgs[i]?.isCompactSummary) summarySet.add(msgs[i].id);
     }
     for (const el of chatCol.querySelectorAll('.zs-turn[data-msg-id]')) {
       const msgStreaming = streamingSet.has(el.dataset.msgId);
+      const isSummary = summarySet.has(el.dataset.msgId);
+      if (el._zsRerunBtn) el._zsRerunBtn.disabled = isGenerating || isSummary;
       el.querySelectorAll('.zs-act-btn[data-act="rerun"]').forEach((b) => {
+        b.disabled = isGenerating || isSummary;
+      });
+      el.querySelectorAll('.zs-err-retry-btn, .zs-max-tok-continue-btn').forEach((b) => {
         b.disabled = isGenerating;
       });
       el.querySelectorAll('.zs-act-btn[data-act="delete"]').forEach((b) => {
         b.disabled = msgStreaming;
       });
     }
+    syncPrimaryRerunStates();
     Z.getTurnPairAdapter?.()?.syncGenerating?.(chatCol, streamingSet, isGenerating);
   }
 
@@ -82,18 +419,20 @@
     const chatCol = Z.uiRefs?.chatCol;
     const msgs = Z.db.getActiveMessages();
     if (!chatCol) return;
+    const liveSummaryIds = Z.compactLinks?.getLiveSummaryIds?.(msgs) || new Set();
+    const isProtectedCompactSrc = (m) => Boolean(Z.compactLinks?.isCompactedIntoLiveSummary?.(m, liveSummaryIds));
     const msgById = new Map();
     let anyHidden = false;
     for (let i = 0; i < msgs.length; i++) {
       msgById.set(msgs[i].id, { m: msgs[i], idx: i });
-      if (msgs[i].hidden) anyHidden = true;
+      if (msgs[i].hidden && !isProtectedCompactSrc(msgs[i])) anyHidden = true;
     }
 
     const prefixAllHidden = new Array(msgs.length).fill(false);
     let allNonShieldHidden = true;
     let hasNonShield = false;
     for (let i = 0; i < msgs.length; i++) {
-      if (!msgs[i].shielded) {
+      if (!msgs[i].shielded && !isProtectedCompactSrc(msgs[i])) {
         hasNonShield = true;
         if (!msgs[i].hidden) allNonShieldHidden = false;
       }
@@ -107,28 +446,17 @@
       el.classList.toggle('is-hidden-ctx', Boolean(m.hidden));
       el.classList.toggle('is-shielded', Boolean(m.shielded));
 
-      const shieldBtn = el.querySelector('.zs-act-btn[data-act="shield"]');
-      if (shieldBtn) {
-        shieldBtn.classList.toggle('shield-active', Boolean(m.shielded));
-        shieldBtn.title = m.shielded ? 'Unprotect from "Hide above"' : 'Protect from "Hide above"';
-      }
       const eyeBtn = el.querySelector('.zs-act-btn[data-act="eye"]');
       if (eyeBtn) {
         eyeBtn.classList.toggle('active', Boolean(m.hidden));
-        eyeBtn.title = m.hidden ? 'Include in model context' : 'Exclude from model context';
+        eyeBtn.title = m.hidden ? 'Hidden from context — click to show' : 'In context — click to hide';
         const svgPath = eyeBtn.querySelector('path');
         if (svgPath) svgPath.setAttribute('d', m.hidden ? ICONS.eyeOff : ICONS.eye);
-      }
-      const eyeUpBtn = el.querySelector('.zs-act-btn[data-act="eyeUp"]');
-      if (eyeUpBtn) {
-        const upActive = prefixAllHidden[idx];
-        eyeUpBtn.classList.toggle('active', upActive);
-        eyeUpBtn.title = upActive ? 'Show all hidden turns' : 'Hide this and all above (click again to unhide all)';
       }
 
       const authRow = el.querySelector('.zs-author-row');
       if (authRow) {
-        const curHideBadge = authRow.querySelector('.zs-ctx-badge:not(.is-shield)');
+        const curHideBadge = authRow.querySelector('.zs-ctx-badge:not(.is-shield):not(.is-compact)');
         if (m.hidden && !curHideBadge) {
           authRow.appendChild(h('span', { className: 'zs-ctx-badge', textContent: 'hidden from context' }));
         } else if (!m.hidden && curHideBadge) {
@@ -159,6 +487,16 @@
           const p = thEyeBtn.querySelector('path');
           if (p) p.setAttribute('d', thExcl ? ICONS.eyeOff : ICONS.eye);
         }
+        const thDecos = Z.getThoughtDecorators?.();
+        if (thDecos && thDecos.length) {
+          const thHead = el.querySelector('.zs-thought-head');
+          const thBody = el.querySelector('.zs-thought-body');
+          const thChevron = el.querySelector('.cli-th-chev');
+          const decoCtx = { msg: m, chat: Z.db.getActiveChat?.(), card: el, thCard, thHead, thBody, thChevron, isStreaming: Boolean(m.isStreaming), isExcluded: thExcl, isContextSync: true };
+          for (let d = 0; d < thDecos.length; d++) {
+            try { thDecos[d](decoCtx); } catch (_) {}
+          }
+        }
       }
     };
 
@@ -177,6 +515,7 @@
       }
     }
     Z.ui?.updateComposerButtons?.();
+    syncPrimaryRerunStates();
     Z.minimap?.updateLayout?.(true);
     Z.tokens?.scheduleTokenRefresh?.(true);
   }
@@ -185,11 +524,15 @@
     const chat = Z.db.getActiveChat();
     const msgs = Z.db.getActiveMessages();
     if (!chat || idx < 0) return;
-    const targetSlice = msgs.slice(0, idx + 1).filter(m => !m.shielded);
+    const liveSummaryIds = Z.compactLinks?.getLiveSummaryIds?.(msgs) || new Set();
+    const isProtectedCompactSrc = (m) => Boolean(Z.compactLinks?.isCompactedIntoLiveSummary?.(m, liveSummaryIds));
+    const targetSlice = msgs.slice(0, idx + 1).filter(m => !m.shielded && !isProtectedCompactSrc(m));
     const allHiddenHere = targetSlice.length > 0 && targetSlice.every(m => m.hidden);
-    const anyHiddenAll = msgs.some(m => m.hidden);
+    const anyHiddenAll = msgs.some(m => m.hidden && !isProtectedCompactSrc(m));
     if (allHiddenHere && anyHiddenAll) {
-      for (const m of msgs) m.hidden = false;
+      for (const m of msgs) {
+        if (!isProtectedCompactSrc(m)) m.hidden = false;
+      }
     } else {
       for (let i = 0; i <= idx; i++) {
         if (!msgs[i].shielded) msgs[i].hidden = true;
@@ -406,9 +749,10 @@
     return { displayText: out, citeMap };
   }
 
-  function getStreamingShimmerText(msg) {
+  function getStreamingShimmerText(msg, nowMs = Date.now()) {
     if (msg?.groundingData?.liveStatus) return msg.groundingData.liveStatus;
-    return msg?.thought ? 'Thinking...' : 'Generating...';
+    if (msg?.thought) return formatThoughtHeaderLabel({ ...msg, isStreaming: true, text: '' }, nowMs);
+    return 'Generating...';
   }
 
   function buildGroundingFooter(msg) {
@@ -599,6 +943,9 @@
       || chatCol.querySelector(`.zs-turn-pair[data-msg-id="${turnId}"]`)
       || chatCol.querySelector(`.zs-turn-pair[data-pair-b-id="${turnId}"]`);
     if (!oldEl) return null;
+    if (activeTurnMoreMenu && (activeTurnMoreMenu.card === oldEl || oldEl.contains?.(activeTurnMoreMenu.card))) {
+      closeActiveTurnMoreMenu();
+    }
     if (oldEl.dataset?.zsPlaceholder === '1') {
       const hydrated = hydrateTurnEl(oldEl);
       if (hydrated && hydrated !== oldEl) {
@@ -672,6 +1019,7 @@
     Z.minimap?.scheduleUpdate?.();
     schedulePinnedSubheads();
     Z.tokens?.scheduleVisualSync?.();
+    Z.emit('turn:rendered', { card: fresh, msg: msgs[idx], chat });
     return fresh;
   }
 
@@ -795,6 +1143,7 @@
     const fresh = buildTurnCard(msgs[idx], idx, chat, msgs);
     el.replaceWith(fresh);
     Z.ui?.reapplyActiveFindOnNode?.(fresh);
+    Z.emit('turn:rendered', { card: fresh, msg: msgs[idx], chat });
     return fresh;
   }
 
@@ -876,6 +1225,107 @@
     return box;
   }
 
+  function buildErrorNoticeCard(m, chat, messages, getIdx) {
+    const errText = String(m?.errorMessage || '');
+    const isGenerating = Boolean(chat?.id && Z.rpc?.isChatGenerating?.(chat.id));
+    const copyBtn = h('button', {
+      type: 'button',
+      className: 'zs-small-btn zs-err-copy-btn',
+      'data-act': 'copy-error',
+      textContent: 'Copy error',
+      title: 'Copy full error details',
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const setLabel = (txt) => {
+          copyBtn.textContent = txt;
+          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy error'; }, 1200);
+        };
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(errText).then(() => setLabel('Copied'), () => setLabel('Copy failed'));
+        } else {
+          setLabel('Copy failed');
+        }
+      },
+    });
+    const retryBtn = h('button', {
+      type: 'button',
+      className: 'zs-small-btn zs-err-retry-btn',
+      'data-act': 'retry-error',
+      textContent: 'Retry',
+      title: 'Retry this response',
+      disabled: isGenerating,
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (chat?.id && Z.rpc?.isChatGenerating?.(chat.id)) return;
+        requestRerunTurn(getIdx(), messages);
+      },
+    });
+    return h('div', { className: 'zs-block-notice is-error-card' },
+      h('span', { className: 'zs-block-notice-icon', textContent: '\u26a0\ufe0f' }),
+      h('div', { className: 'zs-block-notice-body' },
+        h('div', { className: 'zs-block-notice-head' },
+          h('span', { className: 'zs-block-notice-title', textContent: 'Generation interrupted' }),
+          h('div', { className: 'zs-block-notice-actions' }, copyBtn, retryBtn)
+        ),
+        h('div', { className: 'zs-block-notice-sub', textContent: errText })
+      )
+    );
+  }
+
+  function buildMaxTokensNoticeCard(m, chat, messages) {
+    const isGenerating = Boolean(chat?.id && Z.rpc?.isChatGenerating?.(chat.id));
+    let lastNonHiddenIdx = -1;
+    for (let i = (messages?.length || 0) - 1; i >= 0; i--) {
+      if (messages[i] && !messages[i].hidden) {
+        lastNonHiddenIdx = i;
+        break;
+      }
+    }
+    const isLatest = lastNonHiddenIdx >= 0 && messages[lastNonHiddenIdx]?.id === m.id;
+    const contBtn = h('button', {
+      type: 'button',
+      className: 'zs-small-btn zs-max-tok-continue-btn',
+      'data-act': 'continue-max-tokens',
+      textContent: 'Continue',
+      title: isLatest ? 'Send a continuation turn' : 'Continue is only available on the latest response',
+      disabled: isGenerating || !isLatest,
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (chat?.id && Z.rpc?.isChatGenerating?.(chat.id)) return;
+        Z.rpc?.continueMaxTokensTurn?.(m.id);
+      },
+    });
+    const box = h('div', { className: 'zs-block-notice is-max-tokens-card' },
+      h('span', { className: 'zs-block-notice-icon', textContent: '\u26a1' }),
+      h('div', { className: 'zs-block-notice-body' },
+        h('div', { className: 'zs-block-notice-head' },
+          h('span', { className: 'zs-block-notice-title', textContent: 'Output limit reached (MAX_TOKENS)' }),
+          h('div', { className: 'zs-block-notice-actions' }, contBtn)
+        ),
+        h('div', { className: 'zs-block-notice-sub', textContent: 'Response was truncated at the maximum output token limit.' })
+      ),
+      h('button', {
+        type: 'button',
+        className: 'zs-block-notice-close',
+        title: 'Dismiss',
+        'aria-label': 'Dismiss notice',
+        textContent: '\u00d7',
+        onClick: (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          m.maxTokensDismissed = true;
+          if (chat?.id) Z.db.markChatDirty(chat.id, true);
+          box.remove();
+          Z.minimap?.scheduleUpdate?.();
+        },
+      })
+    );
+    return box;
+  }
+
   function appendTurnCard(m) {
     const chat = Z.db.getActiveChat();
     const msgs = Z.db.getActiveMessages();
@@ -886,6 +1336,7 @@
     const idx = msgs.indexOf(m);
     const node = buildTurnCard(m, idx >= 0 ? idx : msgs.length - 1, chat, msgs);
     chatCol.appendChild(node);
+    syncPrimaryRerunStates();
     const sc = Z.uiRefs?.scroller;
     if (sc) sc.scrollTop = sc.scrollHeight;
     Z.perf?.scheduleSyncWindows?.();
@@ -1563,42 +2014,21 @@
       'data-msg-id': m.id,
     });
 
-    const shieldBtn = h('button', {
-      type: 'button',
-      'data-act': 'shield',
-      className: 'zs-act-btn' + (m.shielded ? ' shield-active' : ''),
-      title: m.shielded ? 'Unprotect from "Hide above"' : 'Protect from "Hide above"',
-      onClick: () => {
-        m.shielded = !m.shielded;
-        if (m.shielded) m.hidden = false;
-        Z.db.markChatDirty(chat.id);
-        syncTurnContextStates();
-      },
-    }, makeSvg(ICONS.shield, 16));
-
     const eyeBtn = h('button', {
       type: 'button',
       'data-act': 'eye',
       className: 'zs-act-btn' + (m.hidden ? ' active' : ''),
-      title: m.hidden ? 'Include in model context' : 'Exclude from model context',
+      title: m.hidden ? 'Hidden from context — click to show' : 'In context — click to hide',
       onClick: () => {
         m.hidden = !m.hidden;
+        const detached = !m.hidden && Boolean(Z.compactLinks?.detachCompactedSource?.(m, messages));
         Z.db.markChatDirty(chat.id);
         syncTurnContextStates();
+        if (detached) Z.emit('compact:changed', { chatId: chat.id });
       },
     }, makeSvg(m.hidden ? ICONS.eyeOff : ICONS.eye, 16));
 
     const curIdxInit = getIdx();
-    const aboveSlice = messages.slice(0, curIdxInit + 1).filter(x => !x.shielded);
-    const aboveAllHidden = aboveSlice.length > 0 && aboveSlice.every(x => x.hidden) && messages.some(x => x.hidden);
-    const eyeUpBtn = h('button', {
-      type: 'button',
-      'data-act': 'eyeUp',
-      className: 'zs-act-btn' + (aboveAllHidden ? ' active' : ''),
-      title: aboveAllHidden ? 'Show all hidden turns' : 'Hide this and all above (click again to unhide all)',
-      onClick: () => hideAboveFrom(getIdx()),
-    }, makeSvg(ICONS.eyeUp, 16));
-
     const editBtn = h('button', {
       type: 'button',
       className: 'zs-act-btn' + (isEditing ? ' active' : ''),
@@ -1628,14 +2058,10 @@
       type: 'button',
       'data-act': 'rerun',
       className: 'zs-act-btn',
-      title: 'Rerun from here',
-      disabled: isGenerating,
+      title: m.isCompactSummary ? 'Compaction summary cannot be rerun' : 'Rerun from here',
+      disabled: isGenerating || Boolean(m.isCompactSummary),
       onClick: () => requestRerunTurn(getIdx(), messages),
     }, makeSvg(ICONS.rerun, 16));
-
-    const bookmarksEnabled = typeof Z.isFeatureEnabled === 'function'
-      ? Z.isFeatureEnabled('enableBookmarks')
-      : Boolean(Z.db?.store?.prefs?.enableBookmarks);
 
     const copyBtn = h('button', {
       type: 'button',
@@ -1644,32 +2070,19 @@
       onClick: () => navigator.clipboard?.writeText(m.text || '').catch(() => {}),
     }, makeSvg(ICONS.copy, 15));
 
-    const branchBtn = h('button', {
+    const moreBtn = h('button', {
       type: 'button',
+      'data-act': 'more',
       className: 'zs-act-btn',
-      title: 'Branch new chat from here',
-      onClick: () => branchChatFrom(getIdx()),
-    }, makeSvg(ICONS.branch, 15));
-
-    const isBm = bookmarksEnabled && Boolean(chat?.id && Z.db?.isMsgBookmarked?.(chat.id, m.id));
-    const bookmarkBtn = bookmarksEnabled ? h('button', {
-      type: 'button',
-      'data-act': 'bookmark',
-      className: 'zs-act-btn' + (isBm ? ' bm-active' : ''),
-      title: isBm ? 'Bookmarked (click to toggle message bookmark)' : 'Bookmark this message',
-      onClick: () => Z.ui?.toggleTurnBookmark?.(m, chat, getIdx()),
-    }, makeSvg(isBm ? ICONS.bookmark : ICONS.bookmarkOutline, 15)) : null;
-
-    const extraBtns = [];
-    for (const provider of Z.getTurnActionProviders?.() || []) {
-      try {
-        const res = provider({ msg: m, idx: curIdxInit, chat, messages });
-        if (Array.isArray(res)) extraBtns.push(...res.filter(Boolean));
-        else if (res) extraBtns.push(res);
-      } catch (err) {
-        console.error('[AISZero:turnAction]', err);
-      }
-    }
+      title: 'More turn actions',
+      'aria-label': 'More turn actions',
+      'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
+      onClick: (e) => {
+        e.stopPropagation();
+        openTurnMoreMenu({ m, card, moreBtn, chat, messages, getIdx });
+      },
+    }, makeSvg(ICONS.moreHoriz, 16));
 
     const delBtn = h('button', {
       type: 'button',
@@ -1691,6 +2104,12 @@
         const pairHost = card.closest('.zs-turn-pair');
         const liveIdx = getIdx();
         if (pairHost && Z.getTurnPairAdapter?.()?.onDeleteTurn?.(m, card, chat, messages, pairHost)) {
+          const healPair = Z.compactLinks?.healOrphanedCompactedRefs?.(messages);
+          if (healPair?.healedCount > 0) {
+            Z.db.markChatDirty(chat.id);
+            Z.emit('compact:changed', { chatId: chat.id });
+            Z.io?.showToast?.(`Restored ${healPair.healedCount} compacted turn${healPair.healedCount === 1 ? '' : 's'}`);
+          }
           if (!messages.length) Z.emit('chat:render');
           else {
             syncTurnContextStates();
@@ -1700,10 +2119,15 @@
           return;
         }
         if (liveIdx >= 0) messages.splice(liveIdx, 1);
+        const healRes = Z.compactLinks?.healOrphanedCompactedRefs?.(messages);
         chat.messageCount = messages.length;
         Z.db.markChatDirty(chat.id);
         if (pairHost) pairHost.remove();
         else card.remove();
+        if (healRes?.healedCount > 0) {
+          Z.emit('compact:changed', { chatId: chat.id });
+          Z.io?.showToast?.(`Restored ${healRes.healedCount} compacted turn${healRes.healedCount === 1 ? '' : 's'}`);
+        }
         if (!messages.length) Z.emit('chat:render');
         else {
           syncTurnContextStates();
@@ -1713,19 +2137,23 @@
       },
     }, makeSvg(ICONS.trash, 15));
 
-    card.appendChild(h('div', { className: 'zs-turn-actions-sticky' },
-      h('div', { className: 'zs-turn-actions' },
-        ...[shieldBtn, eyeBtn, eyeUpBtn, editBtn, rerunBtn, ...extraBtns, copyBtn, bookmarkBtn, branchBtn, delBtn].filter(Boolean)
-      )
-    ));
+    const showPrimaryRerun = isPrimaryRerunTurn(messages, curIdxInit);
+    const actionsEl = h('div', { className: 'zs-turn-actions' },
+      ...[copyBtn, editBtn, eyeBtn, showPrimaryRerun ? rerunBtn : null, delBtn, moreBtn].filter(Boolean)
+    );
+    card._zsActionsEl = actionsEl;
+    card._zsRerunBtn = rerunBtn;
+    card._zsDelBtn = delBtn;
+    card.appendChild(h('div', { className: 'zs-turn-actions-sticky' }, actionsEl));
 
     const modelLabelText = (!isUser && (m.modelName || m.modelId))
       ? `(${m.modelName || String(m.modelId).replace(/^models\//, '')})`
       : '';
 
+    if (m.isCompactSummary) card.dataset.roleSwapLocked = '1';
     const roleNameEl = h('span', {
       className: 'zs-author-name',
-      title: 'Click to switch User / Model',
+      title: m.isCompactSummary ? 'Compaction summary (role locked)' : 'Click to switch User / Model',
       textContent: isUser ? 'User' : 'Model',
       onClick: () => {
         if (m.isStreaming || card.dataset.roleSwapLocked === '1') return;
@@ -1925,6 +2353,8 @@
           },
         }, makeSvg(isThExcl ? ICONS.eyeOff : ICONS.eye, 14));
         const thChevron = h('span', { className: 'cli-th-chev', textContent: isExp ? '\u25be' : '\u25b8' });
+        const thLabelEl = h('span', { className: 'zs-thought-label', textContent: formatThoughtHeaderLabel(m) });
+        if (m.isStreaming && !m.text && m.thoughtStartAt) registerLiveThinkTimer(thLabelEl, m.thoughtStartAt);
         const thHead = h('div', {
           className: 'zs-thought-head',
           title: 'Click to expand / collapse thoughts',
@@ -1952,7 +2382,7 @@
         },
           thChevron,
           h('span', { className: 'zs-thought-spark' + (m.isStreaming && !m.text ? ' spinning' : '') }, makeSvg(ICONS.spark, 13)),
-          h('span', { textContent: 'Thought' }),
+          thLabelEl,
           h('span', { className: 'zs-th-tok-badge' }),
           thEyeBtn
         );
@@ -1961,11 +2391,20 @@
         renderTurnMarkdown(thBody, initNormTh, `${m.id}:th`, { msg: m, isBody: false, isThought: true, isStreaming: Boolean(m.isStreaming) });
         thBody.dataset.zsRenderedTh = initNormTh;
         thCard.append(thHead, thBody);
+        const thDecos = Z.getThoughtDecorators?.();
+        if (thDecos && thDecos.length) {
+          const decoCtx = { msg: m, chat, card, thCard, thHead, thBody, thChevron, isStreaming: Boolean(m.isStreaming), isExcluded: isThExcl };
+          for (let d = 0; d < thDecos.length; d++) {
+            try { thDecos[d](decoCtx); } catch (_) {}
+          }
+        }
         card.appendChild(thCard);
       }
 
       if (!isUser && m.isStreaming && !m.text) {
-        card.appendChild(h('span', { className: 'zs-thinking-shimmer', textContent: getStreamingShimmerText(m) }));
+        const shimmerEl = h('span', { className: 'zs-thinking-shimmer', textContent: getStreamingShimmerText(m) });
+        if (m.thoughtStartAt && !m.groundingData?.liveStatus) registerLiveThinkTimer(shimmerEl, m.thoughtStartAt);
+        card.appendChild(shimmerEl);
       }
 
       const attWrap = buildTurnAttachmentsBlock(m, chat);
@@ -1994,13 +2433,9 @@
         const noticeEl = buildBlockNoticeCard(m, chat);
         if (noticeEl) card.appendChild(noticeEl);
       } else if (!isUser && m.errorMessage && !m.isStreaming) {
-        card.appendChild(h('div', { className: 'zs-block-notice' },
-          h('span', { className: 'zs-block-notice-icon', textContent: '⚠️' }),
-          h('div', { className: 'zs-block-notice-body' },
-            h('div', { className: 'zs-block-notice-title', textContent: 'Generation interrupted' }),
-            h('div', { className: 'zs-block-notice-sub', textContent: String(m.errorMessage) })
-          )
-        ));
+        card.appendChild(buildErrorNoticeCard(m, chat, messages, getIdx));
+      } else if (!isUser && !m.isStreaming && Number(m.finishReason) === 2 && !m.maxTokensDismissed) {
+        card.appendChild(buildMaxTokensNoticeCard(m, chat, messages));
       }
     }
 
@@ -2054,14 +2489,33 @@
         lastThoughtRenderTs = nowT;
       }
       if (thSpark) thSpark.classList.toggle('spinning', Boolean(msg.isStreaming && !msg.text));
+      const thLabelEl = thCard.querySelector('.zs-thought-label');
+      if (thLabelEl) {
+        thLabelEl.textContent = formatThoughtHeaderLabel(msg);
+        if (msg.isStreaming && !msg.text && msg.thoughtStartAt) registerLiveThinkTimer(thLabelEl, msg.thoughtStartAt);
+        else unregisterLiveThinkTimer(thLabelEl);
+      }
+      const thDecos = Z.getThoughtDecorators?.();
+      if (thDecos && thDecos.length) {
+        const thHead = thCard.querySelector('.zs-thought-head');
+        const thChevron = thCard.querySelector('.cli-th-chev');
+        const decoCtx = { msg, chat: Z.db?.getActiveChat?.() || { id: chatId }, card: turnEl, thCard, thHead, thBody, thChevron, isStreaming: Boolean(msg.isStreaming), isExcluded: thExclLive, isLiveUpdate: true };
+        for (let d = 0; d < thDecos.length; d++) {
+          try { thDecos[d](decoCtx); } catch (_) {}
+        }
+      }
     }
 
     const shimmer = turnEl.querySelector('.zs-thinking-shimmer');
     if (shimmer) {
-      if (msg.text) shimmer.style.display = 'none';
-      else {
+      if (msg.text || !msg.isStreaming) {
+        shimmer.style.display = 'none';
+        unregisterLiveThinkTimer(shimmer);
+      } else {
         shimmer.style.display = '';
         shimmer.textContent = getStreamingShimmerText(msg);
+        if (msg.thoughtStartAt && !msg.groundingData?.liveStatus) registerLiveThinkTimer(shimmer, msg.thoughtStartAt);
+        else unregisterLiveThinkTimer(shimmer);
       }
     }
 
@@ -2134,8 +2588,9 @@
   }
 
   Z.on('bookmarks:changed', syncTurnBookmarkStates);
+  Z.on('popovers:closeOthers', () => closeActiveTurnMoreMenu());
   Z.on('turn:stream', syncLiveStreamingTurn);
-  Z.on('chat:rendered', () => { schedulePinnedSubheads(); syncTurnGeneratingStates(); });
+  Z.on('chat:rendered', () => { closeActiveTurnMoreMenu(); schedulePinnedSubheads(); syncTurnGeneratingStates(); });
   Z.on('rpc:generating', syncTurnGeneratingStates);
   Z.turns = {
     buildTurnCard,
@@ -2146,6 +2601,9 @@
     patchTurnAttachments,
     appendTurnCard,
     isAboveLastModel,
+    isPrimaryRerunTurn,
+    closeActiveTurnMoreMenu,
+    syncPrimaryRerunStates,
     syncTurnContextStates,
     syncTurnGeneratingStates,
     syncLiveStreamingTurn,
@@ -2154,6 +2612,11 @@
     syncPinnedSubheads,
     schedulePinnedSubheads,
     flushSettledMedia,
+    formatThoughtHeaderLabel,
+    normalizeThoughtText,
+    renderTurnMarkdown,
+    getActiveThinkTimerCount: () => activeThinkEls.size,
+    hasThinkTimerInterval: () => thinkTimerInterval !== null,
   };
 })();
 

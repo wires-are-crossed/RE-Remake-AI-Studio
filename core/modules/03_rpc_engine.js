@@ -50,9 +50,16 @@
     warmupTimer: null,
     warmupBaseLen: 0,
     warmupDelta: 0,
+    warmupHiddenPaused: false,
+    warmupHiddenPauseMs: 5000,
+    warmupHiddenCapMs: 25000,
+    warmupVisibleTimeoutMs: 8500,
+    warmupHiddenPollMs: 1500,
+    warmupVisiblePollMs: 350,
     lastWaaTokenLen: 0,
     waaConfirmedWarm: false,
     seenTrustedInput: false,
+    _lastRpcHttpError: null,
     dyKey: '',
     dyFn: null,
     gmDesc: null,
@@ -77,6 +84,8 @@
   const STREAM_STALL_TIMEOUT_MS = 240000;
   let hookScanTimer = null;
   let modelsRetryTimer = null;
+  let waaWakeCleanup = null;
+  let waaMonitorRunId = 0;
   let lastNsLen = 0;
 
   function unwrapVal(x) {
@@ -619,12 +628,27 @@
     }
   }
 
+  function cleanupWaaWarmupMonitor() {
+    waaMonitorRunId++;
+    if (state.warmupTimer) {
+      clearTimeout(state.warmupTimer);
+      state.warmupTimer = null;
+    }
+    if (typeof waaWakeCleanup === 'function') {
+      const fn = waaWakeCleanup;
+      waaWakeCleanup = null;
+      try { fn(); } catch (_) {}
+    }
+    state.warmupHiddenPaused = false;
+  }
+
   function stopHookScanTimer() {
     if (hookScanTimer) {
       clearInterval(hookScanTimer);
       hookScanTimer = null;
     }
     clearModelsRetryTimer();
+    cleanupWaaWarmupMonitor();
   }
 
   let lastNgRecoverTs = 0;
@@ -738,6 +762,7 @@
     2: 'Medium',
     3: 'High',
     5: 'Extra High',
+    7: 'Extra High (XHIGH)',
   };
 
   function getModelMeta(modelId) {
@@ -751,12 +776,33 @@
     return String(modelId || 'Model').replace(/^models\//, '');
   }
 
+  function normalizeThinkingLevelForModel(modelId, level) {
+    if (level === null || level === undefined || level === '') return level;
+    const n = Number(level);
+    if (!Number.isFinite(n)) return level;
+    const meta = getModelMeta(modelId);
+    const rawAllowed = Array.isArray(meta?.thinkingLevels)
+      ? meta.thinkingLevels.map(Number).filter(Number.isFinite)
+      : [];
+    if (rawAllowed.length) {
+      if (rawAllowed.includes(n)) return n;
+      if (n === 7 && rawAllowed.includes(5)) return 5;
+      if (n === 5 && rawAllowed.includes(7)) return 7;
+    }
+    return n;
+  }
+
   function getEffectiveThinkingLevel(modelId) {
     const prefs = Z.db?.store?.prefs;
     const meta = getModelMeta(modelId);
-    const allowed = Array.isArray(meta?.thinkingLevels) ? meta.thinkingLevels : [];
+    const allowed = Array.isArray(meta?.thinkingLevels)
+      ? meta.thinkingLevels.map(level => normalizeThinkingLevelForModel(modelId, level)).filter(Number.isFinite)
+      : [];
     const byModel = prefs?.thinkingLevelsByModel;
-    const saved = byModel && typeof byModel === 'object' ? byModel[modelId] : null;
+    const rawSaved = byModel && typeof byModel === 'object' ? byModel[modelId] : null;
+    const saved = rawSaved == null ? null : normalizeThinkingLevelForModel(modelId, rawSaved);
+    const preferred = prefs?.thinkingLevel == null ? null : normalizeThinkingLevelForModel(modelId, prefs.thinkingLevel);
+    const defaultLevel = meta?.defaultThinkingLevel == null ? null : normalizeThinkingLevelForModel(modelId, meta.defaultThinkingLevel);
     const offBlocked = meta?.supportsThinkingOff === false || state.thinkingOffUnsupportedModels.has(modelId);
     const resolveFallback = (lvl) => {
       if (lvl === 6 && offBlocked) {
@@ -767,18 +813,20 @@
       return lvl;
     };
     if (allowed.length) {
-      if (saved && allowed.includes(saved)) return resolveFallback(saved);
-      if (prefs?.thinkingLevel && allowed.includes(prefs.thinkingLevel)) return resolveFallback(prefs.thinkingLevel);
-      if (meta.defaultThinkingLevel && allowed.includes(meta.defaultThinkingLevel)) return resolveFallback(meta.defaultThinkingLevel);
+      if (saved != null && allowed.includes(saved)) return resolveFallback(saved);
+      if (preferred != null && allowed.includes(preferred)) return resolveFallback(preferred);
+      if (defaultLevel != null && allowed.includes(defaultLevel)) return resolveFallback(defaultLevel);
       return resolveFallback(allowed[0]);
     }
-    return resolveFallback(saved ?? prefs?.thinkingLevel ?? null);
+    return resolveFallback(saved ?? preferred ?? null);
   }
 
   function setThinkingLevelForModel(modelId, level) {
     const prefs = Z.db?.store?.prefs;
     if (!prefs) return;
-    const num = Number(level);
+    if (level === null || level === undefined || level === '') return;
+    const normalized = normalizeThinkingLevelForModel(modelId, level);
+    const num = Number(normalized);
     if (!Number.isFinite(num)) return;
     if (!prefs.thinkingLevelsByModel || typeof prefs.thinkingLevelsByModel !== 'object') {
       prefs.thinkingLevelsByModel = {};
@@ -1270,6 +1318,83 @@
     return '';
   }
 
+  function recordRpcHttpError(status, url, rawText) {
+    try {
+      const stNum = Number(status) || 0;
+      if (stNum < 400) return;
+      const cleanRaw = String(rawText || '').slice(0, 16000);
+      const epMatch = String(url || '').match(/MakerSuiteService\/([A-Za-z0-9_]+)/);
+      const endpoint = epMatch ? epMatch[1] : 'RPC';
+      const prev = state._lastRpcHttpError;
+      if (
+        !cleanRaw.trim()
+        && prev
+        && prev.rawText
+        && prev.rawText.trim()
+        && prev.status === stNum
+        && prev.endpoint === endpoint
+        && (Date.now() - (Number(prev.ts) || 0)) < 3000
+      ) {
+        return;
+      }
+      if (
+        prev
+        && prev.endpoint === 'GenerateContent'
+        && endpoint !== 'GenerateContent'
+        && (Date.now() - (Number(prev.ts) || 0)) < 5000
+      ) {
+        return;
+      }
+      const parsed = parseRpcErrorPayload(cleanRaw, stNum);
+      state._lastRpcHttpError = {
+        ts: Date.now(),
+        status: stNum,
+        url: String(url || '').slice(0, 240),
+        endpoint,
+        rawText: cleanRaw,
+        parsed,
+      };
+    } catch (_) {}
+  }
+
+  function handleRpcErrXhr(xhr, finalize = true) {
+    if (!xhr || xhr.__aisZeroRpcErrHandled) return;
+    try {
+      const st = Number(xhr.status) || 0;
+      if (st < 400) return;
+      const rt = xhr.responseType || '';
+      const u = xhr.__aisZeroRpcUrl || '';
+      const prevLen = Number(xhr.__aisZeroRpcErrLen) || 0;
+      const canUpdate = (raw) => {
+        const s = String(raw || '');
+        if (finalize) return s.length > 0 || prevLen === 0;
+        return s.length > prevLen;
+      };
+      if (finalize) xhr.__aisZeroRpcErrHandled = true;
+      if (rt === '' || rt === 'text') {
+        const txt = String(xhr.responseText || '');
+        if (canUpdate(txt)) {
+          xhr.__aisZeroRpcErrLen = txt.length;
+          recordRpcHttpError(st, u, txt);
+        }
+      } else if (finalize && rt === 'json') {
+        const txt = xhr.response != null ? JSON.stringify(xhr.response) : '';
+        xhr.__aisZeroRpcErrLen = txt.length;
+        recordRpcHttpError(st, u, txt);
+      } else if (finalize && rt === 'arraybuffer' && xhr.response) {
+        const txt = new TextDecoder('utf-8').decode(xhr.response);
+        xhr.__aisZeroRpcErrLen = txt.length;
+        recordRpcHttpError(st, u, txt);
+      } else if (finalize && rt === 'blob' && xhr.response && typeof xhr.response.text === 'function') {
+        xhr.response.text().then((t) => {
+          if (t || prevLen === 0) recordRpcHttpError(st, u, t);
+        }).catch(() => {});
+      } else if (finalize && prevLen === 0) {
+        recordRpcHttpError(st, u, '');
+      }
+    } catch (_) {}
+  }
+
   function installPassiveNetworkSniffer() {
     if (typeof window === 'undefined' || window.__aisZeroPassiveSniff) return;
     window.__aisZeroPassiveSniff = true;
@@ -1282,14 +1407,23 @@
           const hdrKey = extractApiKeyFromHeaders(init?.headers) || extractApiKeyFromHeaders(input?.headers);
           if (hdrKey) recordApiKeyCandidate(hdrKey);
           const p = origFetch.apply(this, arguments);
-          if (/List(?:Available)?Models\b/i.test(url) && p && typeof p.then === 'function') {
+          const isListModels = /List(?:Available)?Models\b/i.test(url);
+          const isMsRpc = url.includes('MakerSuiteService/');
+          if ((isListModels || isMsRpc) && p && typeof p.then === 'function') {
             p.then((res) => {
               try {
                 if (res && typeof res.clone === 'function') {
-                  res.clone().text().then((txt) => {
-                    const decoded = decodeModelsNetworkPayload(txt);
-                    if (decoded) ingestModelsPayload(decoded);
-                  }).catch(() => {});
+                  if (isListModels && res.ok) {
+                    res.clone().text().then((txt) => {
+                      const decoded = decodeModelsNetworkPayload(txt);
+                      if (decoded) ingestModelsPayload(decoded);
+                    }).catch(() => {});
+                  }
+                  if (isMsRpc && !res.ok && res.status >= 400) {
+                    res.clone().text().then((txt) => {
+                      recordRpcHttpError(res.status, url, txt);
+                    }).catch(() => {});
+                  }
                 }
               } catch (_) {}
               return res;
@@ -1307,10 +1441,16 @@
       const origOpen = proto.open;
       const origSetHeader = proto.setRequestHeader;
       const origSend = proto.send;
+      const origAbort = proto.abort;
 
       if (typeof origOpen === 'function' && !origOpen.__aisZeroSniff) {
         proto.open = function (_method, url) {
-          this.__aisZeroUrl = String(url || '');
+          const u = String(url || '');
+          this.__aisZeroUrl = u;
+          this.__aisZeroIsMsRpc = u.includes('MakerSuiteService/');
+          this.__aisZeroRpcUrl = u;
+          this.__aisZeroRpcErrHandled = false;
+          this.__aisZeroRpcErrLen = 0;
           return origOpen.apply(this, arguments);
         };
         proto.open.__aisZeroSniff = true;
@@ -1336,9 +1476,39 @@
               } catch (_) {}
             }, { once: true });
           }
+          if (this.__aisZeroIsMsRpc && typeof this.addEventListener === 'function') {
+            if (!this.__aisZeroRpcListenersBound) {
+              this.__aisZeroRpcListenersBound = true;
+              this.addEventListener('readystatechange', () => {
+                if (Number(this.status) < 400) return;
+                if (this.readyState === 3) handleRpcErrXhr(this, false);
+                else if (this.readyState === 4) handleRpcErrXhr(this, true);
+              });
+              this.addEventListener('progress', () => {
+                if (Number(this.status) >= 400) handleRpcErrXhr(this, false);
+              });
+            }
+            this.addEventListener('load', () => {
+              if (Number(this.status) >= 400) handleRpcErrXhr(this, true);
+            }, { once: true });
+            this.addEventListener('loadend', () => {
+              if (Number(this.status) >= 400) handleRpcErrXhr(this, true);
+            }, { once: true });
+          }
           return origSend.apply(this, arguments);
         };
         proto.send.__aisZeroSniff = true;
+      }
+      if (typeof origAbort === 'function' && !origAbort.__aisZeroSniff) {
+        proto.abort = function () {
+          try {
+            if (this.__aisZeroIsMsRpc && Number(this.status) >= 400) {
+              handleRpcErrXhr(this, true);
+            }
+          } catch (_) {}
+          return origAbort.apply(this, arguments);
+        };
+        proto.abort.__aisZeroSniff = true;
       }
     }
   }
@@ -1463,7 +1633,12 @@
     Z.emit('rpc:status');
   }
 
-  async function startWaaWarmupMonitor() {
+  async function startWaaWarmupMonitor(opts = null) {
+    const forceRestart = Boolean(opts?.force);
+    if (state.waaReady && !forceRestart) return;
+    cleanupWaaWarmupMonitor();
+    if (forceRestart) state.waaReady = false;
+    const myRunId = waaMonitorRunId;
     state.statusTone = 'wait';
     state.statusText = 'Warming up WAA...';
     Z.emit('rpc:status');
@@ -1471,40 +1646,191 @@
       const aaReady = getAaReadyPromise(state.aa);
       if (aaReady) await aaReady;
     } catch (_) {}
+    if (myRunId !== waaMonitorRunId || state.waaReady) return;
 
     const dummyHash = '00'.repeat(32);
     const t0 = performance.now();
+    const hiddenPauseMs = Number(state.warmupHiddenPauseMs) > 0 ? Number(state.warmupHiddenPauseMs) : 5000;
+    const hiddenCapMs = Number(state.warmupHiddenCapMs) > 0 ? Number(state.warmupHiddenCapMs) : 25000;
+    const visibleTimeoutMs = Number(state.warmupVisibleTimeoutMs) > 0 ? Number(state.warmupVisibleTimeoutMs) : 8500;
+    const hiddenPollMs = Number(state.warmupHiddenPollMs) > 0 ? Number(state.warmupHiddenPollMs) : 1500;
+    const visiblePollMs = Number(state.warmupVisiblePollMs) > 0 ? Number(state.warmupVisiblePollMs) : 350;
+
+    const isHiddenNow = () => {
+      try {
+        return typeof document !== 'undefined'
+          && (document.hidden === true || (document.visibilityState && document.visibilityState !== 'visible'));
+      } catch (_) {
+        return false;
+      }
+    };
+
+    let visibleStartTs = isHiddenNow() ? null : performance.now();
+    let sawHidden = isHiddenNow() || Boolean(opts?.resumedFromBackground);
+
+    const bindBgRecoveryWake = (capRunId) => {
+      if (waaWakeCleanup || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+      const canWinFocus = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+      const onBgRecover = () => {
+        if (capRunId !== waaMonitorRunId) return;
+        if (isHiddenNow()) return;
+        if (typeof waaWakeCleanup === 'function') {
+          const fn = waaWakeCleanup;
+          waaWakeCleanup = null;
+          try { fn(); } catch (_) {}
+        }
+        if (
+          state.statusTone === 'ok'
+          || state.statusTone === 'err'
+          || state.activeStreams.size > 0
+          || state.isGenerating
+        ) {
+          return;
+        }
+        startWaaWarmupMonitor({ force: true, resumedFromBackground: true });
+      };
+      try {
+        document.addEventListener('visibilitychange', onBgRecover);
+        document.addEventListener('pointerdown', onBgRecover, { passive: true });
+        document.addEventListener('keydown', onBgRecover, { passive: true });
+        if (canWinFocus) window.addEventListener('focus', onBgRecover);
+      } catch (_) {}
+      waaWakeCleanup = () => {
+        try {
+          document.removeEventListener('visibilitychange', onBgRecover);
+          document.removeEventListener('pointerdown', onBgRecover);
+          document.removeEventListener('keydown', onBgRecover);
+          if (canWinFocus && typeof window?.removeEventListener === 'function') {
+            window.removeEventListener('focus', onBgRecover);
+          }
+        } catch (_) {}
+      };
+    };
+
+    const finishWarmup = (len, warnBg = false) => {
+      if (myRunId !== waaMonitorRunId) return;
+      cleanupWaaWarmupMonitor();
+      state.waaReady = true;
+      state.errorText = '';
+      wipeOriginalSite();
+      state.statusTone = warnBg ? 'wait' : 'ok';
+      state.statusText = warnBg
+        ? `WAA ${len}b (background \u2014 focus tab if 403)`
+        : `Ready \u00b7 WAA ${len}b`;
+      if (warnBg) {
+        const bgCapRunId = waaMonitorRunId;
+        bindBgRecoveryWake(bgCapRunId);
+      }
+      Z.emit('rpc:status');
+    };
+
+    const onWake = (ev) => {
+      if (myRunId !== waaMonitorRunId || state.waaReady) return;
+      if (ev?.type === 'visibilitychange' && isHiddenNow()) return;
+      if (state.warmupTimer) {
+        clearTimeout(state.warmupTimer);
+        state.warmupTimer = null;
+      }
+      if (typeof waaWakeCleanup === 'function') {
+        const fn = waaWakeCleanup;
+        waaWakeCleanup = null;
+        try { fn(); } catch (_) {}
+      }
+      if (!isHiddenNow()) visibleStartTs = performance.now();
+      state.warmupHiddenPaused = false;
+      check();
+    };
+
+    const bindWake = () => {
+      if (waaWakeCleanup || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+      try {
+        document.addEventListener('visibilitychange', onWake);
+        document.addEventListener('pointerdown', onWake, { passive: true });
+        document.addEventListener('keydown', onWake, { passive: true });
+      } catch (_) {}
+      waaWakeCleanup = () => {
+        try {
+          document.removeEventListener('visibilitychange', onWake);
+          document.removeEventListener('pointerdown', onWake);
+          document.removeEventListener('keydown', onWake);
+        } catch (_) {}
+      };
+    };
+
     const check = async () => {
-      if (state.waaReady) return;
+      if (myRunId !== waaMonitorRunId || state.waaReady) return;
+      const hidden = isHiddenNow();
+      if (hidden) {
+        sawHidden = true;
+        visibleStartTs = null;
+      } else if (visibleStartTs === null) {
+        visibleStartTs = performance.now();
+      }
+      const delayMs = hidden ? hiddenPollMs : visiblePollMs;
       try {
         const tok = await state.waaTokenFn(state.aa, dummyHash);
+        if (myRunId !== waaMonitorRunId || state.waaReady) return;
         const len = String(tok || '').length;
         state.lastWaaTokenLen = len;
-        if (!state.warmupBaseLen && len > 0) state.warmupBaseLen = len;
+        if (len > 0 && (!state.warmupBaseLen || len < state.warmupBaseLen)) {
+          state.warmupBaseLen = len;
+        }
         if (state.warmupBaseLen > 0 && len > 0) {
           state.warmupDelta = Math.max(state.warmupDelta, len - state.warmupBaseLen);
         }
-        const waaWarmed = state.warmupDelta >= 45 || len > 1530;
-        if (waaWarmed) state.waaConfirmedWarm = true;
-        const elapsed = performance.now() - t0;
-        if (waaWarmed || elapsed > 8500) {
-          state.waaReady = true;
-          state.errorText = '';
-          wipeOriginalSite();
-          state.statusTone = 'ok';
-          state.statusText = `Ready · WAA ${len}b`;
-          Z.emit('rpc:status');
+        const waaWarmed = state.waaConfirmedWarm || state.warmupDelta >= 45 || len > 1530;
+        if (waaWarmed) {
+          state.waaConfirmedWarm = true;
+          finishWarmup(len, false);
           return;
         }
-        state.statusText = `Warming up WAA ${Math.round(elapsed / 100) / 10}s (${len}b)`;
+        if (!hidden && sawHidden && state.seenTrustedInput && len > 0) {
+          finishWarmup(len, false);
+          return;
+        }
+        const visibleElapsed = visibleStartTs !== null ? (performance.now() - visibleStartTs) : 0;
+        if (!hidden && visibleElapsed > visibleTimeoutMs) {
+          finishWarmup(len, false);
+          return;
+        }
+        const elapsed = performance.now() - t0;
+        if (hidden && elapsed > hiddenPauseMs) {
+          if (elapsed >= hiddenCapMs) {
+            finishWarmup(len, true);
+            return;
+          }
+          bindWake();
+          state.warmupHiddenPaused = true;
+          state.statusTone = 'wait';
+          state.statusText = `Warmup paused (background tab \u00b7 ${len}b) \u2014 focus tab`;
+          Z.emit('rpc:status');
+          if (state.warmupTimer) clearTimeout(state.warmupTimer);
+          state.warmupTimer = setTimeout(() => {
+            if (myRunId !== waaMonitorRunId || state.waaReady) return;
+            if (isHiddenNow()) finishWarmup(state.lastWaaTokenLen || len, true);
+            else check();
+          }, Math.max(20, hiddenCapMs - elapsed));
+          return;
+        }
+        state.warmupHiddenPaused = false;
+        state.statusTone = 'wait';
+        const dispElapsed = visibleStartTs !== null ? visibleElapsed : elapsed;
+        state.statusText = `Warming up WAA ${Math.round(dispElapsed / 100) / 10}s (${len}b${hidden ? ' \u00b7 bg' : ''})`;
         Z.emit('rpc:status');
-      } catch (_) {}
-      state.warmupTimer = setTimeout(check, 350);
+      } catch (_) {
+        if (myRunId !== waaMonitorRunId || state.waaReady) return;
+        if (hidden) bindWake();
+      }
+      if (myRunId === waaMonitorRunId && !state.waaReady) {
+        if (state.warmupTimer) clearTimeout(state.warmupTimer);
+        state.warmupTimer = setTimeout(check, delayMs);
+      }
     };
     check();
   }
 
   async function probeSessionReady() {
+    cleanupWaaWarmupMonitor();
     const ns = state.ns || window.default_MakerSuite;
     if ((!state.liveFy || !state.waaTokenFn || !state.aa) && ns) {
       try { scanNs(ns); } catch (_) {}
@@ -1533,7 +1859,7 @@
       const tok = await state.waaTokenFn(state.aa, '00'.repeat(32));
       len = String(tok || '').length;
       state.lastWaaTokenLen = len;
-      if (!state.warmupBaseLen && len > 0) state.warmupBaseLen = len;
+      if (len > 0 && (!state.warmupBaseLen || len < state.warmupBaseLen)) state.warmupBaseLen = len;
       if (state.warmupBaseLen > 0 && len > 0) {
         state.warmupDelta = Math.max(state.warmupDelta, len - state.warmupBaseLen);
       }
@@ -1566,7 +1892,7 @@
       state.statusText = `Warming up session (${len}b)`;
     }
 
-    if (state.models.length === 0 && !state.modelsFetchInFlight) {
+    if (state.models.length === 0 && !state.modelsInFlight) {
       state.modelsNextRetryTs = 0;
       fetchModels().catch(() => {});
     }
@@ -1833,6 +2159,37 @@
                 }
                 if (typeof res.search_suggestions === 'string') {
                   out.searchSuggestions.push(...parseSearchSuggestionHtml(res.search_suggestions));
+                }
+              }
+            }
+            if (p[7] !== undefined && p[7] !== null) {
+              const ec = unwrapVal(p[7]);
+              if (Array.isArray(ec) && typeof ec[1] === 'string' && ec[1].trim()) {
+                const lang = Number(ec[0]) === 1 ? 'python' : '';
+                const codeBody = ec[1].trimEnd();
+                const ticks = codeBody.match(/`+/g);
+                const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
+                const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+                out.text += `\n${fence}${lang}\n${codeBody}\n${fence}\n`;
+              }
+            }
+            if (p[8] !== undefined && p[8] !== null) {
+              const cr = unwrapVal(p[8]);
+              if (Array.isArray(cr)) {
+                const outcome = Number(cr[0] || 0);
+                const body = typeof cr[1] === 'string' ? cr[1].trimEnd() : '';
+                const isOk = outcome === 0 || outcome === 1;
+                const fenceLang = outcome === 3 ? 'output-timeout' : (!isOk ? 'output-error' : 'output');
+                if (body.trim() || !isOk) {
+                  const displayBody = body.trim()
+                    ? body
+                    : (outcome === 3
+                        ? 'Execution timed out (OUTCOME_DEADLINE_EXCEEDED).'
+                        : 'Execution failed (OUTCOME_FAILED).');
+                  const ticks = displayBody.match(/`+/g);
+                  const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
+                  const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+                  out.text += `\n${fence}${fenceLang}\n${displayBody}\n${fence}\n`;
                 }
               }
             }
@@ -2563,7 +2920,8 @@
     const cfg = [null, stops, null, maxTok, temp, topP, 64];
     if (lvl && lvl !== 6) {
       while (cfg.length < 16) cfg.push(null);
-      cfg[16] = [true, null, null, lvl];
+      const wireLvl = (lvl === 5 || lvl === 7) ? 'XHIGH' : lvl;
+      cfg[16] = [true, null, null, wireLvl];
     } else if (lvl === 6) {
       while (cfg.length < 16) cfg.push(null);
       cfg[16] = [false, null, null, 6];
@@ -2573,6 +2931,41 @@
       cfg[17] = mr;
     }
     return cfg;
+  }
+
+  function isActivePayloadTurn(m) {
+    return Boolean(m && !m.hidden && (
+      (m.text || '').trim().length > 0
+      || (Array.isArray(m.attachments) && m.attachments.some(a => a && !a.hidden))
+    ));
+  }
+
+  function validateSliceForGeneration(rawSlice, { isComposerSubmit = false, checkLastNonHidden = isComposerSubmit } = {}) {
+    const slice = Array.isArray(rawSlice) ? rawSlice : [];
+    let lastActiveTurn = null;
+    let lastNonHiddenTurn = null;
+    for (let i = slice.length - 1; i >= 0; i--) {
+      const m = slice[i];
+      if (!m || m.hidden) continue;
+      if (!lastNonHiddenTurn) lastNonHiddenTurn = m;
+      if (!lastActiveTurn && isActivePayloadTurn(m)) {
+        lastActiveTurn = m;
+        break;
+      }
+    }
+    if (!lastActiveTurn) {
+      return { ok: false, reason: 'empty', toast: 'Enter a message or attach a file first' };
+    }
+    if (lastActiveTurn.role !== 'user' || (checkLastNonHidden && lastNonHiddenTurn && lastNonHiddenTurn.role !== 'user')) {
+      return {
+        ok: false,
+        reason: 'model-end',
+        toast: isComposerSubmit
+          ? 'Type a prompt or attach a file before running'
+          : 'Cannot generate: last active turn must be a User message',
+      };
+    }
+    return { ok: true, reason: '', toast: '' };
   }
 
   async function runGeneration(sliceEndIdx = null, opts = null) {
@@ -2597,6 +2990,9 @@
     }
 
     // Acquire lock immediately before any await (draft/Drive loading) so double-clicks cannot spawn duplicates
+    const prevStatusTone = state.statusTone;
+    const prevStatusText = state.statusText;
+    const prevErrorText = state.errorText;
     const masterJob = { isDual: Boolean(dual), subJobs: [], stream: null, modelMsg: null, cancelled: false, chatId: targetChatId };
     state.activeStreams.set(targetChatId, masterJob);
     syncGlobalGeneratingFlag();
@@ -2648,6 +3044,24 @@
           }
         }
         const finalAtts = draftAtts.map(a => Z.db.serializeAttachment(a)).filter(Boolean);
+        const hasDraftPayload = draft.trim().length > 0 || finalAtts.some(a => a && !a.hidden);
+        if (!hasDraftPayload) {
+          abortEarlyUnlock = true;
+          state.activeStreams.delete(targetChatId);
+          syncGlobalGeneratingFlag();
+          if (state.statusTone === 'wait' && /Preparing|Uploading/.test(state.statusText || '')) {
+            state.statusTone = prevStatusTone;
+            state.statusText = prevStatusText;
+            state.errorText = prevErrorText;
+          }
+          Z.emit('rpc:generating', { chatId: targetChatId, generating: false, cancelled: true, dual: isDualEvent });
+          Z.emit('rpc:status');
+          if (Z.db.store.prefs.activeChatId === targetChatId) {
+            Z.io?.showToast?.('Enter a message or attach a file first');
+            Z.uiRefs?.composerTa?.focus?.();
+          }
+          return;
+        }
         const userMsg = {
           id: uid('msg'),
           role: 'user',
@@ -2695,18 +3109,32 @@
 
       const usedModelId = Z.db.store.prefs.modelId;
       const usedModelName = getModelDisplayName(usedModelId);
-      const hasAnyActivePayload = rawSlice.some(m => !m.hidden && (
-        (m.text || '').trim().length > 0
-        || (Array.isArray(m.attachments) && m.attachments.some(a => a && !a.hidden))
-      ));
-      if (!hasAnyActivePayload) {
+      const isComposerSubmit = sliceEndIdx === null && !replaceMsgId;
+      const sliceCheck = validateSliceForGeneration(rawSlice, {
+        isComposerSubmit,
+        checkLastNonHidden: !replaceMsgId,
+      });
+      if (!sliceCheck.ok) {
         if (draftAppendedFast && Z.db.store.prefs.activeChatId === targetChatId) Z.emit('chat:render');
-        state.statusTone = 'err';
-        state.errorText = 'No non-empty active messages or attachments to send.';
-        state.statusText = 'Nothing to send';
-        allErr = true;
+        abortEarlyUnlock = true;
+        state.activeStreams.delete(targetChatId);
+        syncGlobalGeneratingFlag();
+        if (state.statusTone === 'wait' && /Preparing/.test(state.statusText || '')) {
+          state.statusTone = prevStatusTone;
+          state.statusText = prevStatusText;
+          state.errorText = prevErrorText;
+        }
+        Z.emit('rpc:generating', { chatId: targetChatId, generating: false, cancelled: true, dual: isDualEvent });
+        Z.emit('rpc:status');
+        if (Z.db.store.prefs.activeChatId === targetChatId) {
+          Z.io?.showToast?.(sliceCheck.toast);
+          if (isComposerSubmit) Z.uiRefs?.composerTa?.focus?.();
+        }
         return;
       }
+
+      // Disarm any pending background-warmup recovery wake listener once a real request starts
+      if (state.waaReady && state.statusTone !== 'ok') cleanupWaaWarmupMonitor();
 
       // Create target model cards with pending status indicator first
       Z.uiState.editingTurnId = null;
@@ -2739,6 +3167,11 @@
         delete repMsg.durationMs;
         delete repMsg.thoughtTokenCount;
         delete repMsg.candidatesTokenCount;
+        delete repMsg.thoughtStartAt;
+        delete repMsg.firstTextAt;
+        delete repMsg.thoughtEndAt;
+        delete repMsg.finishReason;
+        delete repMsg.maxTokensDismissed;
         const sj = { stream: null, modelMsg: repMsg, sideLabel: repMsg.abSide || '', cancelled: false, incomingImgPromises: [], hadErr: false, done: false };
         subJobs.push(sj);
         masterJob.subJobs = subJobs;
@@ -2785,6 +3218,7 @@
 
       const hideTh = Boolean(Z.db.store.prefs?.hideThoughtsCtx);
       const preparedContents = [];
+      let firstActiveMsg = null;
       for (const m of rawSlice) {
         if (masterJob.cancelled) return;
         if (m.hidden) continue;
@@ -2843,12 +3277,18 @@
         const skipText = Boolean(thExcl && m.thought && !(m.text || '').trim());
         const effText = skipText ? '' : (Z.tokens?.getEffectiveMessageText ? Z.tokens.getEffectiveMessageText(m) : (m.text || ''));
         if (effText.length) parts.push([null, effText]);
-        if (parts.length) preparedContents.push([parts, m.role]);
+        if (parts.length) {
+          if (!firstActiveMsg) firstActiveMsg = m;
+          preparedContents.push([parts, m.role]);
+        }
       }
       if (!preparedContents.length) {
         for (const sj of subJobs) sj.modelMsg.errorMessage = 'No non-empty active messages or attachments to send.';
         allErr = true;
         return;
+      }
+      if (preparedContents[0]?.[1] === 'model' && firstActiveMsg?.isCompactSummary) {
+        preparedContents.unshift([[[null, '[Compacted conversation history]']], 'user']);
       }
 
       const prefs = Z.db.store.prefs;
@@ -2860,6 +3300,7 @@
       const isGemma = /^models\/gemma/i.test(String(usedModelId || ''));
       const runPrefs = Z.db.store.prefs;
       const tools = [];
+      if (!isGemma && runPrefs.useCodeExecution) tools.push([[]]);
       if (!isGemma && runPrefs.useGoogleSearch) tools.push([null, null, null, []]);
       if (runPrefs.useUrlContext) tools.push([null, null, null, null, null, null, null, []]);
       let reqCtx = null;
@@ -2974,8 +3415,8 @@
           if (aaReady) await aaReady;
           const buildReq = (tok) => new state.reqCls(
             tools.length > 0
-              ? [usedModelId, jobContents, safety, activeGenCfg, tok, sysPart, tools, null, null, null, true, null, null, reqCtx]
-              : [usedModelId, jobContents, safety, activeGenCfg, tok, sysPart, [], null, null, null, true]
+              ? [usedModelId, deepCloneJson(jobContents), deepCloneJson(safety), deepCloneJson(activeGenCfg), tok, deepCloneJson(sysPart), deepCloneJson(tools), null, null, null, true, null, null, deepCloneJson(reqCtx)]
+              : [usedModelId, deepCloneJson(jobContents), deepCloneJson(safety), deepCloneJson(activeGenCfg), tok, deepCloneJson(sysPart), [], null, null, null, true]
           );
           const req1 = buildReq(null);
           const hash = await state.zaFn(req1);
@@ -3046,7 +3487,10 @@
                 if (piece.grounding.queries?.length) mergeUniqueStrings(gnd.queries, piece.grounding.queries);
                 if (piece.grounding.searchSuggestions?.length) mergeSuggestions(gnd.searchSuggestions, piece.grounding.searchSuggestions);
               }
-              if (piece.thought) modelMsg.thought = (modelMsg.thought || '') + piece.thought;
+              if (piece.thought) {
+                if (!modelMsg.thoughtStartAt) modelMsg.thoughtStartAt = Date.now();
+                modelMsg.thought = (modelMsg.thought || '') + piece.thought;
+              }
               if (piece.images?.length) {
                 for (const im of piece.images) {
                   const imgIdx = (modelMsg.attachments?.length || 0) + sj.incomingImgPromises.length + 1;
@@ -3080,6 +3524,7 @@
                 }
               }
               if (piece.text) {
+                if (!modelMsg.firstTextAt) modelMsg.firstTextAt = Date.now();
                 modelMsg.text += piece.text;
                 if (modelMsg.groundingData?.liveStatus) modelMsg.groundingData.liveStatus = '';
               }
@@ -3130,6 +3575,19 @@
               if (masterJob.cancelled || sj.cancelled) break;
               if (err1?.noRetry) throw err1;
 
+              const rlCls = classifyRateLimitErr(err1);
+              if (rlCls && rlCls.retryable === false) {
+                if (err1 && typeof err1 === 'object' && !Object.isFrozen(err1)) {
+                  err1.noRetry = true;
+                  err1.rateLimitInfo = rlCls;
+                  throw err1;
+                }
+                const wrapped = new Error(String(err1?.message || err1));
+                wrapped.noRetry = true;
+                wrapped.rateLimitInfo = rlCls;
+                throw wrapped;
+              }
+
               const hasPartial = Boolean(modelMsg.text || modelMsg.thought || modelMsg.attachments?.length);
               if (!thinkingFallbackUsed && activeThinkingLevel === 6 && !hasPartial && isThinkingOffError(err1)) {
                 thinkingFallbackUsed = true;
@@ -3170,12 +3628,18 @@
                 streamFeedback.finishMessage = '';
                 streamFeedback.ratings = [];
                 delete modelMsg.thoughtTokenCount;
+                delete modelMsg.thoughtStartAt;
+                delete modelMsg.firstTextAt;
+                delete modelMsg.thoughtEndAt;
+                delete modelMsg.finishReason;
+                delete modelMsg.maxTokensDismissed;
               } else {
                 throw err1;
               }
             }
           }
           if (!state.siteWiped) wipeOriginalSite();
+          if (!state.waaReady || state.statusTone !== 'ok') cleanupWaaWarmupMonitor();
           state.waaReady = true;
           modelMsg.durationMs = Math.round(performance.now() - tStart);
           if (!masterJob.cancelled && !sj.cancelled) {
@@ -3187,27 +3651,37 @@
             const isBlocked = BLOCK_FINISH_REASONS.has(fr) || isZeroBlock;
             if (isBlocked) {
               finalizeBlockedTurn(fr || (isZeroBlock ? inferFinishReasonFromText(streamFeedback.finishMessage) : 8));
-            } else if (!isMulti) {
-              state.statusTone = 'ok';
-              state.statusText = `OK (${(modelMsg.durationMs / 1000).toFixed(2)}s)`;
+            } else {
+              if (fr > 0) modelMsg.finishReason = fr;
+              if (!isMulti) {
+                if (fr === 2) {
+                  state.statusTone = 'wait';
+                  state.statusText = `Max tokens (${(modelMsg.durationMs / 1000).toFixed(2)}s)`;
+                } else {
+                  state.statusTone = 'ok';
+                  state.statusText = `OK (${(modelMsg.durationMs / 1000).toFixed(2)}s)`;
+                }
+              }
             }
           }
         } catch (e) {
           if (!masterJob.cancelled && !sj.cancelled) {
-            const errStr = String(e?.details || e?.message || e);
+            const errStr = extractErrBlob(e) || String(e?.details || e?.message || e);
+            const rlCls = e?.rateLimitInfo || classifyRateLimitErr(e);
             const fr = streamFeedback.finishReason;
             modelMsg.durationMs = Math.round(performance.now() - tStart);
-            if (BLOCK_FINISH_REASONS.has(fr) || isPolicyErrorMessage(errStr)) {
+            if (BLOCK_FINISH_REASONS.has(fr) || (!rlCls && isPolicyErrorMessage(errStr))) {
               const reason = BLOCK_FINISH_REASONS.has(fr) ? fr : inferFinishReasonFromText(errStr);
               finalizeBlockedTurn(reason, errStr);
             } else {
               sj.hadErr = true;
               anyErr = true;
-              modelMsg.errorMessage = errStr;
+              const displayErr = rlCls ? `${rlCls.title}\n${errStr}\n${rlCls.detail}` : errStr;
+              modelMsg.errorMessage = displayErr;
               if (!isMulti) {
-                state.errorText = errStr;
+                state.errorText = displayErr;
                 state.statusTone = 'err';
-                state.statusText = 'RPC error';
+                state.statusText = rlCls ? rlCls.title : 'RPC error';
               }
             }
           }
@@ -3215,6 +3689,9 @@
           sj.done = true;
           if (sj.incomingImgPromises.length) {
             try { await Promise.all(sj.incomingImgPromises); } catch (_) {}
+          }
+          if (modelMsg.thoughtStartAt && !modelMsg.firstTextAt && !modelMsg.thoughtEndAt) {
+            modelMsg.thoughtEndAt = Date.now();
           }
           modelMsg.isStreaming = false;
           if (modelMsg.groundingData?.liveStatus) modelMsg.groundingData.liveStatus = '';
@@ -3241,12 +3718,14 @@
       }
     } catch (e) {
       if (!masterJob.cancelled) {
-        const errStr = String(e?.details || e?.message || e);
+        const errStr = extractErrBlob(e) || String(e?.details || e?.message || e);
+        const rlCls = e?.rateLimitInfo || classifyRateLimitErr(e);
+        const displayErr = rlCls ? `${rlCls.title}\n${errStr}\n${rlCls.detail}` : errStr;
         anyErr = true;
         allErr = true;
-        state.errorText = errStr;
+        state.errorText = displayErr;
         state.statusTone = 'err';
-        state.statusText = 'RPC error';
+        state.statusText = rlCls ? rlCls.title : 'RPC error';
       }
     } finally {
       if (abortEarlyUnlock) return;
@@ -3301,7 +3780,12 @@
       if (sj.stream && typeof sj.stream.cancel === 'function') {
         try { sj.stream.cancel(); } catch (_) {}
       }
-      if (sj.modelMsg) sj.modelMsg.isStreaming = false;
+      if (sj.modelMsg) {
+        if (sj.modelMsg.thoughtStartAt && !sj.modelMsg.firstTextAt && !sj.modelMsg.thoughtEndAt) {
+          sj.modelMsg.thoughtEndAt = Date.now();
+        }
+        sj.modelMsg.isStreaming = false;
+      }
     }
     state.activeStreams.delete(targetChatId);
     syncGlobalGeneratingFlag();
@@ -3321,24 +3805,156 @@
     const messages = Z.db.getActiveMessages();
     const m = messages[idx];
     if (!m || !chat || state.activeStreams.has(chat.id)) return;
+    if (m.isCompactSummary) {
+      Z.io?.showToast?.('Cannot rerun a compaction summary turn');
+      return;
+    }
+    if (m.compactedIntoId) {
+      Z.io?.showToast?.('Cannot rerun a compacted turn — restore compacted turns first');
+      return;
+    }
+    if (m.hidden) {
+      Z.io?.showToast?.('Cannot rerun a hidden turn — unhide it first');
+      return;
+    }
     const pairAdapter = Z.getTurnPairAdapter?.() || null;
     if (m.role === 'model') {
       const span = pairAdapter?.findSpanAt?.(messages, idx) || { start: idx, count: 1, paired: false };
       if (span.paired) {
         runGenerationCore({ replaceMsgId: m.id, allowWhenUndecided: true });
       } else if (idx > 0) {
+        const check = validateSliceForGeneration(messages.slice(0, idx), { isComposerSubmit: false, checkLastNonHidden: true });
+        if (!check.ok) {
+          Z.io?.showToast?.(check.toast);
+          return;
+        }
         messages.splice(idx, 1);
         Z.db.markChatDirty(chat.id);
         runGenerationCore({ sliceEndIdx: idx - 1, allowWhenUndecided: false });
       }
     } else {
+      const check = validateSliceForGeneration(messages.slice(0, idx + 1), { isComposerSubmit: false, checkLastNonHidden: true });
+      if (!check.ok) {
+        Z.io?.showToast?.(check.toast);
+        return;
+      }
       if (idx + 1 < messages.length && messages[idx + 1].role === 'model') {
         const span = pairAdapter?.findSpanAt?.(messages, idx + 1) || { start: idx + 1, count: 1, paired: false };
-        messages.splice(idx + 1, span.count);
-        Z.db.markChatDirty(chat.id);
+        const spanSlice = messages.slice(span.start, span.start + span.count);
+        const touchesCompact = spanSlice.some((x) => Boolean(x?.isCompactSummary || x?.compactedIntoId));
+        if (!touchesCompact) {
+          messages.splice(idx + 1, span.count);
+          Z.db.markChatDirty(chat.id);
+        }
       }
       runGenerationCore({ sliceEndIdx: idx });
     }
+  }
+
+  function continueMaxTokensTurn(msgId) {
+    const chat = Z.db.getActiveChat();
+    const messages = Z.db.getActiveMessages();
+    if (!chat || !Array.isArray(messages) || !msgId || state.activeStreams.has(chat.id)) return false;
+    const undecidedGroup = Z.getTurnPairAdapter?.()?.findFirstUndecidedAbGroup?.(messages);
+    if (undecidedGroup) {
+      Z.getTurnPairAdapter?.()?.notifyUndecidedDualPair?.(undecidedGroup);
+      return false;
+    }
+    const idx = messages.findIndex((x) => x && x.id === msgId);
+    if (idx < 0) return false;
+    const m = messages[idx];
+    if (!m || m.isStreaming || m.hidden || Number(m.finishReason) !== 2) return false;
+    let lastNonHiddenIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i] && !messages[i].hidden) {
+        lastNonHiddenIdx = i;
+        break;
+      }
+    }
+    if (idx !== lastNonHiddenIdx) {
+      Z.io?.showToast?.('Continue is only available on the latest response');
+      return false;
+    }
+    m.maxTokensDismissed = true;
+    const contMsg = {
+      id: uid('msg'),
+      role: 'user',
+      text: 'Continue seamlessly from where you left off without repeating previous text.',
+      timestamp: Date.now(),
+    };
+    messages.push(contMsg);
+    chat.messageCount = messages.length;
+    Z.db.markChatDirty(chat.id);
+    if (Z.turns?.patchTurnCard) Z.turns.patchTurnCard(msgId);
+    if (Z.turns?.appendTurnCard) Z.turns.appendTurnCard(contMsg);
+    else Z.emit('chat:render');
+    runGenerationCore({ sliceEndIdx: messages.length - 1 });
+    return true;
+  }
+
+  // Defensive JSON deep-clone pattern adapted from cinkoxid/Remake-For-Ai-Studio-V2
+  // to prevent Closure JSPB ownership collisions (Error: L inside zaFn) on reused arrays.
+  function deepCloneJson(val) {
+    if (val === null || val === undefined || typeof val !== 'object') return val;
+    try {
+      return JSON.parse(JSON.stringify(val));
+    } catch (_) {
+      const cloneFallback = (v, seen) => {
+        if (v === null || v === undefined || typeof v !== 'object') return v;
+        if (seen.has(v)) return null;
+        seen.add(v);
+        if (Array.isArray(v)) return v.map((x) => cloneFallback(x, seen));
+        const o = {};
+        for (const k of Object.keys(v)) o[k] = cloneFallback(v[k], seen);
+        return o;
+      };
+      return cloneFallback(val, new WeakSet());
+    }
+  }
+
+  // Normalize legacy/shorthand sysPart shapes into MakerSuite Content proto [[[null, text]], 'user'].
+  function normalizeSysPart(sysPart) {
+    if (!sysPart) return null;
+    if (typeof sysPart === 'string') return sysPart.trim() ? [[[null, sysPart]], 'user'] : null;
+    if (!Array.isArray(sysPart)) return null;
+    if (sysPart.length === 2 && Array.isArray(sysPart[0]) && typeof sysPart[1] === 'string') {
+      const cloned = deepCloneJson(sysPart);
+      const hasNonEmpty = cloned[0].some((p) => {
+        if (typeof p === 'string') return p.trim().length > 0;
+        if (Array.isArray(p) && typeof p[1] === 'string') return p[1].trim().length > 0;
+        return Boolean(p);
+      });
+      return hasNonEmpty ? cloned : null;
+    }
+    if (sysPart.length === 2 && sysPart[0] === null && typeof sysPart[1] === 'string') {
+      return sysPart[1].trim() ? [[[null, sysPart[1]]], 'user'] : null;
+    }
+    if (
+      sysPart.length === 1
+      && Array.isArray(sysPart[0])
+      && sysPart[0].length === 2
+      && sysPart[0][0] === null
+      && typeof sysPart[0][1] === 'string'
+    ) {
+      return sysPart[0][1].trim() ? [[[null, sysPart[0][1]]], 'user'] : null;
+    }
+    return deepCloneJson(sysPart);
+  }
+
+  function sleepAbortable(ms, signal) {
+    if (!signal) return new Promise((r) => setTimeout(r, ms));
+    if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   function extractInlineMediaDeep(rootVal, mimePrefix = 'image/', minLen = 64, dedupe = true) {
@@ -3379,6 +3995,7 @@
     generationConfig = null,
     sysPart = null,
     tools = null,
+    preserveStopSequences = false,
     signal = null,
     onChunk = null,
   } = {}) {
@@ -3388,9 +4005,11 @@
     if (!modelId) throw new Error('Model ID missing');
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-    const safety = Array.isArray(safetySettings) ? safetySettings : buildSafetySettings();
-    const genCfg = Array.isArray(generationConfig) ? generationConfig.slice() : [null, null, null, null, 1, 0.95, 64];
-    const toolList = Array.isArray(tools) ? tools : [];
+    const safety = Array.isArray(safetySettings) ? deepCloneJson(safetySettings) : buildSafetySettings();
+    const genCfg = Array.isArray(generationConfig) ? deepCloneJson(generationConfig) : [null, [], null, null, 1, 0.95, 64];
+    if (!preserveStopSequences) genCfg[1] = [];
+    const normSysPart = normalizeSysPart(sysPart);
+    const toolList = Array.isArray(tools) ? deepCloneJson(tools) : [];
 
     const out = {
       text: '',
@@ -3413,8 +4032,8 @@
 
       const buildReq = (tok) => new state.reqCls(
         toolList.length > 0
-          ? [modelId, contents, safety, genCfg, tok, sysPart, toolList, null, null, null, true]
-          : [modelId, contents, safety, genCfg, tok, sysPart, [], null, null, null, true]
+          ? [modelId, deepCloneJson(contents), deepCloneJson(safety), deepCloneJson(genCfg), tok, deepCloneJson(normSysPart), deepCloneJson(toolList), null, null, null, true]
+          : [modelId, deepCloneJson(contents), deepCloneJson(safety), deepCloneJson(genCfg), tok, deepCloneJson(normSysPart), [], null, null, null, true]
       );
       const req1 = buildReq(null);
       const hash = await state.zaFn(req1);
@@ -3434,6 +4053,7 @@
         }
         const st = state.liveFy.generateContent(req2, {});
         let settled = false;
+        let lastStatusErr = null;
         let stallTimer = null;
         const clearStall = () => {
           if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
@@ -3495,8 +4115,25 @@
             try { onChunk(piece, out); } catch (_) {}
           }
         });
+        st.on('status', (stObj) => {
+          const code = Number(stObj?.code ?? 0);
+          if (Number.isFinite(code) && code > 0) {
+            const msg = String(stObj?.details || stObj?.message || `gRPC status ${code}`);
+            const stErr = new Error(msg);
+            stErr.code = code;
+            stErr.details = stObj?.details || msg;
+            lastStatusErr = stErr;
+          }
+        });
         st.on('error', (err) => { cleanup(); if (!settled) { settled = true; reject(err); } });
-        st.on('end', () => { cleanup(); if (!settled) { settled = true; resolve(); } });
+        st.on('end', () => {
+          cleanup();
+          if (!settled) {
+            settled = true;
+            if (lastStatusErr) reject(lastStatusErr);
+            else resolve();
+          }
+        });
       });
     };
 
@@ -3507,6 +4144,18 @@
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) throw err;
         if (err?.noRetry) throw err;
+        const rlCls = classifyRateLimitErr(err);
+        if (rlCls && rlCls.retryable === false) {
+          if (err && typeof err === 'object' && !Object.isFrozen(err)) {
+            err.noRetry = true;
+            err.rateLimitInfo = rlCls;
+            throw err;
+          }
+          const wrapped = new Error(String(err?.message || err));
+          wrapped.noRetry = true;
+          wrapped.rateLimitInfo = rlCls;
+          throw wrapped;
+        }
         const hasPartial = out.images.length > 0 || out.audios.length > 0 || out.text.length > 0;
         if (!thinkingFallbackUsed && genCfg[16]?.[3] === 6 && !hasPartial && isThinkingOffError(err)) {
           thinkingFallbackUsed = true;
@@ -3523,7 +4172,7 @@
           throw err;
         }
         if (waaCls.is403 && waaCls.isRetryable && !hasPartial && attempt < 2) {
-          await new Promise(r => setTimeout(r, attempt === 0 ? 1200 : 2200));
+          await sleepAbortable(attempt === 0 ? 1200 : 2200, signal);
           out.text = '';
           out.thought = '';
           out.images = [];
@@ -3549,11 +4198,298 @@
     return out;
   }
 
+  function parseRpcErrorPayload(rawText, httpStatus = 0) {
+    const st = Number(httpStatus) || 0;
+    const prefix = st >= 400 ? `HTTP ${st}` : 'RPC error';
+    const raw = String(rawText || '').trim();
+    if (!raw) return { summary: prefix, violations: [], formatted: prefix, grpcCode: null };
+    const clean = raw.replace(/^\)\]\}'\s*/, '').trim();
+    const violations = [];
+    const seenV = new Set();
+    const addViolation = (field, desc) => {
+      const f = field != null && String(field).trim() ? String(field).trim() : '';
+      const d = desc != null && String(desc).trim() ? String(desc).trim() : '';
+      if (!d && !f) return;
+      const line = (f && d && !d.includes(f)) ? `${f}: ${d}` : (d || f);
+      if (seenV.has(line)) return;
+      seenV.add(line);
+      violations.push(line);
+    };
+    const GRPC_NAMES = {
+      3: 'INVALID_ARGUMENT',
+      4: 'DEADLINE_EXCEEDED',
+      5: 'NOT_FOUND',
+      7: 'PERMISSION_DENIED',
+      8: 'RESOURCE_EXHAUSTED',
+      9: 'FAILED_PRECONDITION',
+      13: 'INTERNAL',
+      14: 'UNAVAILABLE',
+      16: 'UNAUTHENTICATED',
+    };
+    const parseJspbJson = (src) => {
+      try {
+        return JSON.parse(src);
+      } catch (origErr) {
+        if (!src || (src[0] !== '[' && src[0] !== '{')) throw origErr;
+        let out = '';
+        let inStr = false;
+        let esc = false;
+        let prevSig = '';
+        for (let i = 0; i < src.length; i++) {
+          const ch = src[i];
+          if (inStr) {
+            out += ch;
+            if (esc) esc = false;
+            else if (ch === '\\') esc = true;
+            else if (ch === '"') { inStr = false; prevSig = '"'; }
+            continue;
+          }
+          if (ch === '"') {
+            inStr = true;
+            out += ch;
+            continue;
+          }
+          if (ch === ',' && (prevSig === '[' || prevSig === ',')) {
+            out += 'null,';
+            prevSig = ',';
+            continue;
+          }
+          if (ch === ']' && prevSig === ',') {
+            out += 'null]';
+            prevSig = ']';
+            continue;
+          }
+          out += ch;
+          if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') prevSig = ch;
+        }
+        return JSON.parse(out);
+      }
+    };
+    try {
+      const parsed = parseJspbJson(clean);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const eo = (parsed.error && typeof parsed.error === 'object') ? parsed.error : parsed;
+        const eStatus = eo.status ? String(eo.status) : '';
+        const eMsg = eo.message ? String(eo.message).trim() : '';
+        const details = Array.isArray(eo.details) ? eo.details : [];
+        let quotaMetric = '';
+        for (const d of details) {
+          if (!d || typeof d !== 'object') continue;
+          if (Array.isArray(d.fieldViolations)) {
+            for (const fv of d.fieldViolations) addViolation(fv?.field, fv?.description);
+          }
+          if (Array.isArray(d.violations)) {
+            for (const v of d.violations) {
+              if (!quotaMetric && v?.quotaMetric) quotaMetric = String(v.quotaMetric).trim();
+              addViolation(v?.subject || v?.quotaMetric || v?.type, v?.description);
+            }
+          }
+          if (d.reason) addViolation(d.domain || '', `${d.reason}${d.metadata ? ' ' + JSON.stringify(d.metadata) : ''}`);
+        }
+        const head = `${prefix}${eStatus ? ` (${eStatus})` : ''}${eMsg ? `: ${eMsg}` : ''}`;
+        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
+        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
+        const resObj = {
+          summary: head,
+          violations,
+          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
+          grpcCode: Number.isFinite(Number(eo.code)) ? Number(eo.code) : null,
+        };
+        if (quotaMetric) resObj.quotaMetric = quotaMetric;
+        return resObj;
+      }
+      if (Array.isArray(parsed)) {
+        let grpcCode = null;
+        let topMsg = '';
+        let resetAtMs = 0;
+        let quotaMetric = '';
+        const innerEnv = (parsed[0] == null && Array.isArray(parsed[1]) && typeof parsed[1][0] === 'number' && parsed[1][0] > 0 && parsed[1][0] < 20)
+          ? parsed[1]
+          : null;
+        const rootEnv = innerEnv || parsed;
+        if (typeof rootEnv[0] === 'number' && rootEnv[0] > 0 && rootEnv[0] < 20) grpcCode = rootEnv[0];
+        if (typeof rootEnv[1] === 'string' && rootEnv[1].trim()) topMsg = rootEnv[1].trim();
+        if (innerEnv && typeof innerEnv[2] === 'string' && innerEnv[2].trim()) {
+          const reasonOrMetric = innerEnv[2].trim();
+          if (reasonOrMetric !== topMsg && !reasonOrMetric.startsWith('type.googleapis.com/')) {
+            const isMetric = /TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|quota|token_count|request_count/i.test(reasonOrMetric);
+            if (isMetric) quotaMetric = reasonOrMetric;
+            addViolation(isMetric ? 'quotaMetric' : 'reason', reasonOrMetric);
+          }
+        }
+        const walkJspb = (node, depth = 0) => {
+          if (!Array.isArray(node) || depth > 10 || violations.length >= 40) return;
+          if (grpcCode === 8 && !resetAtMs && node.length === 1 && typeof node[0] === 'string' && /^1[7-9]\d{8}$/.test(node[0])) {
+            const sec = Number(node[0]);
+            if (sec >= 1700000000 && sec <= 2200000000) {
+              resetAtMs = sec * 1000;
+              addViolation('resetAt', new Date(resetAtMs).toISOString());
+              return;
+            }
+          }
+          if (
+            node.length === 2
+            && (node[0] === null || (typeof node[0] === 'string' && !node[0].startsWith('type.googleapis.com/')))
+            && typeof node[1] === 'string'
+          ) {
+            const left = node[0];
+            const right = node[1].trim();
+            if (!quotaMetric && typeof left === 'string' && /^quota[_]?metric$/i.test(left.trim()) && right) {
+              quotaMetric = right;
+            }
+            const rightOk = right.length >= 4 || (typeof left === 'string' && left.trim().length >= 1 && right.length >= 1);
+            if (rightOk && right !== topMsg && !right.startsWith('type.googleapis.com/')) {
+              addViolation(left, right);
+              return;
+            }
+          }
+          for (const child of node) {
+            if (Array.isArray(child)) walkJspb(child, depth + 1);
+          }
+        };
+        walkJspb(parsed, 0);
+        const codeTag = grpcCode && GRPC_NAMES[grpcCode] ? GRPC_NAMES[grpcCode] : (grpcCode != null ? `code ${grpcCode}` : '');
+        const head = `${prefix}${codeTag ? ` (${codeTag})` : ''}${topMsg ? `: ${topMsg}` : ''}`;
+        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
+        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
+        const resObj = {
+          summary: head,
+          violations,
+          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
+          grpcCode,
+        };
+        if (quotaMetric) resObj.quotaMetric = quotaMetric;
+        if (resetAtMs > 0) resObj.resetAtMs = resetAtMs;
+        return resObj;
+      }
+    } catch (_) {}
+    const stripped = /<html|<!doctype/i.test(clean)
+      ? clean.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      : clean.replace(/\s+/g, ' ').trim();
+    const snippet = stripped.slice(0, 500);
+    const head = snippet ? `${prefix}: ${snippet}` : prefix;
+    return { summary: head, violations: [], formatted: head, grpcCode: null };
+  }
+
+  function getRecentRpcHttpErrorDetail(err, maxAgeMs = 15000) {
+    try {
+      const rec = state._lastRpcHttpError;
+      if (!rec || !rec.parsed || !rec.parsed.formatted) return '';
+      if ((Date.now() - (Number(rec.ts) || 0)) > maxAgeMs) return '';
+      let errSt = Number(err?.status || 0);
+      if (!(errSt >= 400)) {
+        const rawErrStr = String(err?.message || err?.details || '');
+        const mSt = rawErrStr.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
+        if (mSt) errSt = Number(mSt[1]) || 0;
+      }
+      if (errSt >= 400 && rec.status && errSt !== rec.status) return '';
+      return rec.parsed.formatted;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function extractErrBlob(err) {
+    if (!err) return '';
+    if (typeof err === 'string') return err;
+    const parts = [];
+    if (err.details != null) parts.push(typeof err.details === 'string' ? err.details : JSON.stringify(err.details));
+    if (err.message != null) {
+      const msgStr = String(err.message);
+      if (!parts.includes(msgStr)) parts.push(msgStr);
+    }
+    if (!parts.length) {
+      try { parts.push(JSON.stringify(err)); } catch (_) { parts.push(String(err)); }
+    }
+    const base = parts.join(' ').trim();
+    const explicitGeneric = !base
+      || /Http response at 400 or 500 level|RPC stream error|Service unavailable|^RPC error \d+:?\s*$/i.test(base);
+    let errSt = Number(err?.status || 0);
+    if (!(errSt >= 400)) {
+      const mSt = base.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
+      if (mSt) errSt = Number(mSt[1]) || 0;
+    }
+    const shortHttpErr = errSt >= 400
+      && base.length < 48
+      && !/TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|INVALID_ARGUMENT|NOT_FOUND/i.test(base);
+    if (explicitGeneric || shortHttpErr) {
+      const rich = getRecentRpcHttpErrorDetail(err);
+      if (rich && !base.includes(rich.slice(0, 40))) {
+        return base ? `${rich}\n(${base})` : rich;
+      }
+    }
+    return base;
+  }
+
+  function classifyRateLimitErr(err) {
+    if (!err) return null;
+    const msg = extractErrBlob(err);
+    const isRl = Boolean(
+      err.isRateLimit || err.status === 429 || err.code === 8
+      || /\b429\b|RESOURCE_EXHAUSTED|resource has been exhausted|quota|rate.?limit|too many/i.test(msg)
+    );
+    if (!isRl) return null;
+    if (
+      /TokensPer.*PerDay|TokensPerDay|tokens?\s+per\s+(?:user\s+per\s+)?day|per_day.*token|token.*per_day|\bTPD\b/i.test(msg)
+      || (/(?:usage|daily)\s+limit\s+for\s+this\s+model|reached\s+your\s+usage\s+limit/i.test(msg) && /resets?\s+in\s+(?:[1-9]\d*)\s*hour/i.test(msg))
+    ) {
+      return {
+        kind: 'TPD',
+        retryable: false,
+        title: 'Daily Token Limit Exceeded (TPD)',
+        detail: 'Daily token quota per user/project/model exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
+      };
+    }
+    if (/RequestsPer.*PerDay|RequestsPerDay|requests?\s+per\s+(?:user\s+per\s+)?day|PerDay|\bRPD\b/i.test(msg)) {
+      return {
+        kind: 'RPD',
+        retryable: false,
+        title: 'Daily Request Limit Exceeded (RPD)',
+        detail: 'Daily request quota exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
+      };
+    }
+    if (/spend.*(?:limit|rate|quota)|10[- ]minute/i.test(msg)) {
+      return {
+        kind: 'SPEND',
+        retryable: true,
+        title: 'Spend-Based Rate Limit (429)',
+        detail: 'Rolling 10-minute spend-based rate limit reached. Wait briefly or reduce context/output size.',
+      };
+    }
+    if (/ImagesPerMinute|images?\s+per\s+minute|\bIPM\b/i.test(msg)) {
+      return {
+        kind: 'IPM',
+        retryable: true,
+        title: 'Images Per Minute Limit (IPM)',
+        detail: 'Image generation per-minute rate limit exceeded (rolling 60s window).',
+      };
+    }
+    if (/TokensPer.*Minute|TokensPerMinute|tokens?\s+per\s+minute|input_token_count|\bTPM\b/i.test(msg)) {
+      return {
+        kind: 'TPM',
+        retryable: true,
+        title: 'Tokens Per Minute Limit (TPM)',
+        detail: 'Input tokens per-minute rate limit exceeded (rolling 60s window). Wait briefly or shorten prompt/context.',
+      };
+    }
+    if (/RequestsPer.*Minute|RequestsPerMinute|requests?\s+per\s+minute|\bRPM\b/i.test(msg)) {
+      return {
+        kind: 'RPM',
+        retryable: true,
+        title: 'Requests Per Minute Limit (RPM)',
+        detail: 'Requests per-minute rate limit exceeded (rolling 60s window). Wait briefly before retrying.',
+      };
+    }
+    return {
+      kind: 'RATE_LIMIT',
+      retryable: true,
+      title: 'Rate Limit / Quota Exceeded (429)',
+      detail: 'API rate limit or quota exceeded (429 RESOURCE_EXHAUSTED).',
+    };
+  }
+
   function isRateLimitErr(err) {
-    if (!err) return false;
-    if (err.isRateLimit || err.status === 429 || err.code === 8) return true;
-    const msg = String(err.details || err.message || err || '');
-    return /\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit|too many/i.test(msg);
+    return Boolean(classifyRateLimitErr(err));
   }
 
   function parseSapisidCookies(cookieStr) {
@@ -3660,8 +4596,10 @@
         const rawText = await res.text();
         const parsed = parseJsonWireRaw(rawText);
         const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
-        const num = Number(val);
-        if (Number.isFinite(num) && num >= 0) return Math.round(num);
+        if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
+          const num = Number(val);
+          if (Number.isFinite(num) && num > 0) return Math.round(num);
+        }
       } catch (_) {}
     }
     return null;
@@ -3692,9 +4630,9 @@
         const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
         try {
           const val = await state.countTokensFn(caller, chunk, mProto, {});
-          if (val !== null && val !== undefined && val !== '') {
+          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
             const num = Number(val);
-            if (Number.isFinite(num) && num >= 0) return Math.round(num);
+            if (Number.isFinite(num) && num > 0) return Math.round(num);
           }
         } catch (err) {
           if (isRateLimitErr(err)) {
@@ -3781,9 +4719,10 @@
         ? prefMr
         : (getDefaultMediaResolutionForModel(mid) || 3);
       const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => resolvedMr });
-      const num = Number(val);
       delete att._countErr;
-      if (!Number.isFinite(num) || num < 0) return null;
+      if (val === null || val === undefined || val === '' || typeof val === 'boolean' || Array.isArray(val)) return null;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num <= 0) return null;
       return Math.round(num);
     } catch (err) {
       if (isRateLimitErr(err)) {
@@ -3867,6 +4806,12 @@
     getModelDisplayName,
     getEffectiveThinkingLevel,
     setThinkingLevelForModel,
+    normalizeThinkingLevelForModel,
+    parseRpcErrorPayload,
+    getRecentRpcHttpErrorDetail,
+    extractErrBlob,
+    classifyRateLimitErr,
+    startWaaWarmupMonitor,
     getDefaultMediaResolutionForModel,
     getEffectiveMediaResolution,
     buildSafetySettings,
@@ -3892,10 +4837,14 @@
     findAiStudioDriveTemplateMeta,
     findAiStudioDriveFolderId,
     saveDrivePromptFile,
+    validateSliceForGeneration,
     runGeneration,
     runGenerationCore,
     stopGeneration,
     rerunTurn,
+    continueMaxTokensTurn,
+    deepCloneJson,
+    normalizeSysPart,
     probeSessionReady,
     streamRawGenerateContent,
     base64ToBlob,

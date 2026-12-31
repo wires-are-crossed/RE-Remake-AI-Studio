@@ -4,6 +4,51 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Thought Step Strip Extension (`core/modules/14_ext_thought_strip.js`, default OFF `enableThoughtStrip`)**:
+  - Compact `<= 28px` 1-line jump trail below the thought header extracting heading and standalone bold step markers (skipping fenced code blocks, bounded to 80 KB / 24 steps), with active `k/N` meta, edge gradient fades, overflow `‹`/`›` arrows, shared `ResizeObserver`, and `abGroupId` suppression.
+- **Conversation Compaction Extension (`core/modules/15_ext_compact.js`, default OFF `enableCompact`)**:
+  - Added `/compact [keep=2]` slash command and per-turn `Compact up to this turn` overflow action (live `findIndex` resolution, zero direct core references).
+  - Added `#__zero_portal` Tokyo Night Storm streaming preview/edit modal with token-savings estimate, summarizer model selector, optional focus input, `AbortController` cancel (`Cancelled`/`Blocked`/`Error` disables Apply until manually edited or regenerated), `MAX_TOKENS` warning banner, and `try/catch` apply/fork error banners.
+  - Supports two non-destructive actions: `Apply & Hide Above` (marks originals `hidden` with `compactedIntoId`/`preCompactHidden`, inserts `role: 'model'` summary card with `.zs-compact-badge` + `Restore compacted turns` bar) and `Open in New Clean Chat` (keeps original chat untouched, carries over kept/shielded turns).
+- **Shared Compaction Integrity Helpers (`core/modules/00_core.js`)**:
+  - Added pure `Z.compactLinks` (`getLiveSummaryIds`, `isCompactedIntoLiveSummary`, `syncSummaryCounts`, `healOrphanedCompactedRefs`, `detachCompactedSource`, `restoreCompactedGroup`, `remapCompactionLinks`) plus decoupled `turn:rendered` event.
+- **Manual `MAX_TOKENS` Continuation (`core/modules/03_rpc_engine.js`, `06_turn_cards.js`, `01_css_themes.js`)**:
+  - Recorded `finishReason` on model turns, set status tone to `wait` on `finishReason === 2`, and added manual `.zs-block-notice.is-max-tokens-card` (`Continue` + dismiss via `Z.rpc.continueMaxTokensTurn()`).
+- **Code Execution Tool, `diff`/`output*` Highlighting, Thinking Timer & Error Actions (`02`/`03`/`04`/`06`/`07a`/`07d`/`08`/`09`/`10`)**:
+  - Added official `Code Execution` tool toggle and `/tools code`, `diff`/`output`/`output-error` code-card highlighting, live thinking elapsed duration timer, and Error card `Copy error` / `Retry` buttons.
+- **GFM Tables, Autolinks, Nested Lists & Pure-Client Export (`04_markdown.js`, `09_export_import.js`, `07d_cli_shell_ui.js`)**:
+  - Added multi-backtick inline code spans, escaped pipes, outer-pipeless GFM tables with column alignments, default-ON clickable autolinks/bare URLs (ReDoS-safe linear matching, code/math excluded), and indentation-stack nested lists with `<ol start="N">` continuity.
+  - Added `/export [md|md-backup|txt|html|zip|all-zip|pdf]` 6-option format picker, `Sessions` `e export` shortcut, plain-text and printable HTML export (`@media print` pagination inside `.code-block` and `table`), and `#__zero_portal` zip options modal.
+- **Local Prompt File Resync (`core/modules/02_idb_store.js`, `07d_cli_shell_ui.js`)**:
+  - Added `getKvImmediate`/`deleteKvImmediate` (`prompt_sync:` prefix, excluded from storage overview and atomically cleared on delete) and 1-click Chromium `showOpenFilePicker` `Link file` / `Resync` / `Unlink` controls with non-Chromium `Load file...` fallback.
+- **2-Depth Turn Action Overflow Menu (`06_turn_cards.js`, `01_css_themes.js`, `00_core.js`)**:
+  - Streamlined turn hover bars to `[Copy · Edit · Hide · (Rerun on latest turn only) · Delete · ···]` with dynamic `syncPrimaryRerunStates()` and a singleton `#__zero_portal` `.zs-turn-more-menu` (`Rerun` on earlier turns, `Branch chat`, `Lock / Unlock` with `ICONS.lock`/`ICONS.lockOpen`, `Hide this & all above`, `Bookmark`, and extension actions).
+- **Command Reference & Footer `/? help` (`docs/COMMANDS.md`, `07d_cli_shell_ui.js`)**:
+  - Added concise English-only [docs/COMMANDS.md](docs/COMMANDS.md), `/?` alias for `/help`, `/help <command>` filter, and clickable bottom-left `/? help` footer chip alongside `/ commands` and `tab next tab`.
+- **Extension Unit Test Suite (`tests/test_extensions.mjs`)**:
+  - Added dedicated Node unit tests for built-in default-OFF extensions `14_ext_thought_strip.js` and `15_ext_compact.js`.
+
+### Changed
+- **Prompt-Meta `Think:` & Footer/Composer Cleanup (`07d_cli_shell_ui.js`, `07a_workspace_controller.js`, `07c_context_manager.js`, `01_css_themes.js`)**:
+  - Moved `Think:` into `.cli-pm-right` beside `Model:` (plain-text button, `XHigh` short label with full tooltip, narrow hint hide), removed duplicate bottom-right `fbModelRightBtn` (`.cli-fb-right` now shows `tokens · ● Ready`), moved `collapseCode` and `hideThoughts` out of the composer into `Settings -> Workspace` and `Context Manager`, shortened `>25K` paste label to `TXT`, clarified `Hide` tooltips (`In context — click to hide` / `Hidden from context — click to show`), and enabled immediate `Tab` / `Shift+Tab` tab cycling when the composer is focused and empty.
+- **RPC Hardening & Serialization Safety (`03_rpc_engine.js`, `06_turn_cards.js`, `07c_context_manager.js`, `09_export_import.js`)**:
+  - Added `XHIGH` thinking-level wire mapping (`cfg[16] = [1, null, null, "XHIGH"]`), passive `fetch`/`XHR` HTTP `>=400` JSPB error parsing with `429 TPD/RPD` classification, Attempt 0+ `deepCloneJson` and `normalizeSysPart`, default `stopSequences` clearing in `streamRawGenerateContent` (opt-in `preserveStopSequences`), abortable WAA 403 retry backoff, and serialization-only leading `user` anchor (`[Compacted conversation history]`) for leading `role: 'model'` compact summaries (mirrored in Drive `.prompt` export).
+  - Hardened `rerunTurn`, `hideAboveFrom`, `syncTurnContextStates`, `eyeBtn`/`shieldBtn`, single/bulk delete, `Reset filters`, `branchChatFrom`, `duplicateChat`, and `md-backup`/ZIP round-trip with `Z.compactLinks`.
+- **Readable Standalone `.md` Export Default (`09_export_import.js`)**:
+  - Standalone `/export md` now emits readable Markdown (skipping hidden turns/attachments and metadata comments); lossless backup stays in `/export md-backup` and `.zip`.
+- **Version Bump (`core/header.js`, `07a_workspace_controller.js`)**: Bumped version to `0.3.0`.
+
+### Fixed
+- **Token Cache `0 tok` Poisoning & Refresh (`03_rpc_engine.js`, `10_tokens_context.js`)**: Rejected `null`/`undefined`/boolean/array/`<= 0` token counts before caching in `tokcache_v1`, purged legacy poisoned entries via `parsePositiveTokenCount()`, and fixed `rpc:generating` listener unpacking `{ generating }`.
+- **Legacy Stream Width Stuck Left (`02_idb_store.js`, `01_css_themes.js`, `07d_cli_shell_ui.js`)**: Added one-time `migratedCliStreamWidthV1` migration (`1000` -> `1800` / `100%`) and centered `.zs-chat-column` via `margin: 0 auto;`.
+- **WAA Background-Tab Warmup Recovery (`03_rpc_engine.js`)**: Paused warmup while hidden, added post-cap focus-return recovery, fixed `probeSessionReady()` `modelsInFlight` typo, and fixed `onBgRecover()` `state.isGenerating`.
+- **Prompts Editor & Modal Focus Guards (`07d_cli_shell_ui.js`, `02_idb_store.js`)**: Fixed `prDelBtn` ghost-delete bug, added explicit `'text/markdown'` MIME grouping and first-click `forcePick` on `showOpenFilePicker`, added `ensureDbHandle()` lightweight IDB reopen, fixed footer `/ commands` click-bubbling close + subbar `/new`, and guarded global `Tab`/`Escape` shortcuts inside `[role="dialog"][aria-modal="true"]`, `.zs-ctx-backdrop`, `.zs-lightbox-backdrop`, and `.zs-opdf-backdrop`.
+
+---
+
 ## [0.1.0] - 2026-12-24 (Initial Public Release)
 
 ### Added

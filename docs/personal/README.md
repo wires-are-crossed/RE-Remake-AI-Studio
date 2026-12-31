@@ -3,7 +3,9 @@
 Differences from `main` (both **OFF by default** under `Settings → Extensions`; uses the same `@name` / `@namespace`, replacing `main` in place):
 
 - **Google Multi-Account Switcher (`/u/N/`)** (`core/modules/12_ext_account_switcher.js`) — topbar `/u/N/` slot picker, `/u` command, and 30s one-shot workspace reopen.
-- **A|B Dual Generation** (`core/modules/13_ext_dual_gen.js`) — `x2` parallel side-by-side generation and winner picker.
+- **A|B Dual Generation** (`core/modules/13_ext_dual_gen.js`) — `A|B` parallel side-by-side generation, winner picker, and full-width collapse with `Compare A|B` toggle.
+
+See [Commands & Shortcuts](../COMMANDS.md) for slash commands and keyboard shortcuts shared with `main`.
 
 ## Install
 

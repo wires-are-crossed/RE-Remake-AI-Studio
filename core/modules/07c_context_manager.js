@@ -123,14 +123,31 @@
       onClick: () => {
         resetBtn.blur();
         const msgs = Z.db.getActiveMessages?.() || [];
+        const liveSummaryIds = Z.compactLinks?.getLiveSummaryIds?.(msgs) || new Set();
         let changed = false;
         let touchedAttOrCode = false;
+        let touchedCompact = false;
         for (const m of msgs) {
           if (!m) continue;
-          if (m.hidden || m.shielded || typeof m.thoughtHidden === 'boolean') changed = true;
-          delete m.hidden;
-          delete m.shielded;
-          delete m.thoughtHidden;
+          const isLiveCompSrc = Boolean(Z.compactLinks?.isCompactedIntoLiveSummary?.(m, liveSummaryIds));
+          if (isLiveCompSrc) {
+            if (!m.hidden) {
+              m.hidden = true;
+              changed = true;
+            }
+            continue;
+          } else {
+            if (m.compactedIntoId) {
+              delete m.compactedIntoId;
+              delete m.preCompactHidden;
+              changed = true;
+              touchedCompact = true;
+            }
+            if (m.hidden || m.shielded || typeof m.thoughtHidden === 'boolean') changed = true;
+            delete m.hidden;
+            delete m.shielded;
+            delete m.thoughtHidden;
+          }
           if (Array.isArray(m.omittedCodeBlocks) && m.omittedCodeBlocks.length) {
             delete m.omittedCodeBlocks;
             changed = true;
@@ -147,6 +164,8 @@
             }
           }
         }
+        Z.compactLinks?.syncSummaryCounts?.(msgs);
+        syncCtxGlobalToggles();
         ctxSearchQuery = '';
         ctxRoleFilter = 'all';
         ctxCaseSensitive = false;
@@ -157,6 +176,7 @@
           Z.db.markChatDirty(chat.id);
           if (touchedAttOrCode) C.renderChatMessages();
           else Z.turns?.syncTurnContextStates?.();
+          if (touchedCompact) Z.emit('compact:changed', { chatId: chat.id });
           Z.tokens?.scheduleTokenRefresh?.(true);
         }
         renderList();
@@ -183,8 +203,43 @@
       onClick: closeModal,
     }, makeSvg(ICONS.close, 18));
 
+    const syncCtxGlobalToggles = () => {
+      const p = Z.db?.store?.prefs || {};
+      collapseCodeToggleBtn.classList.toggle('is-active', Boolean(p.collapseAllCode));
+      collapseCodeToggleBtn.title = p.collapseAllCode
+        ? 'Code blocks collapsed — click to expand all'
+        : 'Collapse all code blocks across this chat';
+      hideThoughtsToggleBtn.classList.toggle('is-active', Boolean(p.hideThoughtsCtx));
+      hideThoughtsToggleBtn.title = p.hideThoughtsCtx
+        ? 'Unprotected thoughts excluded from context — click to include'
+        : 'Exclude all unprotected model thoughts from AI context';
+    };
+    const collapseCodeToggleBtn = h('button', {
+      type: 'button',
+      className: 'zs-ctx-pill-btn',
+      textContent: 'Collapse code',
+      onClick: () => {
+        collapseCodeToggleBtn.blur();
+        Z.tokens?.applyCollapseAllCode?.(!Z.db?.store?.prefs?.collapseAllCode);
+        syncCtxGlobalToggles();
+        renderList();
+      },
+    });
+    const hideThoughtsToggleBtn = h('button', {
+      type: 'button',
+      className: 'zs-ctx-pill-btn',
+      textContent: 'Hide thoughts',
+      onClick: () => {
+        hideThoughtsToggleBtn.blur();
+        Z.tokens?.applyHideThoughtsToggle?.(!Z.db?.store?.prefs?.hideThoughtsCtx);
+        syncCtxGlobalToggles();
+        renderList();
+      },
+    });
+    syncCtxGlobalToggles();
+
     const hdr = h('div', { className: 'zs-ctx-hdr' },
-      h('div', { className: 'zs-ctx-hdr-actions' }, recalcBtn, resetBtn, delModeBtn),
+      h('div', { className: 'zs-ctx-hdr-actions' }, recalcBtn, resetBtn, collapseCodeToggleBtn, hideThoughtsToggleBtn, delModeBtn),
       closeBtn
     );
 
@@ -372,13 +427,18 @@
         if (removed > 0) {
           msgs.length = 0;
           msgs.push(...kept);
+          const healRes = Z.compactLinks?.healOrphanedCompactedRefs?.(msgs);
           chat.messageCount = msgs.length;
           Z.db.markChatDirty(chat.id);
+          if (healRes?.healedCount > 0) Z.emit('compact:changed', { chatId: chat.id });
           C.renderChatMessages();
           C.renderChatsList();
           Z.tokens?.scheduleTokenRefresh?.(true);
           C.renderStatus();
-          Z.io?.showToast?.(`Deleted ${removed} message${removed === 1 ? '' : 's'}`);
+          const healNote = healRes?.healedCount > 0
+            ? ` · restored ${healRes.healedCount} compacted turn${healRes.healedCount === 1 ? '' : 's'}`
+            : '';
+          Z.io?.showToast?.(`Deleted ${removed} message${removed === 1 ? '' : 's'}${healNote}`);
         }
         selectedDeleteIds.clear();
         lastAnchorTurnId = null;
@@ -775,32 +835,39 @@
           const shieldB = h('button', {
             type: 'button',
             className: `zs-ctx-icon-btn is-shield${m.shielded ? ' is-active' : ''}`,
-            title: m.shielded ? 'Remove Shield' : 'Protect with Shield',
+            title: m.shielded ? 'Unlock (allow "Hide above")' : 'Lock (protect from "Hide above")',
             onClick: (e) => {
               e.stopPropagation();
               shieldB.blur();
               m.shielded = !m.shielded;
-              if (m.shielded) m.hidden = false;
+              let detached = false;
+              if (m.shielded) {
+                m.hidden = false;
+                detached = Boolean(Z.compactLinks?.detachCompactedSource?.(m, Z.db.getActiveMessages?.() || []));
+              }
               Z.db.markChatDirty(liveChat.id);
               Z.turns?.syncTurnContextStates?.();
+              if (detached) Z.emit('compact:changed', { chatId: liveChat.id });
               renderList();
             },
-          }, makeSvg(ICONS.shield, 15));
+          }, makeSvg(m.shielded ? ICONS.lock : ICONS.lockOpen, 15));
 
           const eyeB = h('button', {
             type: 'button',
             className: `zs-ctx-icon-btn is-eye${m.hidden ? ' is-active' : ''}`,
-            title: m.shielded ? 'Protected by Shield' : (m.hidden ? 'Include in AI context' : 'Exclude from AI context'),
+            title: m.shielded ? 'Locked (protected) — unlock first' : (m.hidden ? 'Hidden from context — click to show' : 'In context — click to hide'),
             onClick: (e) => {
               e.stopPropagation();
               eyeB.blur();
               if (m.shielded) {
-                Z.io?.showToast?.('Message is protected by Shield — remove Shield first');
+                Z.io?.showToast?.('Message is locked (protected) — unlock first');
                 return;
               }
               m.hidden = !m.hidden;
+              const detached = !m.hidden && Boolean(Z.compactLinks?.detachCompactedSource?.(m, Z.db.getActiveMessages?.() || []));
               Z.db.markChatDirty(liveChat.id);
               Z.turns?.syncTurnContextStates?.();
+              if (detached) Z.emit('compact:changed', { chatId: liveChat.id });
               renderList();
             },
           }, makeSvg(m.hidden ? ICONS.eyeOff : ICONS.eye, 15));
@@ -808,7 +875,7 @@
           const eyeUpB = h('button', {
             type: 'button',
             className: 'zs-ctx-icon-btn is-eyeup',
-            title: 'Hide this turn & all above (respects Shield)',
+            title: 'Hide this turn & all above (respects Lock)',
             onClick: (e) => {
               e.stopPropagation();
               eyeUpB.blur();

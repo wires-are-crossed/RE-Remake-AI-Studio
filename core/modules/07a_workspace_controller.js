@@ -671,7 +671,7 @@
     const sel = Z.uiRefs.thinkLevelSelect;
     const prefs = Z.db.store.prefs;
     const meta = Z.rpc?.getModelMeta?.(prefs.modelId);
-    const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+    const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High', 7: 'Extra High (XHIGH)' };
     const levels = Array.isArray(meta?.thinkingLevels) ? meta.thinkingLevels : [];
 
     if (!levels.length) {
@@ -682,7 +682,7 @@
 
     sel.disabled = false;
     const ordered = [...levels].sort((a, b) => {
-      const order = { 6: 0, 4: 1, 1: 2, 2: 3, 3: 4, 5: 5 };
+      const order = { 6: 0, 4: 1, 1: 2, 2: 3, 3: 4, 5: 5, 7: 6 };
       return (order[a] ?? 99) - (order[b] ?? 99);
     });
 
@@ -706,6 +706,7 @@
     const isGemma = /^models\/gemma/i.test(String(prefs.modelId || ''));
     const searchOn = !isGemma && Boolean(prefs.useGoogleSearch);
     const urlOn = Boolean(prefs.useUrlContext);
+    const codeOn = !isGemma && Boolean(prefs.useCodeExecution);
     const drvOn = Boolean(prefs.uploadMediaToDrive);
 
     Z.uiRefs.searchToolCtrl.input.disabled = isGemma;
@@ -716,6 +717,14 @@
 
     Z.uiRefs.urlToolCtrl.input.checked = urlOn;
     Z.uiRefs.urlToolCtrl.row.classList.toggle('is-on', urlOn);
+
+    if (Z.uiRefs.codeExecToolCtrl) {
+      Z.uiRefs.codeExecToolCtrl.input.disabled = isGemma;
+      Z.uiRefs.codeExecToolCtrl.input.checked = codeOn;
+      Z.uiRefs.codeExecToolCtrl.row.classList.toggle('is-disabled', isGemma);
+      Z.uiRefs.codeExecToolCtrl.row.classList.toggle('is-on', codeOn);
+      Z.uiRefs.codeExecToolCtrl.subEl.textContent = isGemma ? 'Unavailable on Gemma' : 'Run Python in Google sandbox';
+    }
 
     if (Z.uiRefs.driveToolCtrl) {
       Z.uiRefs.driveToolCtrl.input.checked = drvOn;
@@ -760,6 +769,7 @@
     }
     if (Z.uiRefs.runSettingsBadges) {
       const chips = [];
+      if (codeOn) chips.push(h('span', { className: 'zs-rs-badge', textContent: 'Code' }));
       if (searchOn) chips.push(h('span', { className: 'zs-rs-badge', textContent: 'Search' }));
       if (urlOn) chips.push(h('span', { className: 'zs-rs-badge', textContent: 'URL' }));
       if (drvOn) chips.push(h('span', { className: 'zs-rs-badge', textContent: 'Drive' }));
@@ -1781,7 +1791,7 @@
 
   function getThinkTierKey(lvl) {
     const n = Number(lvl);
-    if (n === 3 || n === 5) return 'high';
+    if (n === 3 || n === 5 || n === 7) return 'high';
     if (n === 2) return 'med';
     if (n === 1 || n === 4) return 'low';
     if (n === 6) return 'off';
@@ -1795,7 +1805,7 @@
       || String(activeModelId || '').replace(/^models\//, '')
       || 'Playground';
     const lvl = Z.rpc?.getEffectiveThinkingLevel?.(activeModelId);
-    const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+    const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High', 7: 'Extra High (XHIGH)' };
     const thinkLabel = (lvl !== null && lvl !== undefined) ? (labels[lvl] || `L${lvl}`) : 'Default';
     const thinkTier = getThinkTierKey(lvl);
     const activeSys = Z.db?.getActiveSystemPrompt?.();
@@ -1819,7 +1829,7 @@
           h('span', { className: 'cli-neo-dom', textContent: 'google-ai-studio' })
         ),
         h('div', { className: 'cli-neo-rule', textContent: '------------------------' }),
-        specRow('App', 'RE-Remake v0.1.0', 'is-cyan'),
+        specRow('App', 'RE-Remake v0.3.0', 'is-cyan'),
         specRow('Model', activeModelName),
         specRow('Thinking', thinkLabel, '', { 'data-think-tier': thinkTier }),
         specRow('System', activeSys?.title || 'None', activeSys?.title ? 'is-cyan' : 'is-muted'),
@@ -2016,25 +2026,7 @@
   }
 
   function syncBottomToggles() {
-    if (!Z.uiRefs) return;
-    const prefs = Z.db?.store?.prefs || {};
-    if (Z.uiRefs.collapseCodeBtn) {
-      const col = Boolean(prefs.collapseAllCode);
-      Z.uiRefs.collapseCodeBtn.classList.toggle('is-active', col);
-      Z.uiRefs.collapseCodeBtn.classList.toggle('active', col);
-      Z.uiRefs.collapseCodeBtn.title = col ? 'Expand all code blocks in this chat' : 'Collapse all code blocks in this chat';
-      const p = Z.uiRefs.collapseCodeBtn.querySelector('path');
-      if (p) p.setAttribute('d', col ? ICONS.codeExpand : ICONS.codeCollapse);
-    }
-    if (Z.uiRefs.hideThoughtsBtn) {
-      const hid = Boolean(prefs.hideThoughtsCtx);
-      Z.uiRefs.hideThoughtsBtn.classList.toggle('is-danger-active', hid);
-      Z.uiRefs.hideThoughtsBtn.title = hid
-        ? 'Unprotected thoughts are excluded from context (click to include)'
-        : 'Exclude all unprotected model thoughts from AI context';
-      const p = Z.uiRefs.hideThoughtsBtn.querySelector('path');
-      if (p) p.setAttribute('d', hid ? ICONS.eyeOff : ICONS.eye);
-    }
+    Z.uiRefs?.syncSettingsTab?.();
   }
 
   function saveActiveDraft(val, immediate = false) {

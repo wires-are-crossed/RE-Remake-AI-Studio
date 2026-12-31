@@ -166,3 +166,13 @@ Verified during Phase 6 implementation and live AI Studio review (`v0.7.0`, 2026
 * **Auto-Discovered Extension Architecture (`core/build.mjs`, `00_core.js`)**:
   * `core/build.mjs` validates the 15 required core modules (`00_core.js`..`11_pdf_tools.js`, with `07` split into `07a_workspace_controller.js`, `07b_media_and_modals.js`, `07c_context_manager.js`, `07d_cli_shell_ui.js`) and automatically appends sorted extra modules (e.g., `12_ext_*.js`, `13_ext_*.js`).
   * Extensions register cleanly without patching core modules via `Z.registerSettingsExtension`, `Z.registerSlashCommand`, `Z.registerTopbarAction`, `Z.registerComposerAction(fn, { slot: 'beforeSend' | 'beforeAttach' })`, `Z.registerTurnAction`, and `Z.registerTurnPairAdapter`. `Z.rpc.runGenerationCore({ createTargets, ... })` provides the reusable streaming transport core for multi-target generation extensions.
+
+### 2.10 Verified `v0.3.0` RPC, Token & Compaction Quirks
+* **`XHIGH` Thinking-Level Wire Mapping (`03_rpc_engine.js`)**:
+  * Verified live on `models/gemini-helium`: `XHIGH` serializes into `cfg[16] = [1, null, null, "XHIGH"]` (internal levels `5` / `7` map to the `"XHIGH"` wire string).
+* **Closure JSPB Ownership Mutation Guard (`03_rpc_engine.js`)**:
+  * On Attempt 0+ (both `runGenerationCore` and `streamRawGenerateContent`), reusing uncloned input arrays across `buildReq(null)` -> `zaFn(req1)` -> `buildReq(tok)` triggers Closure JSPB internal ownership collisions (`Error: L` inside `zaFn`). Deep-clone request inputs (`deepCloneJson`) and filter empty/whitespace-only system parts (`normalizeSysPart`) on every attempt.
+* **`CountTokens` Non-Positive Cache Poisoning Guard (`03_rpc_engine.js`, `10_tokens_context.js`)**:
+  * Reject `null`, `undefined`, empty strings, booleans, arrays, and `<= 0` token counts for non-empty text before writing to `tokcache_v1` so failed internal `countTokensFn` calls fall through to Direct REST instead of poisoning cached token totals with `0`.
+* **Serialization-Only Leading `user` Anchor for Compact Summaries (`03_rpc_engine.js`, `09_export_import.js`)**:
+  * Keeping compaction summary turns stored as `role: 'model'` avoids consecutive `user` turns or bypassed empty-input checks. When a `role: 'model'` compact summary is the first active turn in an outgoing payload, synthesize a leading `user` anchor (`"[Compacted conversation history]"`) only during serialization (and Drive `.prompt` export) so MakerSuite never rejects a leading `model` turn with HTTP 400 and DB/UI state stays unmutated.

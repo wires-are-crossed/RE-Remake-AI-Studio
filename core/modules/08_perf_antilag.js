@@ -1288,7 +1288,7 @@
         if (card._zsIsCompressed && Z.md?.renderCodeCardBody) {
           Z.md.renderCodeCardBody(card, meta.rawText, true);
         } else {
-          Z.md?.renderHighlightedCode?.(meta.codeEl, meta.rawText);
+          Z.md?.renderHighlightedCode?.(meta.codeEl, meta.rawText, card._zsLang || '');
         }
         if (Z.uiState?.activeFind?.query) Z.ui?.reapplyActiveFindOnNode?.(card);
       }
@@ -1695,7 +1695,7 @@
         if (!sl.el) {
           const cls = 'zs-code-slice' + (sl.zone === 'keep' ? ' zs-cb-zone-keep' : (sl.zone === 'omit' ? ' zs-cb-zone-omit' : ''));
           const div = h('div', { className: cls });
-          if (Z.md?.renderHighlightedCode) Z.md.renderHighlightedCode(div, sl.text);
+          if (Z.md?.renderHighlightedCode) Z.md.renderHighlightedCode(div, sl.text, card._zsLang || '');
           else div.textContent = sl.text;
           sl.el = div;
         }

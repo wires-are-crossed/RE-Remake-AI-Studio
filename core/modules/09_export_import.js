@@ -332,6 +332,12 @@
       if (m.edited) turnMeta.edited = true;
       if (m.abGroupId) turnMeta.abGroupId = m.abGroupId;
       if (m.abSide) turnMeta.abSide = m.abSide;
+      if ((m.isCompactSummary || m.compactedIntoId) && m.id) turnMeta.id = m.id;
+      if (m.isCompactSummary) turnMeta.isCompactSummary = true;
+      if (m.compactedIntoId) turnMeta.compactedIntoId = m.compactedIntoId;
+      if (typeof m.preCompactHidden === 'boolean') turnMeta.preCompactHidden = m.preCompactHidden;
+      if (m.compactMeta && typeof m.compactMeta === 'object' && !Array.isArray(m.compactMeta)) turnMeta.compactMeta = m.compactMeta;
+      if (Array.isArray(m.omittedCodeBlocks) && m.omittedCodeBlocks.length) turnMeta.omittedCodeBlocks = m.omittedCodeBlocks;
       if (Array.isArray(m.attachments) && m.attachments.length) {
         turnMeta.attachments = m.attachments.filter(Boolean).map((a) => {
           const out = {
@@ -410,6 +416,12 @@
             edited: Boolean(next.edited),
             abGroupId: next.abGroupId || lastTh.abGroupId || undefined,
             abSide: next.abSide || lastTh.abSide || undefined,
+            origId: next.origId || undefined,
+            isCompactSummary: next.isCompactSummary ? true : undefined,
+            compactedIntoId: next.compactedIntoId || undefined,
+            preCompactHidden: typeof next.preCompactHidden === 'boolean' ? next.preCompactHidden : undefined,
+            compactMeta: next.compactMeta && typeof next.compactMeta === 'object' ? next.compactMeta : undefined,
+            omittedCodeBlocks: Array.isArray(next.omittedCodeBlocks) && next.omittedCodeBlocks.length ? next.omittedCodeBlocks : undefined,
             attachments: Array.isArray(next.attachments) ? next.attachments : undefined,
           });
           i++;
@@ -429,6 +441,12 @@
           edited: Boolean(lastTh.edited),
           abGroupId: lastTh.abGroupId || undefined,
           abSide: lastTh.abSide || undefined,
+          origId: lastTh.origId || undefined,
+          isCompactSummary: lastTh.isCompactSummary ? true : undefined,
+          compactedIntoId: lastTh.compactedIntoId || undefined,
+          preCompactHidden: typeof lastTh.preCompactHidden === 'boolean' ? lastTh.preCompactHidden : undefined,
+          compactMeta: lastTh.compactMeta && typeof lastTh.compactMeta === 'object' ? lastTh.compactMeta : undefined,
+          omittedCodeBlocks: Array.isArray(lastTh.omittedCodeBlocks) && lastTh.omittedCodeBlocks.length ? lastTh.omittedCodeBlocks : undefined,
         });
         continue;
       }
@@ -446,6 +464,12 @@
         edited: cur.edited ? true : undefined,
         abGroupId: cur.abGroupId || undefined,
         abSide: cur.abSide || undefined,
+        origId: cur.origId || undefined,
+        isCompactSummary: cur.isCompactSummary ? true : undefined,
+        compactedIntoId: cur.compactedIntoId || undefined,
+        preCompactHidden: typeof cur.preCompactHidden === 'boolean' ? cur.preCompactHidden : undefined,
+        compactMeta: cur.compactMeta && typeof cur.compactMeta === 'object' ? cur.compactMeta : undefined,
+        omittedCodeBlocks: Array.isArray(cur.omittedCodeBlocks) && cur.omittedCodeBlocks.length ? cur.omittedCodeBlocks : undefined,
         attachments: Array.isArray(cur.attachments) ? cur.attachments : undefined,
       });
     }
@@ -569,6 +593,12 @@
           edited: Boolean(cur.meta.edited),
           abGroupId: cur.meta.abGroupId || undefined,
           abSide: cur.meta.abSide || undefined,
+          origId: cur.meta.id || undefined,
+          isCompactSummary: cur.meta.isCompactSummary ? true : undefined,
+          compactedIntoId: cur.meta.compactedIntoId || undefined,
+          preCompactHidden: typeof cur.meta.preCompactHidden === 'boolean' ? cur.meta.preCompactHidden : undefined,
+          compactMeta: cur.meta.compactMeta && typeof cur.meta.compactMeta === 'object' ? cur.meta.compactMeta : undefined,
+          omittedCodeBlocks: Array.isArray(cur.meta.omittedCodeBlocks) && cur.meta.omittedCodeBlocks.length ? cur.meta.omittedCodeBlocks : undefined,
           attachments: Array.isArray(cur.meta.attachments) ? cur.meta.attachments : null,
         });
       }
@@ -697,16 +727,579 @@
   }
 
   // ---------- Local chat and prompt operations (Zero-Site IndexedDB only) ----------
-  async function exportChatMarkdown(chatId) {
+  // ---------- Pure-client readable export helpers (MD / TXT / printable HTML) ----------
+  function fallbackFindClosingBackticks(str, openIdx) {
+    const len = str.length;
+    if (openIdx < 0 || openIdx >= len || str[openIdx] !== '`') return null;
+    let tickLen = 0;
+    while (openIdx + tickLen < len && str[openIdx + tickLen] === '`') tickLen++;
+    let k = openIdx + tickLen;
+    while (k < len) {
+      if (str[k] === '\n') return null;
+      if (str[k] === '`') {
+        let run = 0;
+        while (k + run < len && str[k + run] === '`') run++;
+        if (run === tickLen) return { openLen: tickLen, contentStart: openIdx + tickLen, contentEnd: k, end: k + run };
+        k += run;
+        continue;
+      }
+      k++;
+    }
+    return null;
+  }
+
+  function fallbackSplitTableRow(rawLine) {
+    const s = String(rawLine ?? '').trim();
+    if (!s) return [];
+    const rawCells = [];
+    let buf = '';
+    let endedOnDelim = false;
+    let i = 0;
+    while (i < s.length) {
+      if (s[i] === '`') {
+        const span = fallbackFindClosingBackticks(s, i);
+        if (span) { buf += s.slice(i, span.end); i = span.end; endedOnDelim = false; continue; }
+        let run = 0;
+        while (i + run < s.length && s[i + run] === '`') run++;
+        buf += s.slice(i, i + run); i += run; endedOnDelim = false; continue;
+      }
+      if (s[i] === '\\') {
+        let bs = 0;
+        while (i + bs < s.length && s[i + bs] === '\\') bs++;
+        if (s[i + bs] === '|') {
+          buf += '\\'.repeat(Math.floor(bs / 2));
+          if (bs % 2 === 1) { buf += '|'; i += bs + 1; endedOnDelim = false; }
+          else { i += bs; }
+          continue;
+        }
+        buf += '\\'.repeat(bs); i += bs; endedOnDelim = false; continue;
+      }
+      if (s[i] === '|') { rawCells.push(buf); buf = ''; endedOnDelim = true; i++; continue; }
+      buf += s[i]; endedOnDelim = false; i++;
+    }
+    rawCells.push(buf);
+    if (s.startsWith('|')) rawCells.shift();
+    if (endedOnDelim && rawCells.length > 0 && rawCells[rawCells.length - 1] === '') rawCells.pop();
+    return rawCells.map(c => c.trim());
+  }
+
+  function mdHasTablePipe(rawLine) {
+    if (Z.md?.hasUnescapedTablePipe) return Z.md.hasUnescapedTablePipe(rawLine);
+    const s = String(rawLine ?? '').trim();
+    if (!s || !s.includes('|')) return false;
+    let i = 0;
+    while (i < s.length) {
+      if (s[i] === '`') {
+        const span = fallbackFindClosingBackticks(s, i);
+        if (span) { i = span.end; continue; }
+        while (i < s.length && s[i] === '`') i++;
+        continue;
+      }
+      if (s[i] === '\\') {
+        let bs = 0;
+        while (i + bs < s.length && s[i + bs] === '\\') bs++;
+        if (s[i + bs] === '|') {
+          if (bs % 2 === 0) return true;
+          i += bs + 1;
+          continue;
+        }
+        i += bs;
+        continue;
+      }
+      if (s[i] === '|') return true;
+      i++;
+    }
+    return false;
+  }
+
+  function mdSplitTableRow(rawLine) {
+    return Z.md?.splitTableRow ? Z.md.splitTableRow(rawLine) : fallbackSplitTableRow(rawLine);
+  }
+
+  function mdIsTableSep(rawLine) {
+    if (Z.md?.isTableSeparatorRow) return Z.md.isTableSeparatorRow(rawLine);
+    const trimmed = String(rawLine ?? '').trim();
+    if (!mdHasTablePipe(trimmed)) return false;
+    const cells = mdSplitTableRow(trimmed);
+    return cells.length >= 1 && cells.every(c => /^:?-{1,}:?$/.test(c));
+  }
+
+  function mdTableAligns(rawLine) {
+    if (Z.md?.parseTableAlignments) return Z.md.parseTableAlignments(rawLine);
+    if (!mdIsTableSep(rawLine)) return [];
+    return mdSplitTableRow(rawLine).map(c => {
+      const l = c.startsWith(':');
+      const r = c.endsWith(':');
+      if (l && r) return 'center';
+      if (r) return 'right';
+      if (l) return 'left';
+      return '';
+    });
+  }
+
+  function mdFindBackticks(str, openIdx) {
+    return Z.md?.findClosingBackticks ? Z.md.findClosingBackticks(str, openIdx) : fallbackFindClosingBackticks(str, openIdx);
+  }
+
+  function unwrapCodeInner(rawInner) {
+    if (rawInner.length >= 2 && rawInner[0] === ' ' && rawInner[rawInner.length - 1] === ' ' && /[^ ]/.test(rawInner)) {
+      return rawInner.slice(1, -1);
+    }
+    return rawInner;
+  }
+
+  function protectInlineCode(text, transformCode) {
+    const tokens = [];
+    let out = '';
+    let i = 0;
+    const src = String(text ?? '');
+    while (i < src.length) {
+      if (src[i] === '`') {
+        const span = mdFindBackticks(src, i);
+        if (span) {
+          const inner = unwrapCodeInner(src.slice(span.contentStart, span.contentEnd));
+          const key = `\u0000CODE${tokens.length}\u0000`;
+          tokens.push(transformCode(inner));
+          out += key;
+          i = span.end;
+          continue;
+        }
+        let run = 0;
+        while (i + run < src.length && src[i + run] === '`') run++;
+        out += src.slice(i, i + run);
+        i += run;
+        continue;
+      }
+      out += src[i];
+      i++;
+    }
+    return { text: out, tokens };
+  }
+
+  function restoreTokens(text, prefix, tokens) {
+    if (!tokens.length) return text;
+    return text.replace(new RegExp(`\u0000${prefix}(\\d+)\u0000`, 'g'), (_, idx) => tokens[Number(idx)] ?? '');
+  }
+
+  function buildReadableChatMarkdown(chat, msgs, opts = {}) {
+    const title = String(chat?.title || '').trim() || 'Untitled';
+    const list = Array.isArray(msgs) ? msgs : [];
+    const sysPrompt = Z.db?.getActiveSystemPrompt?.(chat) || null;
+    const chunks = [];
+    if (!opts?.omitTitle) chunks.push(`# ${title}\n\n`);
+
+    if (sysPrompt && (String(sysPrompt.text || '').trim() || String(sysPrompt.title || '').trim())) {
+      const sysTitle = String(sysPrompt.title || '').trim() || 'Untitled';
+      const sysBody = closeUnclosedFencesFast(String(sysPrompt.text || '').replace(/\r\n?/g, '\n')).trimEnd();
+      chunks.push(`## System Instructions (${sysTitle})\n\n`);
+      if (sysBody) chunks.push(`${sysBody}\n\n`);
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m || m.hidden === true) continue;
+      const role = m.role === 'model' ? 'model' : 'user';
+      const label = role === 'model'
+        ? (m.modelName ? `Model (${m.modelName})` : 'Model')
+        : 'User';
+      chunks.push(`## ${label}\n\n`);
+
+      const visAtts = Array.isArray(m.attachments) ? m.attachments.filter(a => a && !a.hidden) : [];
+      if (visAtts.length) {
+        const notes = visAtts.map((a) => {
+          const nm = String(a.name || 'file').trim() || 'file';
+          const kind = String(a.kind || 'file').trim() || 'file';
+          const pages = Number(a.pageCount) > 0 ? `, ${Math.round(Number(a.pageCount))} pages` : '';
+          return `- [Attached: ${nm} (${kind}${pages})]`;
+        });
+        chunks.push(`${notes.join('\n')}\n\n`);
+      }
+
+      const bodyStr = closeUnclosedFencesFast(String(m.text || '').replace(/\r\n?/g, '\n')).trimEnd();
+      if (bodyStr) chunks.push(`${bodyStr}\n\n`);
+    }
+
+    return chunks.join('').trimEnd() + '\n';
+  }
+
+  function stripInlineMarkdownPlain(line) {
+    const prot = protectInlineCode(line, (inner) => inner);
+    let s = prot.text;
+    s = s.replace(/!\[([^\]]*)\]\((?:https?:\/\/|data:|#)[^)]*\)/g, '$1');
+    s = s.replace(/\[([^\]]+)\]\((?:https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, '$1');
+    s = s.replace(/\*\*([^*\n]+?)\*\*/g, '$1');
+    s = s.replace(/(^|[^\w])__([^_\n]+?)__(?=$|[^\w])/g, '$1$2');
+    s = s.replace(/\*([^*\n]+?)\*/g, '$1');
+    s = s.replace(/(^|[^\w])_([^_\n]+?)_(?=$|[^\w])/g, '$1$2');
+    s = s.replace(/~~([^~\n]+?)~~/g, '$1');
+    s = s.replace(/==([^=\n]+?)==/g, '$1');
+    return restoreTokens(s, 'CODE', prot.tokens);
+  }
+
+  function stripMarkdownToPlainText(md) {
+    const src = String(md || '').replace(/\r\n?/g, '\n');
+    const lines = src.split('\n');
+    const out = [];
+    let fenceCh = '';
+    let fenceLen = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const fm = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        const seq = fm[1];
+        if (!fenceCh) {
+          fenceCh = seq[0];
+          fenceLen = seq.length;
+          continue;
+        }
+        if (seq[0] === fenceCh && seq.length >= fenceLen && !(fm[2] || '').trim()) {
+          fenceCh = '';
+          fenceLen = 0;
+          continue;
+        }
+      }
+      if (fenceCh) {
+        out.push(line);
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) { out.push(''); continue; }
+      if (/^<!--.*-->$/.test(trimmed)) continue;
+      if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) { out.push('--------'); continue; }
+      if (mdIsTableSep(trimmed)) continue;
+      if (mdHasTablePipe(trimmed) && (trimmed.startsWith('|') || (i + 1 < lines.length && mdIsTableSep(lines[i + 1])) || (i > 0 && mdIsTableSep(lines[i - 1])))) {
+        const cells = mdSplitTableRow(trimmed).map(stripInlineMarkdownPlain);
+        out.push(cells.join(' | '));
+        continue;
+      }
+
+      let cur = line.replace(/^ {0,3}#{1,6}\s+/, '');
+      cur = cur.replace(/^ {0,3}>\s?/, '');
+      out.push(stripInlineMarkdownPlain(cur));
+    }
+
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function escapeExportHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function trimExportBareUrl(raw) {
+    let url = String(raw || '');
+    while (url.length > 0) {
+      const last = url[url.length - 1];
+      if (/[.,;:!?]/.test(last)) {
+        url = url.slice(0, -1);
+        continue;
+      }
+      if (last === ')' || last === ']' || last === '}') {
+        const openCh = last === ')' ? '(' : (last === ']' ? '[' : '{');
+        let opens = 0;
+        let closes = 0;
+        for (let i = 0; i < url.length; i++) {
+          if (url[i] === openCh) opens++;
+          else if (url[i] === last) closes++;
+        }
+        if (closes > opens) {
+          url = url.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    const schemeEnd = url.indexOf('://');
+    if (schemeEnd === -1 || url.length <= schemeEnd + 3) return '';
+    return url;
+  }
+
+  function formatInlineExportHtml(text) {
+    const prot = protectInlineCode(text, (inner) => `<code class="inline-code">${escapeExportHtml(inner)}</code>`);
+    let s = prot.text;
+    const linkTokens = [];
+    const stashLink = (href, label) => {
+      const key = `\u0000LINK${linkTokens.length}\u0000`;
+      linkTokens.push(`<a href="${escapeExportHtml(href)}">${escapeExportHtml(label)}</a>`);
+      return key;
+    };
+    s = s.replace(/!\[([^\]]*)\]\((?:<https?:\/\/[^\s<>]+>|https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+|data:[^)\s]+|#[^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/gi, '$1');
+    s = s.replace(/\[([^\]]+)\]\((?:<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/gi, (_, label, angleHref, plainHref) => {
+      return stashLink(angleHref || plainHref, label);
+    });
+    s = s.replace(/<(https?:\/\/[^\s<>]+)>/gi, (_, href) => {
+      return stashLink(href, href);
+    });
+    s = s.replace(/(^|[^A-Za-z0-9_./\\\u0000-])(https?:\/\/[^\s<>\u0000]+)/gi, (full, lead, rawUrl) => {
+      const href = trimExportBareUrl(rawUrl);
+      if (!href) return full;
+      const tail = rawUrl.slice(href.length);
+      return `${lead}${stashLink(href, href)}${tail}`;
+    });
+    s = escapeExportHtml(s);
+    s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^\w])__([^_\n]+?)__(?=$|[^\w])/g, '$1<strong>$2</strong>');
+    s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+    s = s.replace(/(^|[^\w])_([^_\n]+?)_(?=$|[^\w])/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
+    s = s.replace(/==([^=\n]+?)==/g, '<mark>$1</mark>');
+    s = restoreTokens(s, 'LINK', linkTokens);
+    return restoreTokens(s, 'CODE', prot.tokens);
+  }
+
+  function isExportTableBlockLine(trimmed) {
+    if (!trimmed) return true;
+    if (/^#{1,6}\s+/.test(trimmed)) return true;
+    if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) return true;
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) return true;
+    if (/^(?:\$\$|\\\[)/.test(trimmed)) return true;
+    if (trimmed.startsWith('>')) return true;
+    if (!trimmed.startsWith('|') && /^(?:[-*+\u2022]\s+|\d+\.\s+)/.test(trimmed)) return true;
+    return false;
+  }
+
+  function measureExportIndent(raw) {
+    let n = 0;
+    const s = String(raw || '');
+    for (let i = 0; i < s.length; i++) n += s[i] === '\t' ? 2 : 1;
+    return n;
+  }
+
+  function matchExportListLine(line) {
+    const ul = String(line || '').match(/^([ \t]*)[-*+\u2022]\s+(.*)$/);
+    if (ul) return { type: 'ul', indent: measureExportIndent(ul[1]), start: 1, content: ul[2] };
+    const ol = String(line || '').match(/^([ \t]*)(\d+)\.\s+(.*)$/);
+    if (ol) {
+      const parsedStart = Number(ol[2]);
+      const start = Number.isFinite(parsedStart) ? Math.max(0, parsedStart) : 1;
+      return { type: 'ol', indent: measureExportIndent(ol[1]), start, content: ol[3] };
+    }
+    return null;
+  }
+
+  function serializeExportListNode(node) {
+    const open = node.type === 'ol' && node.start !== 1 ? `<ol start="${node.start}">` : `<${node.type}>`;
+    const body = node.items.map((it) => `<li>${it.html}${it.children.map(serializeExportListNode).join('')}</li>`).join('');
+    return `${open}${body}</${node.type}>`;
+  }
+
+  function markdownToExportHtml(mdText, title = 'Export', subtitle = '') {
+    const lines = String(mdText ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) { i++; continue; }
+
+      const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const fChar = fenceMatch[1][0];
+        const fLen = fenceMatch[1].length;
+        const lang = (fenceMatch[2] || '').trim();
+        const codeLines = [];
+        i++;
+        while (i < lines.length) {
+          const closeM = lines[i].match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+          if (closeM && closeM[1][0] === fChar && closeM[1].length >= fLen) { i++; break; }
+          codeLines.push(lines[i]);
+          i++;
+        }
+        const langHdr = lang ? `<div class="code-lang">${escapeExportHtml(lang)}</div>` : '';
+        out.push(`<div class="code-block">${langHdr}<pre><code>${escapeExportHtml(codeLines.join('\n'))}</code></pre></div>`);
+        continue;
+      }
+
+      if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) {
+        out.push('<hr>');
+        i++;
+        continue;
+      }
+
+      const hm = trimmed.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) {
+        const lvl = Math.min(6, Math.max(1, hm[1].length));
+        out.push(`<h${lvl}>${formatInlineExportHtml(hm[2])}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      if (!isExportTableBlockLine(trimmed) && mdHasTablePipe(trimmed) && i + 1 < lines.length && mdIsTableSep(lines[i + 1])) {
+        const tRows = [trimmed];
+        i++;
+        while (i < lines.length) {
+          const cur = lines[i].trim();
+          if (isExportTableBlockLine(cur) || !mdHasTablePipe(cur)) break;
+          tRows.push(cur);
+          i++;
+        }
+        const headerCells = mdSplitTableRow(tRows[0]);
+        const aligns = tRows.length >= 2 && mdIsTableSep(tRows[1]) ? mdTableAligns(tRows[1]) : [];
+        const colCount = Math.max(headerCells.length, aligns.length);
+        const headHtml = headerCells.map((c, idx) => {
+          const st = aligns[idx] ? ` style="text-align:${aligns[idx]};"` : '';
+          return `<th${st}>${formatInlineExportHtml(c)}</th>`;
+        }).join('') + (colCount > headerCells.length ? '<th></th>'.repeat(colCount - headerCells.length) : '');
+        const bodyRows = [];
+        for (let r = 2; r < tRows.length; r++) {
+          if (mdIsTableSep(tRows[r])) continue;
+          const cells = mdSplitTableRow(tRows[r]);
+          const rowCols = Math.max(colCount, cells.length);
+          const tds = [];
+          for (let c = 0; c < rowCols; c++) {
+            const st = aligns[c] ? ` style="text-align:${aligns[c]};"` : '';
+            tds.push(`<td${st}>${formatInlineExportHtml(c < cells.length ? cells[c] : '')}</td>`);
+          }
+          bodyRows.push(`<tr>${tds.join('')}</tr>`);
+        }
+        const bodyHtml = bodyRows.length ? `<tbody>${bodyRows.join('')}</tbody>` : '';
+        out.push(`<div class="table-wrap"><table><thead><tr>${headHtml}</tr></thead>${bodyHtml}</table></div>`);
+        continue;
+      }
+
+      if (trimmed.startsWith('>')) {
+        const qLines = [];
+        while (i < lines.length && lines[i].trim().startsWith('>')) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i++;
+        }
+        out.push(`<blockquote>${qLines.map(formatInlineExportHtml).join('<br>')}</blockquote>`);
+        continue;
+      }
+
+      const firstList = matchExportListLine(line);
+      if (firstList) {
+        const roots = [];
+        const stack = [];
+        while (i < lines.length) {
+          const item = matchExportListLine(lines[i]);
+          if (!item) break;
+          while (stack.length) {
+            const top = stack[stack.length - 1];
+            if (top.indent > item.indent || (top.indent === item.indent && top.type !== item.type)) {
+              stack.pop();
+            } else {
+              break;
+            }
+          }
+          if (!stack.length) {
+            const node = { type: item.type, indent: item.indent, start: item.start, items: [] };
+            roots.push(node);
+            stack.push(node);
+          } else if (item.indent > stack[stack.length - 1].indent) {
+            const parentTop = stack[stack.length - 1];
+            const node = { type: item.type, indent: item.indent, start: item.start, items: [] };
+            if (parentTop.items.length) {
+              parentTop.items[parentTop.items.length - 1].children.push(node);
+            } else {
+              roots.push(node);
+            }
+            stack.push(node);
+          }
+          stack[stack.length - 1].items.push({ html: formatInlineExportHtml(item.content), children: [] });
+          i++;
+        }
+        out.push(roots.map(serializeExportListNode).join(''));
+        continue;
+      }
+
+      const pLines = [];
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (!cur || /^(#{1,6}\s+|`{3,}|~{3,}|>|[-*+\u2022]\s+|\d+\.\s+|(?:---|\*\*\*|___)\s*$)/.test(cur)) break;
+        if (mdHasTablePipe(cur) && i + 1 < lines.length && mdIsTableSep(lines[i + 1])) break;
+        pLines.push(cur);
+        i++;
+      }
+      if (pLines.length) {
+        out.push(`<p>${pLines.map(formatInlineExportHtml).join('<br>')}</p>`);
+      }
+    }
+
+    const subHtml = subtitle ? `<div class="doc-sub">${escapeExportHtml(subtitle)}</div>` : '';
+    const css = [
+      'body{font-family:"Segoe UI",Inter,Arial,sans-serif;font-size:10.5pt;color:#1e293b;background:#fff;max-width:860px;margin:24px auto;padding:0 16px;line-height:1.55;}',
+      '.doc-head{border-bottom:2px solid #0f766e;padding-bottom:10px;margin-bottom:18px;}',
+      '.doc-head h1{margin:0;font-size:18pt;color:#0f172a;}',
+      '.doc-sub{font-size:9pt;color:#64748b;margin-top:4px;}',
+      'h1{font-size:16pt;margin:18px 0 8px;color:#0f172a;}',
+      'h2{font-size:13pt;margin:16px 0 6px;padding-top:8px;border-top:1px solid #e2e8f0;color:#0f172a;}',
+      'h3{font-size:11.5pt;margin:12px 0 5px;color:#0f172a;}',
+      'h4,h5,h6{font-size:10.5pt;margin:10px 0 4px;color:#1e293b;}',
+      'p{margin:0 0 8px;}',
+      'ul,ol{margin:6px 0 10px 24px;padding:0;}',
+      'li{margin:2px 0;}',
+      'li > ul,li > ol{margin:3px 0 4px 18px;}',
+      'blockquote{margin:10px 0;padding:8px 12px;border-left:4px solid #0284c7;background:#f8fafc;color:#334155;}',
+      'hr{border:none;border-top:1px solid #cbd5e1;margin:14px 0;}',
+      'a{color:#0284c7;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere;}',
+      '.inline-code{font-family:Consolas,"SFMono-Regular",Menlo,monospace;background:#f1f5f9;padding:1px 4px;border-radius:3px;font-size:0.9em;}',
+      '.code-block{background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:9px 12px;margin:10px 0;overflow-x:auto;}',
+      '.code-lang{font-size:8pt;color:#64748b;margin-bottom:4px;font-family:Consolas,monospace;}',
+      '.code-block pre{margin:0;font-family:Consolas,"SFMono-Regular",Menlo,monospace;font-size:9pt;white-space:pre-wrap;word-break:break-word;color:#0f172a;}',
+      '.table-wrap{overflow-x:auto;margin:10px 0;}',
+      'table{width:100%;border-collapse:collapse;font-size:9.5pt;}',
+      'th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere;}',
+      'th{background:#f1f5f9;font-weight:700;}',
+      'mark{background:#fef08a;padding:0 2px;border-radius:2px;}',
+      '@media print{@page{margin:14mm;}body{max-width:none;margin:0;padding:0;font-size:9.5pt;}thead{display:table-header-group;}pre{white-space:pre-wrap;word-break:break-word;}.code-block{overflow:visible;break-inside:auto;}.code-lang{break-after:avoid;}tr,blockquote{break-inside:avoid;}h1,h2,h3,h4,h5,h6{break-after:avoid;}.table-wrap{overflow:visible;}}',
+    ].join('');
+
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeExportHtml(title)}</title><style>${css}</style></head><body><header class="doc-head"><h1>${escapeExportHtml(title)}</h1>${subHtml}</header><main>${out.join('\n')}</main></body></html>`;
+  }
+
+  async function exportChatMarkdown(chatId, opts = {}) {
     await Z.db.initDb();
     await Z.db.flushPendingSaves();
     const chat = Z.db.store.chats.find(c => c.id === chatId);
     if (!chat) return false;
     const msgs = await Z.db.loadChatBody(chatId);
-    const md = buildChatMarkdown(chat, msgs);
+    const isBackup = Boolean(opts?.backup);
+    const md = isBackup ? buildChatMarkdown(chat, msgs) : buildReadableChatMarkdown(chat, msgs);
     const fname = `${sanitizeFileSlug(chat.title, 'chat')}.md`;
     triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), fname);
-    showToast(`Exported "${chat.title || 'Untitled'}" (${msgs.length} msgs)`);
+    if (isBackup) {
+      showToast(`Exported backup "${chat.title || 'Untitled'}" (${msgs.length} msgs)`);
+    } else {
+      const visCount = msgs.filter(m => m && !m.hidden).length;
+      showToast(`Exported "${chat.title || 'Untitled'}" (${visCount} visible turn(s))`);
+    }
+    return true;
+  }
+
+  async function exportChatText(chatId) {
+    await Z.db.initDb();
+    await Z.db.flushPendingSaves();
+    const chat = Z.db.store.chats.find(c => c.id === chatId);
+    if (!chat) return false;
+    const msgs = await Z.db.loadChatBody(chatId);
+    const plain = stripMarkdownToPlainText(buildReadableChatMarkdown(chat, msgs));
+    const fname = `${sanitizeFileSlug(chat.title, 'chat')}.txt`;
+    triggerBlobDownload(new Blob([plain], { type: 'text/plain;charset=utf-8' }), fname);
+    showToast(`Exported "${chat.title || 'Untitled'}" to ${fname}`);
+    return true;
+  }
+
+  async function exportChatHtml(chatId) {
+    await Z.db.initDb();
+    await Z.db.flushPendingSaves();
+    const chat = Z.db.store.chats.find(c => c.id === chatId);
+    if (!chat) return false;
+    const msgs = await Z.db.loadChatBody(chatId);
+    const title = String(chat.title || '').trim() || 'Untitled';
+    const visCount = msgs.filter(m => m && !m.hidden).length;
+    const subtitle = `Exported ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC \u00b7 ${visCount} visible turn(s)`;
+    const html = markdownToExportHtml(buildReadableChatMarkdown(chat, msgs, { omitTitle: true }), title, subtitle);
+    const fname = `${sanitizeFileSlug(chat.title, 'chat')}.html`;
+    triggerBlobDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), fname);
+    showToast(`Exported "${title}" to ${fname} (open in browser to print/save PDF)`);
     return true;
   }
 
@@ -732,7 +1325,7 @@
     const modalTitle = String(config?.title || 'Export all local chats (.zip)');
     const modalMsg = String(config?.msg || 'Text files are always preserved. Choose which binary attachments to pack into the archive (fetched from local IndexedDB or Google Drive):');
     return new Promise((resolve) => {
-      const host = document.getElementById('__zero_root') || document.body;
+      const host = document.getElementById('__zero_portal') || document.getElementById('__zero_root') || document.body;
       if (!host) {
         resolve({ format: 'zip', includeImages: true, includePdfs: true, includeMedia: true });
         return;
@@ -910,7 +1503,7 @@
         });
     if (!opts) return false;
     if (opts.format === 'md') {
-      return exportChatMarkdown(chatId);
+      return exportChatMarkdown(chatId, { backup: true });
     }
     const zipOpts = {
       includeImages: opts.includeImages !== false,
@@ -928,7 +1521,9 @@
 
   function makeImportedChatRecord(parsed, sortOrderTs) {
     const chatId = uid('chat');
-    const cleanMsgs = (parsed.messages || []).map((m, idx) => {
+    const srcMsgs = parsed.messages || [];
+    const oldIds = srcMsgs.map((m) => m?.origId || m?.id || '');
+    const cleanMsgs = srcMsgs.map((m, idx) => {
       const msg = {
         id: uid('msg'),
         role: m.role === 'model' ? 'model' : 'user',
@@ -945,11 +1540,17 @@
       if (m.edited) msg.edited = true;
       if (m.abGroupId) msg.abGroupId = m.abGroupId;
       if (m.abSide) msg.abSide = m.abSide;
+      if (m.isCompactSummary) msg.isCompactSummary = true;
+      if (m.compactedIntoId) msg.compactedIntoId = String(m.compactedIntoId);
+      if (typeof m.preCompactHidden === 'boolean') msg.preCompactHidden = m.preCompactHidden;
+      if (m.compactMeta && typeof m.compactMeta === 'object' && !Array.isArray(m.compactMeta)) msg.compactMeta = JSON.parse(JSON.stringify(m.compactMeta));
+      if (Array.isArray(m.omittedCodeBlocks) && m.omittedCodeBlocks.length) msg.omittedCodeBlocks = m.omittedCodeBlocks.slice();
       if (Array.isArray(m.attachments) && m.attachments.length) {
         msg.attachments = m.attachments.map(a => ({ ...a }));
       }
       return msg;
     });
+    Z.compactLinks?.remapCompactionLinks?.(cleanMsgs, oldIds);
     const chatMeta = {
       id: chatId,
       title: String(parsed.title || '').trim() || 'Imported chat',
@@ -1600,6 +2201,7 @@
     const origMsgs = await Z.db.loadChatBody(chatId);
     const now = Date.now();
     const newId = uid('chat');
+    const oldIds = (origMsgs || []).map((m) => m?.id || '');
     const clonedMsgs = (origMsgs || []).map((m, idx) => {
       const copy = {
         id: uid('msg'),
@@ -1617,10 +2219,19 @@
       if (m.edited) copy.edited = true;
       if (m.abGroupId) copy.abGroupId = m.abGroupId;
       if (m.abSide) copy.abSide = m.abSide;
+      if (Number(m.finishReason) > 0) copy.finishReason = Number(m.finishReason);
+      if (m.maxTokensDismissed) copy.maxTokensDismissed = true;
+      if (m.isCompactSummary) copy.isCompactSummary = true;
+      if (m.compactedIntoId) copy.compactedIntoId = m.compactedIntoId;
+      if (typeof m.preCompactHidden === 'boolean') copy.preCompactHidden = m.preCompactHidden;
+      if (m.compactMeta && typeof m.compactMeta === 'object' && !Array.isArray(m.compactMeta)) copy.compactMeta = JSON.parse(JSON.stringify(m.compactMeta));
+      if (Array.isArray(m.omittedCodeBlocks) && m.omittedCodeBlocks.length) copy.omittedCodeBlocks = m.omittedCodeBlocks.slice();
+      if (m.promptFeedback) copy.promptFeedback = JSON.parse(JSON.stringify(m.promptFeedback));
       if (m.groundingData) copy.groundingData = JSON.parse(JSON.stringify(m.groundingData));
       if (Array.isArray(m.attachments)) copy.attachments = m.attachments.map(a => ({ ...a }));
       return copy;
     });
+    Z.compactLinks?.remapCompactionLinks?.(clonedMsgs, oldIds);
     const baseTitle = String(orig.title || '').trim() || 'Untitled';
     const dupMeta = {
       id: newId,
@@ -2235,7 +2846,7 @@
       maxOutputTokens: numOr(prefs.maxOutputTokens, numOr(meta?.maxOutTokens, 65536)),
       ...(stopSeqs.length ? { stopSequences: stopSeqs } : {}),
       safetySettings,
-      enableCodeExecution: false,
+      enableCodeExecution: Boolean(prefs.useCodeExecution),
       enableSearchAsATool: Boolean(prefs.useGoogleSearch),
       enableBrowseAsATool: Boolean(prefs.useUrlContext),
       enableAutoFunctionResponse: false,
@@ -2245,10 +2856,12 @@
     let uploadedMediaCount = 0;
     let skippedMediaCount = 0;
     let dirtyAtt = false;
+    let firstActiveMsg = null;
 
     for (let i = 0; i < (msgs || []).length; i++) {
       const m = msgs[i];
       if (!m || m.hidden) continue;
+      const chunkStartLen = chunks.length;
       const role = m.role === 'model' ? 'model' : 'user';
       const textAttBlocks = [];
 
@@ -2300,6 +2913,13 @@
       if (mergedText) {
         chunks.push({ text: mergedText, role });
       }
+      if (!firstActiveMsg && chunks.length > chunkStartLen) {
+        firstActiveMsg = m;
+      }
+    }
+
+    if (chunks.length > 0 && chunks[0].role === 'model' && firstActiveMsg?.isCompactSummary) {
+      chunks.unshift({ text: '[Compacted conversation history]', role: 'user' });
     }
 
     if (dirtyAtt) {
@@ -2536,6 +3156,9 @@
     buildZipBlob,
     readZipEntries,
     buildChatMarkdown,
+    buildReadableChatMarkdown,
+    stripMarkdownToPlainText,
+    markdownToExportHtml,
     parseChatMarkdown,
     parseNativeAiStudioPromptAsync,
     getCurrentNativeDrivePromptId,
@@ -2548,6 +3171,8 @@
     parsePromptsFromMarkdown,
     parsePromptsFromJson,
     exportChatMarkdown,
+    exportChatText,
+    exportChatHtml,
     exportSingleChat,
     buildChatBackupZipBlob,
     exportAllChatsZip,

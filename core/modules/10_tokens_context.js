@@ -334,23 +334,37 @@
     }
   }
 
+  function parsePositiveTokenCount(res) {
+    if (res === null || res === undefined || res === '' || typeof res === 'boolean' || Array.isArray(res)) return null;
+    const n = Number(res);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+  }
+
   function hydrateExactCacheFromDb() {
     if (exactCacheHydrated) return;
     const entries = Z.db?.store?.exactTokEntries;
     if (!Z.db?.store?.ready || !Array.isArray(entries)) return;
     exactCacheHydrated = true;
     let added = 0;
+    let droppedInvalid = 0;
     for (let i = 0; i < entries.length; i++) {
       const pair = entries[i];
       if (!Array.isArray(pair) || pair.length < 2) continue;
       const k = String(pair[0] || '');
-      const v = Number(pair[1]);
-      if (k && Number.isFinite(v) && v >= 0 && !exactCache.has(k)) {
-        const rounded = Math.round(v);
+      const rounded = parsePositiveTokenCount(pair[1]);
+      if (k && rounded !== null && !exactCache.has(k)) {
         exactCache.set(k, rounded);
         indexAnyModelKey(k, rounded);
         added++;
+      } else if (k && rounded === null) {
+        droppedInvalid++;
       }
+    }
+    if (droppedInvalid > 0 && Z.db?.saveKvImmediate) {
+      const MAX_PERSIST = 12000;
+      const all = Array.from(exactCache.entries());
+      const trimmed = all.length > MAX_PERSIST ? all.slice(all.length - MAX_PERSIST) : all;
+      Z.db.saveKvImmediate('tokcache_v1', trimmed);
     }
     if (added > 0) {
       exactResetVer++;
@@ -494,8 +508,8 @@
       Promise.resolve()
         .then(() => Z.rpc?.countTokensExact?.(item.text, item.role, item.modelId))
         .then((res) => {
-          const n = Number(res);
-          if (Number.isFinite(n) && n >= 0) {
+          const n = parsePositiveTokenCount(res);
+          if (n !== null) {
             ctBackoffMs = 20000;
             storeExactCount(item.key, n);
             item.resolve(n);
@@ -680,8 +694,9 @@
     const mid = modelId || Z.db?.store?.prefs?.modelId || '';
     if (att.kind === 'text') {
       const pRaw = enqueueExactCount(formatAttTextRawForTokens(att), 'user', mid, true).then((n) => {
-        if (Number.isFinite(Number(n))) {
-          att.tokenCount = Math.round(Number(n));
+        const val = parsePositiveTokenCount(n);
+        if (val !== null) {
+          att.tokenCount = val;
           att.tokenExact = true;
           scheduleVisualSync();
         }
@@ -689,7 +704,7 @@
       });
       if (att.trimmed && isTextTrimmable(att.text)) {
         return enqueueExactCount(formatAttTextForTokens(att), 'user', mid, true).then((n) => {
-          if (Number.isFinite(Number(n))) scheduleVisualSync();
+          if (parsePositiveTokenCount(n) !== null) scheduleVisualSync();
           return n;
         });
       }
@@ -706,8 +721,8 @@
     const p = Promise.resolve()
       .then(() => Z.rpc?.countMediaTokensExact?.(att, mid))
       .then((n) => {
-        if (Number.isFinite(Number(n)) && Number(n) > 0) {
-          const val = Math.round(Number(n));
+        const val = parsePositiveTokenCount(n);
+        if (val !== null) {
           att.tokenCount = val;
           att.tokenExact = true;
           att.tokenTcSig = cur.tcSig || '';
@@ -1412,7 +1427,7 @@
         if (card._zsIsCompressed || card._zsCodeCtrl || (card._zsRawCode || '').length >= (Z.perf?.CODE_WINDOW_MIN_CHARS || 24000)) {
           Z.md?.renderCodeCardBody?.(card, card._zsRawCode || '', Boolean(card._zsIsCompressed));
         } else {
-          Z.md?.renderHighlightedCode?.(card._zsCodeEl, card._zsRawCode || '');
+          Z.md?.renderHighlightedCode?.(card._zsCodeEl, card._zsRawCode || '', card._zsLang || '');
         }
       }
     }
@@ -1474,7 +1489,8 @@
   Z.on('models:loaded', () => scheduleTokenRefresh(true));
   Z.on('chats:indexed', () => scheduleTokenRefresh(false));
   Z.on('chat:rendered', () => scheduleTokenRefresh(true));
-  Z.on('rpc:generating', (isGen) => {
+  Z.on('rpc:generating', (payload) => {
+    const isGen = (payload && typeof payload === 'object') ? Boolean(payload.generating) : Boolean(payload);
     if (!isGen) {
       pumpQueue();
       scheduleTokenRefresh(true);
@@ -1639,9 +1655,8 @@
           if (item.kind === 'text') {
             const res = await Z.rpc?.countTokensExact?.(item.text, item.role, modelId);
             if (recalcRunSeq !== mySeq) return;
-            const n = Number(res);
-            if (Number.isFinite(n) && n >= 0) {
-              const val = Math.round(n);
+            const val = parsePositiveTokenCount(res);
+            if (val !== null) {
               ctBackoffMs = 20000;
               storeExactCount(item.key, val);
               if (item.onDone) item.onDone(val);
@@ -1650,9 +1665,8 @@
           } else if (item.kind === 'att') {
             const res = await Z.rpc?.countMediaTokensExact?.(item.att, modelId);
             if (recalcRunSeq !== mySeq) return;
-            const n = Number(res);
-            if (Number.isFinite(n) && n > 0) {
-              const val = Math.round(n);
+            const val = parsePositiveTokenCount(res);
+            if (val !== null) {
               ctBackoffMs = 20000;
               item.att.tokenCount = val;
               item.att.tokenExact = true;

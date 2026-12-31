@@ -39,6 +39,7 @@
     monospaceProse: false,
     themeId: 'tokyo-night',
     chatMaxWidthPx: 1800,
+    migratedCliStreamWidthV1: true,
     userFontSizePx: 14,
     modelFontSizePx: 14,
     codeFontSizePx: 13,
@@ -52,6 +53,7 @@
     hideThoughtsCtx: false,
     useGoogleSearch: false,
     useUrlContext: false,
+    useCodeExecution: false,
     uploadMediaToDrive: false,
     driveUploadPdf: true,
     driveUploadVideo: false,
@@ -139,6 +141,7 @@
   };
   const DRAFT_KEY_PREFIX = 'draft:';
   const DRAFT_ATT_KEY_PREFIX = 'draft_att:';
+  const PROMPT_SYNC_KEY_PREFIX = 'prompt_sync:';
   const TOKCACHE_KV_KEY = 'tokcache_v1';
   const DRIVE_MAP_KV_KEY = 'drive_map_v1';
   const SNIPPETS_KV_KEY = 'quick_snippets_v1';
@@ -606,6 +609,7 @@
       store.db = db;
 
       try {
+        if (store.bc && typeof store.bc.close === 'function') store.bc.close();
         store.bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
         store.bc.onmessage = (ev) => onRemoteSync(ev.data);
       } catch (_) {}
@@ -706,11 +710,22 @@
       } else {
         if (prefsRec && prefsRec.value) {
           const prevSafety = prefsRec.value.safetySettings;
+          const needsWidthMigration = !prefsRec.value.migratedCliStreamWidthV1;
           Object.assign(store.prefs, prefsRec.value);
           store.prefs.safetySettings = {
             ...DEFAULT_PREFS.safetySettings,
             ...(prevSafety && typeof prevSafety === 'object' ? prevSafety : {}),
           };
+          if (needsWidthMigration) {
+            store.prefs.migratedCliStreamWidthV1 = true;
+            if (Number(store.prefs.chatMaxWidthPx) === 1000) {
+              store.prefs.chatMaxWidthPx = 1800;
+            }
+            const wtxW = db.transaction(['kv'], 'readwrite');
+            wtxW.objectStore('kv').put({ key: 'prefs', value: { ...store.prefs } });
+            await txDone(wtxW);
+            Z.themes?.saveBootPrefsSync?.(store.prefs);
+          }
         }
         store.prompts = sortDescOrder(prompts);
         if (!store.prefs.migratedLegacyPrompts) {
@@ -808,6 +823,7 @@
       Z.emit('db:ready', store);
       setTimeout(() => warmAllChatBodies(), 80);
     })().catch((err) => {
+      store.initPromise = null;
       Z.emit('rpc:error', 'IndexedDB: ' + String(err?.message || err));
     });
     return store.initPromise;
@@ -1475,8 +1491,10 @@
       store.dirtyPrefs = true;
     }
     if (!store.db) return;
-    const tx = store.db.transaction(['prompts'], 'readwrite');
+    const hasKv = store.db.objectStoreNames?.contains?.('kv');
+    const tx = store.db.transaction(hasKv ? ['prompts', 'kv'] : ['prompts'], 'readwrite');
     tx.objectStore('prompts').delete(promptId);
+    if (hasKv) tx.objectStore('kv').delete(PROMPT_SYNC_KEY_PREFIX + promptId);
     await txDone(tx);
     if (store.dirtyPrefs) await flushPendingSaves();
     notifySync('prompts', promptId);
@@ -1632,13 +1650,56 @@
     return store.prompts.find(p => p.id === sid) || null;
   }
 
+  async function ensureDbHandle() {
+    if (store.db) return store.db;
+    if (store.initPromise) {
+      await store.initPromise;
+      if (store.db) return store.db;
+    }
+    const db = await openDatabase();
+    store.db = db;
+    return db;
+  }
+
   async function saveKvImmediate(key, value) {
-    if (!store.db || !key) return;
+    if (!key) return false;
     try {
-      const tx = store.db.transaction(['kv'], 'readwrite');
+      const db = await ensureDbHandle();
+      if (!db) return false;
+      const tx = db.transaction(['kv'], 'readwrite');
       tx.objectStore('kv').put({ key, value });
       await txDone(tx);
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function getKvImmediate(key) {
+    if (!key) return null;
+    try {
+      const db = await ensureDbHandle();
+      if (!db) return null;
+      const tx = db.transaction(['kv'], 'readonly');
+      const rec = await idbReq(tx.objectStore('kv').get(key));
+      return rec && Object.prototype.hasOwnProperty.call(rec, 'value') ? rec.value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function deleteKvImmediate(key) {
+    if (!key) return false;
+    try {
+      const db = await ensureDbHandle();
+      if (!db) return false;
+      const tx = db.transaction(['kv'], 'readwrite');
+      tx.objectStore('kv').delete(key);
+      await txDone(tx);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   async function computeSha256Hex(blobOrBuf) {
@@ -2044,7 +2105,7 @@
     let otherKvBytes = 0;
     for (const kv of kvItems) {
       const k = String(kv?.key || '');
-      if (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX)) continue;
+      if (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(DRAFT_ATT_KEY_PREFIX) || k.startsWith(PROMPT_SYNC_KEY_PREFIX)) continue;
       const sz = jsonByteLen(kv);
       if (k === TOKCACHE_KV_KEY) tokCacheBytes += sz;
       else otherKvBytes += sz;
@@ -2164,6 +2225,8 @@
     getDraftAttachments,
     setDraftAttachments,
     saveKvImmediate,
+    getKvImmediate,
+    deleteKvImmediate,
     computeSha256Hex,
     blobToBase64,
     saveMediaBlob,

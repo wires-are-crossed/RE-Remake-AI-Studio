@@ -70,18 +70,18 @@
 
   const SLASH_COMMANDS = [
     { cmd: '/new', arg: '', desc: 'Start a new local session' },
-    { cmd: '/sessions', arg: '[source]', desc: 'Open Sessions tab (all, local, linked, drive, pinned)' },
-    { cmd: '/model', arg: '[query]', desc: 'Open model picker or switch model' },
-    { cmd: '/think', arg: '[off|min|low|med|high|xhigh]', desc: 'Set thinking level for active model' },
-    { cmd: '/temp', arg: '<0..2|auto>', desc: 'Set temperature or reset to model default' },
-    { cmd: '/sys', arg: '[name|none]', desc: 'Open Prompts tab or select system prompt' },
+    { cmd: '/sessions', arg: '[all|local|linked|drive|pinned]', desc: 'Open Sessions tab with optional source filter' },
+    { cmd: '/model', arg: '[query]', desc: 'Open model picker or switch by name/ID substring' },
+    { cmd: '/think', arg: '[off|min|low|med|high|xhigh]', desc: 'Set thinking level for the active model' },
+    { cmd: '/temp', arg: '<0..2|auto>', desc: 'Set temperature (e.g. 0.4) or reset to model default' },
+    { cmd: '/sys', arg: '[name|none]', desc: 'Open Prompts tab, select prompt by title, or clear' },
     { cmd: '/drive', arg: '[push|pull|open|browse]', desc: 'Sync active session with AI Studio Drive' },
-    { cmd: '/export', arg: '[md|zip|pdf]', desc: 'Export active chat or open Chat-to-PDF' },
-    { cmd: '/tools', arg: '[search|url|drive]', desc: 'Jump to Tools or toggle a tool' },
+    { cmd: '/export', arg: '[md|md-backup|txt|html|zip|all-zip|pdf]', desc: 'Export session (opens format picker when empty)' },
+    { cmd: '/tools', arg: '[search|url|code|drive]', desc: 'Jump to Tools or toggle a specific tool' },
     { cmd: '/settings', arg: '', desc: 'Open Settings tab' },
     { cmd: '/ready', arg: '', desc: 'Verify AI Studio session & refresh models', aliases: ['/status'] },
     { cmd: '/exit', arg: '', desc: 'Return to native Google AI Studio', aliases: ['/ais'] },
-    { cmd: '/help', arg: '', desc: 'Show shortcuts and slash commands' },
+    { cmd: '/help', arg: '[command]', desc: 'Show commands & shortcuts (filter optional)', aliases: ['/?'] },
   ];
 
   function getAllSlashCommands() {
@@ -141,6 +141,7 @@
 
   function openCliPicker({ title, placeholder = 'Filter...', note = '', items = [], initialFilter = '', onSelect }) {
     closeActivePicker();
+    Z.turns?.closeActiveTurnMoreMenu?.();
     const host = cachedPortalEl || document.getElementById('__zero_portal') || document.getElementById('__zero_root') || document.body;
     if (!host) return null;
 
@@ -250,6 +251,207 @@
       if (filterInput) filterInput.focus?.();
     });
     return backdrop;
+  }
+
+  function openExportPicker(chat) {
+    if (!chat) {
+      Z.io?.showToast?.('No active session to export');
+      return null;
+    }
+    const label = String(chat.title || '').trim() || 'Untitled';
+    return openCliPicker({
+      title: `Export "${label}"`,
+      placeholder: null,
+      items: [
+        { label: 'Markdown (.md)', sub: 'Readable Markdown, hidden turns skipped', run: () => Z.io?.exportChatMarkdown?.(chat.id) },
+        { label: 'Plain Text (.txt)', sub: 'Readable text, hidden turns skipped', run: () => Z.io?.exportChatText?.(chat.id) },
+        { label: 'Printable HTML (.html)', sub: 'Light theme with @media print CSS', run: () => Z.io?.exportChatHtml?.(chat.id) },
+        { label: 'Single Chat Backup (.zip)', sub: 'Lossless backup (.md + media, keeps hidden turns)', run: () => Z.io?.exportSingleChat?.(chat.id) },
+        { label: 'All Chats Backup (.zip)', sub: 'Full local workspace backup (lossless)', run: () => Z.io?.exportAllChatsZip?.() },
+        { label: 'Optical Chat-to-PDF', sub: 'High-density grayscale PDF', run: () => C.openOpticalPdfModal?.(chat.id) },
+      ],
+    });
+  }
+
+  const PROMPT_SYNC_KV_PREFIX = 'prompt_sync:';
+  const promptSyncInFlight = new Set();
+
+  function hasFsAccessPicker() {
+    return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
+  }
+
+  async function ensureHandleReadPermission(handle) {
+    if (!handle) return false;
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        const cur = await handle.queryPermission({ mode: 'read' });
+        if (cur === 'granted') return true;
+      }
+      if (typeof handle.requestPermission === 'function') {
+        const next = await handle.requestPermission({ mode: 'read' });
+        return next === 'granted';
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function pickLocalPromptFile() {
+    if (hasFsAccessPicker()) {
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          id: 'reremake-prompt-sync',
+          multiple: false,
+          excludeAcceptAllOption: false,
+          types: [{
+            description: 'Prompt text files',
+            accept: {
+              'text/markdown': ['.md', '.markdown'],
+              'text/plain': ['.txt', '.prompt'],
+              'application/json': ['.json'],
+              'application/xml': ['.xml'],
+              'text/yaml': ['.yaml', '.yml'],
+            },
+          }],
+        });
+        if (!handle) return null;
+        const file = await handle.getFile();
+        return { handle, file, persistent: true };
+      } catch (err) {
+        if (err?.name === 'AbortError') return null;
+        throw err;
+      }
+    }
+    return await new Promise((resolve) => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.txt,.md,.markdown,.prompt,.xml,.yaml,.yml,.json';
+      inp.style.display = 'none';
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        inp.remove();
+        resolve(val);
+      };
+      inp.addEventListener('change', () => {
+        const file = inp.files?.[0] || null;
+        finish(file ? { handle: null, file, persistent: false } : null);
+      }, { once: true });
+      inp.addEventListener('cancel', () => finish(null), { once: true });
+      document.body.appendChild(inp);
+      inp.click();
+    });
+  }
+
+  async function syncPromptFromLocalFile(prompt, opts = {}) {
+    if (!prompt || !prompt.id) return { ok: false, reason: 'no-prompt' };
+    if (promptSyncInFlight.has(prompt.id)) return { ok: false, reason: 'busy' };
+    const forcePick = Boolean(opts.forcePick);
+    promptSyncInFlight.add(prompt.id);
+    try {
+      let handle = null;
+      let file = null;
+      let persistent = false;
+
+      if (!forcePick && hasFsAccessPicker()) {
+        handle = await Z.db?.getKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
+        if (handle) {
+          const okPerm = await ensureHandleReadPermission(handle);
+          if (okPerm) {
+            try {
+              file = await handle.getFile();
+              persistent = true;
+            } catch (err) {
+              if (err?.name === 'NotFoundError') {
+                Z.io?.showToast?.(`Linked file "${prompt.syncFileName || handle.name || 'file'}" not found — pick a file to re-link`, 3800);
+              }
+              handle = null;
+              file = null;
+            }
+          } else {
+            Z.io?.showToast?.('File read permission denied — pick file to re-link', 3600);
+            handle = null;
+          }
+        }
+      }
+
+      if (!file) {
+        const picked = await pickLocalPromptFile();
+        if (!picked || !picked.file) return { ok: false, cancelled: true };
+        if (!Z.db?.store?.prompts?.some((x) => x && x.id === prompt.id)) {
+          return { ok: false, reason: 'deleted' };
+        }
+        handle = picked.handle;
+        file = picked.file;
+        persistent = Boolean(picked.persistent && handle);
+        if (persistent) {
+          const saved = await Z.db?.saveKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id, handle);
+          if (saved === false) persistent = false;
+        }
+      }
+
+      const livePrompt = Z.db?.store?.prompts?.find((x) => x && x.id === prompt.id);
+      if (!livePrompt) {
+        return { ok: false, reason: 'deleted' };
+      }
+
+      const rawText = await file.text();
+      const nextText = String(rawText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const prevNorm = String(livePrompt.text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const changed = nextText !== prevNorm;
+      const delta = nextText.length - prevNorm.length;
+      const fileName = String(file.name || livePrompt.syncFileName || 'prompt.txt');
+
+      if (persistent) {
+        livePrompt.syncFileName = fileName;
+        livePrompt.syncUpdatedAt = Date.now();
+      }
+      if (changed) {
+        livePrompt.text = nextText;
+        livePrompt.updatedAt = Date.now();
+      }
+      if (changed || persistent) {
+        await Z.db?.markPromptDirty?.(livePrompt.id, true);
+      }
+      if (changed && uiRefs?.prBodyTa && Z.db?.getActiveSystemPrompt?.()?.id === livePrompt.id) {
+        uiRefs.prBodyTa.value = livePrompt.text;
+      }
+      if (uiRefs?.syncPromptsEditor) uiRefs.syncPromptsEditor();
+      renderPromptsList();
+      uiRefs?.syncCliFooter?.();
+      Z.tokens?.scheduleTokenRefresh?.(true);
+
+      const deltaStr = !changed
+        ? 'unchanged'
+        : `${delta >= 0 ? '+' : ''}${delta} chars`;
+      const verb = persistent ? 'Synced' : 'Loaded';
+      Z.io?.showToast?.(`${verb} "${fileName}" (${deltaStr})`, 2800);
+      return { ok: true, changed, delta, persistent, fileName };
+    } catch (err) {
+      const msg = String(err?.message || err);
+      Z.io?.showToast?.(`Prompt file sync failed: ${msg}`, 3600);
+      return { ok: false, error: msg };
+    } finally {
+      promptSyncInFlight.delete(prompt.id);
+    }
+  }
+
+  async function unlinkPromptLocalFile(prompt) {
+    if (!prompt || !prompt.id) return false;
+    if (promptSyncInFlight.has(prompt.id)) {
+      Z.io?.showToast?.('Wait for local file sync to finish', 2000);
+      return false;
+    }
+    delete prompt.syncFileName;
+    delete prompt.syncUpdatedAt;
+    await Z.db?.deleteKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
+    await Z.db?.markPromptDirty?.(prompt.id, true);
+    uiRefs?.syncPromptsEditor?.();
+    renderPromptsList();
+    Z.io?.showToast?.('Unlinked local file', 2000);
+    return true;
   }
 
   function ensureUiBuilt() {
@@ -615,7 +817,7 @@
     const sessionSubbarEl = h('div', { className: 'cli-session-subbar' },
       h('div', { className: 'cli-ssb-left' }, titleWrap, sbSyncBtn),
       h('div', { className: 'cli-ssb-right' },
-        ...[['/model', '/model'], ['/think', '/think'], ['/drive', '/drive'], ['/exit', '/exit'], ['/help', '/help']].flatMap(([label, cmd], idx) => [
+        ...[['/new', '/new'], ['/model', '/model'], ['/think', '/think'], ['/drive', '/drive'], ['/exit', '/exit'], ['/help', '/help']].flatMap(([label, cmd], idx) => [
           idx > 0 ? h('span', { textContent: '\u00b7' }) : null,
           h('button', {
             type: 'button',
@@ -671,6 +873,7 @@
     const cliSlashPop = h('div', { className: 'cli-slash-pop', role: 'listbox', 'aria-label': 'Slash commands' });
     let slashMatches = [];
     let slashIdx = 0;
+    let preCommandsDraft = null;
 
     const closeSlashPop = () => {
       cliSlashPop.classList.remove('open');
@@ -689,7 +892,10 @@
         closeSlashPop();
         return;
       }
-      slashMatches = getAllSlashCommands().filter((c) => c.cmd.startsWith(token));
+      slashMatches = getAllSlashCommands().filter((c) => (
+        c.cmd.startsWith(token)
+        || (Array.isArray(c.aliases) && c.aliases.some((a) => a.startsWith(token)))
+      ));
       if (!slashMatches.length) {
         closeSlashPop();
         return;
@@ -742,11 +948,17 @@
       });
     };
 
-    const openHelpModal = () => {
+    const openHelpModal = (filterQuery = '') => {
+      const cleanFilter = String(filterQuery || '').trim().replace(/^\/+/, '');
+      const qLow = cleanFilter.toLowerCase();
+      const allCmds = getAllSlashCommands();
+      const exactMatch = qLow
+        ? allCmds.find((c) => c.cmd.slice(1).toLowerCase() === qLow || (Array.isArray(c.aliases) && c.aliases.some((a) => a.slice(1).toLowerCase() === qLow)))
+        : null;
       const items = [
-        ...getAllSlashCommands().map((c) => ({
+        ...allCmds.map((c) => ({
           label: `${c.cmd}${c.arg ? ' ' + c.arg : ''}`,
-          sub: c.desc,
+          sub: c.aliases?.length ? `${c.desc} (alias: ${c.aliases.join(', ')})` : c.desc,
           run: () => {
             if (c.arg && (c.cmd === '/temp' || c.cmd === '/think')) {
               composerTa.value = `${c.cmd} `;
@@ -758,13 +970,18 @@
           },
         })),
         { label: 'Alt+1..4', sub: 'Jump to Current / Sessions / Prompts / Settings', run: () => {} },
-        { label: 'Tab / Shift+Tab', sub: 'Cycle tabs (outside text inputs)', run: () => {} },
+        { label: 'Tab / Shift+Tab', sub: 'Cycle tabs (outside inputs or in empty composer)', run: () => {} },
         { label: 'Ctrl+M', sub: 'Open Model Picker', run: () => openModelPicker() },
         { label: 'Alt+Shift+R', sub: 'Toggle RE-Remake / Google AI Studio', run: () => closeWorkspace() },
       ];
+      const note = exactMatch
+        ? `Usage: ${exactMatch.cmd}${exactMatch.arg ? ' ' + exactMatch.arg : ''} — ${exactMatch.desc}`
+        : 'Tip: Use /help <cmd> or /? to filter. Examples: /think high · /temp auto · /export html · /compact 2 · See docs/COMMANDS.md';
       openCliPicker({
         title: 'Commands & Shortcuts',
         placeholder: 'Filter help...',
+        initialFilter: cleanFilter,
+        note,
         items,
       });
     };
@@ -791,6 +1008,7 @@
     };
 
     const runSlashCommand = async (rawLine) => {
+      preCommandsDraft = null;
       const line = String(rawLine || '').trim();
       if (!line.startsWith('/')) return false;
       const parts = line.split(/\s+/);
@@ -828,14 +1046,15 @@
       if (cmd === '/think') {
         const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
         const levels = Array.isArray(meta?.thinkingLevels) ? meta.thinkingLevels : [];
-        const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
-        const map = { off: 6, none: 6, '6': 6, min: 4, minimal: 4, '4': 4, low: 1, '1': 1, med: 2, medium: 2, '2': 2, high: 3, '3': 3, xhigh: 5, 'extra': 5, '5': 5 };
+        const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High', 7: 'Extra High (XHIGH)' };
+        const map = { off: 6, none: 6, '6': 6, min: 4, minimal: 4, '4': 4, low: 1, '1': 1, med: 2, medium: 2, '2': 2, high: 3, '3': 3, xhigh: 5, 'extra': 5, '5': 5, '7': 7 };
         if (argLow && map[argLow] !== undefined) {
           const target = map[argLow];
           Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, target);
           renderThinkingLevelSelect();
           syncCliFooter();
-          Z.io?.showToast?.(`Thinking: ${labels[target] || target}`);
+          const eff = Z.rpc?.getEffectiveThinkingLevel?.(store.prefs.modelId) ?? target;
+          Z.io?.showToast?.(`Thinking: ${labels[eff] || eff}`);
           return true;
         }
         const items = levels.length
@@ -921,10 +1140,18 @@
       }
       if (cmd === '/export') {
         const activeChat = Z.db.getActiveChat();
+        if (argLow === 'all-zip' || argLow === 'all') { await Z.io?.exportAllChatsZip?.(); return true; }
         if (argLow === 'pdf') { C.openOpticalPdfModal?.(activeChat?.id || null); return true; }
-        if (argLow === 'zip') { await Z.io?.exportAllChatsZip?.(); return true; }
-        if (activeChat) { await Z.io?.exportChatMarkdown?.(activeChat.id); return true; }
-        Z.io?.showToast?.('No active session to export');
+        if (!activeChat) {
+          Z.io?.showToast?.('No active session to export');
+          return true;
+        }
+        if (argLow === 'md' || argLow === 'markdown') { await Z.io?.exportChatMarkdown?.(activeChat.id); return true; }
+        if (argLow === 'md-backup' || argLow === 'backup-md') { await Z.io?.exportChatMarkdown?.(activeChat.id, { backup: true }); return true; }
+        if (argLow === 'txt' || argLow === 'text') { await Z.io?.exportChatText?.(activeChat.id); return true; }
+        if (argLow === 'html') { await Z.io?.exportChatHtml?.(activeChat.id); return true; }
+        if (argLow === 'zip') { await Z.io?.exportSingleChat?.(activeChat.id); return true; }
+        openExportPicker(activeChat);
         return true;
       }
       if (cmd === '/tools') {
@@ -940,6 +1167,13 @@
           Z.db.markPrefsDirty(true);
           syncToolsUi();
           Z.io?.showToast?.(`URL Context: ${store.prefs.useUrlContext ? 'ON' : 'OFF'}`);
+          return true;
+        }
+        if (argLow === 'code' || argLow === 'exec' || argLow === 'codeexec') {
+          store.prefs.useCodeExecution = !Boolean(store.prefs.useCodeExecution);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+          Z.io?.showToast?.(`Code Execution: ${store.prefs.useCodeExecution ? 'ON' : 'OFF'}`);
           return true;
         }
         if (argLow === 'drive') {
@@ -965,8 +1199,8 @@
         closeWorkspace();
         return true;
       }
-      if (cmd === '/help') {
-        openHelpModal();
+      if (cmd === '/help' || cmd === '/?') {
+        openHelpModal(arg);
         return true;
       }
       for (const extCmd of Z.getSlashCommands?.() || []) {
@@ -986,6 +1220,7 @@
       rows: 1,
       placeholder: 'Ask Gemini... (/ commands, drop files)',
       onInput: (e) => {
+        preCommandsDraft = null;
         autoResize(e.target, 18, 210);
         saveActiveDraft(e.target.value, false);
         Z.tokens?.scheduleDraftTokenRefresh?.();
@@ -1044,7 +1279,7 @@
             Z.rpc?.runGeneration?.(null);
             return;
           }
-          if (/^\/[a-z]/i.test(val.trim())) {
+          if (/^\/([a-z]|\?)/i.test(val.trim())) {
             e.preventDefault();
             const cmdLine = val.trim();
             composerTa.value = '';
@@ -1228,21 +1463,6 @@
     }, makeSvg(ICONS.stop, 14), 'Stop');
     const errLine = h('span', { className: 'zs-err-line' });
 
-    const collapseCodeBtn = h('button', {
-      type: 'button',
-      className: 'zs-composer-circle-btn zs-ccode-btn',
-      title: 'Collapse or expand all code blocks in this chat',
-      'aria-label': 'Toggle collapse all code blocks',
-      onClick: () => Z.tokens?.applyCollapseAllCode?.(!store.prefs.collapseAllCode),
-    }, makeSvg(ICONS.codeCollapse, 15));
-    const hideThoughtsBtn = h('button', {
-      type: 'button',
-      className: 'zs-composer-circle-btn zs-hthoughts-btn',
-      title: 'Exclude all unprotected model thoughts from AI context',
-      'aria-label': 'Toggle exclude model thoughts from context',
-      onClick: () => Z.tokens?.applyHideThoughtsToggle?.(!store.prefs.hideThoughtsCtx),
-    }, makeSvg(ICONS.eye, 15));
-
     let addingTurnBusy = false;
     const addTurnHelper = async (role) => {
       if (addingTurnBusy) return;
@@ -1296,7 +1516,7 @@
     const largePasteBtn = h('button', {
       type: 'button',
       className: 'zs-composer-circle-btn zs-paste-mode-btn',
-      textContent: '>25K',
+      textContent: 'TXT',
       'aria-label': 'Toggle auto-convert >25K paste to local text file',
       onClick: () => {
         store.prefs.autoFileLargePaste = !(store.prefs.autoFileLargePaste !== false);
@@ -1318,8 +1538,6 @@
       errLine,
       h('span', { className: 'zs-grow' }),
       h('span', { className: 'cli-prompt-hint', textContent: 'enter send \u00b7 shift+enter newline' }),
-      collapseCodeBtn,
-      hideThoughtsBtn,
       largePasteBtn,
       attachBtn,
       sendBtn,
@@ -1410,24 +1628,28 @@
       title: 'Change model (Ctrl+M)',
       onClick: () => openModelPicker(),
     });
+    const pmThinkBtn = h('button', {
+      type: 'button',
+      className: 'cli-pm-model-btn cli-pm-think-btn',
+      'data-think-tier': 'med',
+      textContent: 'Default',
+      title: 'Change thinking level (/think)',
+      onClick: () => runSlashCommand('/think'),
+    });
     const promptMetaEl = h('div', { className: 'cli-prompt-meta' },
       h('div', { className: 'cli-pm-left' }, pmPathEl, driveSyncBtn),
       h('div', { className: 'cli-pm-right' },
         h('span', { textContent: 'Model:' }),
         pmModelBtn,
-        h('span', { className: 'cli-hk', textContent: 'ctrl+m' }),
-        h('span', { textContent: 'change model' })
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        h('span', { textContent: 'Think:' }),
+        pmThinkBtn,
+        h('span', { className: 'cli-fb-sep cli-pm-hint-part', textContent: '\u00b7' }),
+        h('span', { className: 'cli-hk cli-pm-hint-part', textContent: 'ctrl+m' }),
+        h('span', { className: 'cli-pm-hint-part', textContent: 'change model' })
       )
     );
 
-    const fbThinkBtn = h('button', {
-      type: 'button',
-      className: 'cli-fb-chip cli-fb-think',
-      'data-think-tier': 'med',
-      textContent: 'Think: Default',
-      title: 'Change thinking level (/think)',
-      onClick: () => runSlashCommand('/think'),
-    });
     const fbSysValEl = h('span', { className: 'cli-fb-sys-val', textContent: 'None' });
     const fbSysBtn = h('button', {
       type: 'button',
@@ -1435,13 +1657,6 @@
       title: 'Edit system instructions (Prompts tab)',
       onClick: () => switchTab('prompts'),
     }, 'Sys: ', fbSysValEl);
-    const fbModelRightBtn = h('button', {
-      type: 'button',
-      className: 'cli-fb-chip',
-      textContent: 'Model',
-      title: 'Change model (Ctrl+M)',
-      onClick: () => openModelPicker(),
-    });
     const fbReadyDotEl = h('span', { className: 'cli-ready-dot' });
     const fbReadyLblEl = h('span', { textContent: 'Warming' });
     let readyProbeInFlight = false;
@@ -1487,22 +1702,55 @@
       onClick: () => runReadyProbe(),
     }, fbReadyDotEl, fbReadyLblEl);
     syncReadyChip();
+    const setComposerRaw = (val) => {
+      composerTa.value = val;
+      if (composerTa.dataset?.zsVcActive === '1' && Z.perf?.setTextareaValue) {
+        Z.perf.setTextareaValue(composerTa, val);
+      } else {
+        autoResize(composerTa, 18, 210);
+      }
+    };
+    const restorePreCommandsDraftIfNeeded = () => {
+      if (preCommandsDraft !== null) {
+        const prev = preCommandsDraft;
+        preCommandsDraft = null;
+        if (composerTa.value === '/') setComposerRaw(prev);
+      }
+    };
+    const fbCommandsBtn = h('button', {
+      type: 'button',
+      className: 'cli-fb-chip',
+      textContent: '/ commands',
+      onClick: () => {
+        if (cliSlashPop.classList.contains('open') && composerTa.value === '/') {
+          closeSlashPop();
+          restorePreCommandsDraftIfNeeded();
+          return;
+        }
+        preCommandsDraft = (composerTa.value === '/') ? '' : composerTa.value;
+        setComposerRaw('/');
+        switchTab('current');
+        composerTa.focus?.();
+        renderSlashPop();
+      },
+    });
     const footerBarEl = h('div', { className: 'cli-footer-bar' },
       h('div', { className: 'cli-fb-left' },
-        fbThinkBtn,
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
         fbSysBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        h('button', { type: 'button', className: 'cli-fb-chip', textContent: '/ commands', onClick: () => { composerTa.value = '/'; switchTab('current'); composerTa.focus?.(); renderSlashPop(); } }),
+        fbCommandsBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        h('button', { type: 'button', className: 'cli-fb-chip', textContent: '? help', onClick: () => openHelpModal() }),
+        h('button', {
+          type: 'button',
+          className: 'cli-fb-chip cli-fb-help',
+          title: 'Commands & shortcuts (/help or /?)',
+          onClick: () => openHelpModal(),
+        }, h('span', { className: 'cli-hk', textContent: '/?' }), ' help'),
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        h('button', { type: 'button', className: 'cli-fb-chip', title: 'Next tab (Tab outside text input / Alt+1..4)', onClick: () => cycleTab(1) }, h('span', { className: 'cli-hk', textContent: 'tab' }), ' next tab')
+        h('button', { type: 'button', className: 'cli-fb-chip', title: 'Next tab (Tab outside text input or in empty composer / Alt+1..4)', onClick: () => cycleTab(1) }, h('span', { className: 'cli-hk', textContent: 'tab' }), ' next tab')
       ),
       h('div', { className: 'cli-fb-right' },
         hdrTokBtn,
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        fbModelRightBtn,
         h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
         fbReadyBtn
       )
@@ -1513,12 +1761,14 @@
       const meta = Z.rpc?.getModelMeta?.(mId);
       const mName = meta?.name || String(mId).replace(/^models\//, '') || 'Model';
       pmModelBtn.textContent = mName;
-      fbModelRightBtn.textContent = mName;
       const lvl = Z.rpc?.getEffectiveThinkingLevel?.(mId);
-      const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High' };
+      const labels = Z.rpc?.THINKING_LEVEL_LABELS || { 6: 'None', 4: 'Minimal', 1: 'Low', 2: 'Medium', 3: 'High', 5: 'Extra High', 7: 'Extra High (XHIGH)' };
       const tier = C.getThinkTierKey ? C.getThinkTierKey(lvl) : 'med';
-      fbThinkBtn.textContent = `Think: ${lvl !== null && lvl !== undefined ? (labels[lvl] || `L${lvl}`) : 'Default'}`;
-      fbThinkBtn.dataset.thinkTier = tier;
+      const fullThinkLbl = lvl !== null && lvl !== undefined ? (labels[lvl] || `L${lvl}`) : 'Default';
+      const shortThinkLbl = (fullThinkLbl === 'Extra High (XHIGH)' || fullThinkLbl === 'Extra High') ? 'XHigh' : fullThinkLbl;
+      pmThinkBtn.textContent = shortThinkLbl;
+      pmThinkBtn.dataset.thinkTier = tier;
+      pmThinkBtn.title = `Thinking: ${fullThinkLbl} \u2014 click to change (/think)`;
       const sysP = Z.db.getActiveSystemPrompt?.();
       fbSysValEl.textContent = sysP?.title || 'None';
       syncTopTitleUi();
@@ -1895,6 +2145,13 @@
         else { await Z.io?.pushChatToDrive?.(row.item.id); renderSessionsTable(); }
       }),
       h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('e', 'export', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (!row) return;
+        if (row.kind === 'local') openExportPicker(row.item);
+        else Z.io?.showToast?.('Pull Drive session locally before exporting');
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
       makeKbBtn('tab', 'next tab', () => cycleTab(1)),
       h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
       makeKbBtn('esc', 'back', () => switchTab('current'))
@@ -1966,11 +2223,33 @@
       onClick: async () => {
         const activeSys = Z.db.getActiveSystemPrompt?.();
         if (!activeSys) return;
-        await Z.db.deletePromptRecord?.(activeSys.id);
+        const deleted = await C.deletePromptInteractive?.(activeSys);
+        if (!deleted) return;
         renderPromptsList();
         syncPromptsEditor();
         syncCliFooter();
         Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const prSyncBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn cli-pr-sync-btn',
+      textContent: 'Link file',
+      onClick: async (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await syncPromptFromLocalFile(activeSys, { forcePick: Boolean(e?.shiftKey) || !activeSys.syncFileName });
+      },
+    });
+    const prUnlinkBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn cli-pr-unlink-btn',
+      textContent: 'Unlink',
+      style: 'display:none;',
+      onClick: async () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await unlinkPromptLocalFile(activeSys);
       },
     });
     const prUnsetBtn = h('button', {
@@ -1992,11 +2271,29 @@
     };
     const syncPromptsEditor = () => {
       const activeSys = Z.db.getActiveSystemPrompt?.();
+      const canPersist = hasFsAccessPicker();
       if (activeSys) {
         prTitleIn.disabled = false;
         prBodyTa.disabled = false;
         prDelBtn.disabled = false;
         prUnsetBtn.disabled = false;
+        prSyncBtn.disabled = false;
+        if (canPersist) {
+          if (activeSys.syncFileName) {
+            prSyncBtn.textContent = `Resync \u00b7 ${activeSys.syncFileName}`;
+            const syncedAt = activeSys.syncUpdatedAt ? ` \u00b7 synced ${fmtTime(activeSys.syncUpdatedAt)}` : '';
+            prSyncBtn.title = `Resync from ${activeSys.syncFileName}${syncedAt} (Shift+Click to choose another file)`;
+            prUnlinkBtn.style.display = '';
+          } else {
+            prSyncBtn.textContent = 'Link file';
+            prSyncBtn.title = 'Link a local text file for 1-click resync';
+            prUnlinkBtn.style.display = 'none';
+          }
+        } else {
+          prSyncBtn.textContent = 'Load file...';
+          prSyncBtn.title = 'Load prompt text from a local file (one-shot)';
+          prUnlinkBtn.style.display = 'none';
+        }
         if (document.activeElement !== prTitleIn) prTitleIn.value = String(activeSys.title || '');
         if (document.activeElement !== prBodyTa) prBodyTa.value = String(activeSys.text || '');
         updatePrFoot(activeSys.text);
@@ -2005,6 +2302,10 @@
         prBodyTa.disabled = true;
         prDelBtn.disabled = true;
         prUnsetBtn.disabled = true;
+        prSyncBtn.disabled = true;
+        prSyncBtn.textContent = canPersist ? 'Link file' : 'Load file...';
+        prSyncBtn.title = 'Select or create a system prompt first';
+        prUnlinkBtn.style.display = 'none';
         if (document.activeElement !== prTitleIn) prTitleIn.value = '';
         if (document.activeElement !== prBodyTa) prBodyTa.value = '';
         prMetaEl.textContent = 'No system instruction bound to current session';
@@ -2061,7 +2362,8 @@
           prBodyTa,
           h('div', { className: 'cli-pr-ed-foot' },
             prMetaEl,
-            h('span', { textContent: 'Saved in local IndexedDB (ais_reremake_db_v1)' })
+            h('div', { className: 'cli-pr-sync-wrap' }, prSyncBtn, prUnlinkBtn),
+            h('span', { textContent: 'IDB (ais_reremake_db_v1)' })
           )
         )
       ),
@@ -2323,6 +2625,7 @@
     };
     const searchToolCtrl = makeToolToggle({ icon: ICONS.globe, name: 'Google Search', sub: 'Web grounding & citations', title: 'Grounding with Google Search', prefKey: 'useGoogleSearch' });
     const urlToolCtrl = makeToolToggle({ icon: ICONS.link, name: 'URL Context', sub: 'Fetch links pasted in chat', title: 'Allow model to read URLs mentioned in conversation', prefKey: 'useUrlContext' });
+    const codeExecToolCtrl = makeToolToggle({ icon: ICONS.terminal, name: 'Code Execution', sub: 'Run Python in Google sandbox', title: 'Allow model to write and execute Python code', prefKey: 'useCodeExecution' });
     const driveGearBtn = h('button', {
       type: 'button', className: 'zs-tool-gear', title: 'Configure Drive PDF split settings', 'aria-label': 'Configure Drive PDF split settings',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); C.openDriveSplitSettingsModal?.(); },
@@ -2411,7 +2714,7 @@
 
     const settingsToolsCard = h('div', { className: 'cli-set-card', 'data-section': 'tools' },
       h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Tools' })),
-      h('div', { className: 'zs-tool-list' }, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
+      h('div', { className: 'zs-tool-list' }, codeExecToolCtrl.row, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
     );
 
     const settingsWorkspaceBody = h('div', { style: 'display:flex; flex-direction:column; gap:10px;' });
@@ -2471,7 +2774,7 @@
 
     const syncSettingsTab = () => {
       const p = store.prefs;
-      const curW = Number(p.chatMaxWidthPx) || 1280;
+      const curW = Number(p.chatMaxWidthPx) || 1800;
       const widthValLabel = h('span', { className: 'zs-rs-val-pill', textContent: curW >= 1800 ? '100%' : `${curW}px` });
       const widthRange = h('input', {
         type: 'range', min: '520', max: '1800', step: '20', value: String(curW),
@@ -2497,6 +2800,8 @@
         makeSwitchRow('Remember last system prompt', p.persistLastSystemPrompt !== false, (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }),
         makeSwitchRow('Monospace prose', Boolean(p.monospaceProse), (v) => { p.monospaceProse = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }, { desc: 'Render conversation text in monospace font' }),
         makeSwitchRow('Wrap code lines', p.codeWrapLines !== false, (v) => { p.codeWrapLines = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }),
+        makeSwitchRow('Collapse all code blocks', Boolean(p.collapseAllCode), (v) => { Z.tokens?.applyCollapseAllCode?.(v); syncSettingsTab(); }, { desc: 'Collapse code blocks by default across the active chat' }),
+        makeSwitchRow('Exclude model thoughts from context', Boolean(p.hideThoughtsCtx), (v) => { Z.tokens?.applyHideThoughtsToggle?.(v); syncSettingsTab(); }, { desc: 'Exclude unprotected model thought blocks from AI context' }),
         h('div', { className: 'zs-rs-param-row' },
           h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Stream width' }), widthValLabel),
           h('div', { className: 'zs-rs-range-row' }, widthRange),
@@ -2578,6 +2883,7 @@
 
     const switchTab = (tabId) => {
       const next = CLI_TABS.includes(tabId) ? tabId : 'current';
+      Z.turns?.closeActiveTurnMoreMenu?.();
       Z.uiState.activeTab = next;
       Z.uiState.settingsOpen = next === 'settings';
       closeSlashPop();
@@ -2656,7 +2962,10 @@
       if (bmSelPopEl && !bmSelPopEl.contains(e.target)) closeBmSelPop();
       if (Z.uiState.bookmarksOpen && bookmarksPop && !bookmarksPop.contains(e.target) && !bookmarksBtn.contains(e.target)) closeBookmarksPop();
       if (Z.uiState.snippetsOpen && snippetsPop && !snippetsPop.contains(e.target) && !snippetsBtn.contains(e.target) && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) closeSnippetsPop();
-      if (cliSlashPop.classList.contains('open') && !composerBox.contains(e.target)) closeSlashPop();
+      if (cliSlashPop.classList.contains('open') && !composerBox.contains(e.target) && !fbCommandsBtn.contains(e.target)) {
+        closeSlashPop();
+        restorePreCommandsDraftIfNeeded();
+      }
       if ((C.state.confirmingDeletePromptId || C.state.confirmingDeleteFolderKey) && !e.target?.closest?.('.zs-nav-actions.is-confirming')) {
         const res = C.clearConfirmStates();
         if (res.hadPr) renderPromptsList();
@@ -2735,6 +3044,7 @@
       thinkLevelSelect,
       searchToolCtrl,
       urlToolCtrl,
+      codeExecToolCtrl,
       driveToolCtrl,
       runSettingsCard: settingsRunCard,
       runSettingsBadges,
@@ -2762,8 +3072,6 @@
       stopBtn,
       errLine,
       hdrTokBtn,
-      collapseCodeBtn,
-      hideThoughtsBtn,
       bookmarksBtn,
       bookmarksPop,
       syncBookmarkBadgeUi,
@@ -2780,6 +3088,10 @@
       setSessionsSource,
       syncSessionsTab: renderSessionsTable,
       syncPromptsEditor,
+      prDelBtn,
+      prSyncBtn,
+      prUnlinkBtn,
+      prBodyTa,
       syncSettingsTab,
       syncCliFooter,
       syncReadyChip,
@@ -2865,7 +3177,11 @@
           closeMoveMenu();
           closeDriveSyncMenu();
           closeBookmarksPop();
-          if (cliSlashPop.classList.contains('open')) { closeSlashPop(); return; }
+          if (cliSlashPop.classList.contains('open')) {
+            closeSlashPop();
+            restorePreCommandsDraftIfNeeded();
+            return;
+          }
           if (Z.uiState.snippetsOpen && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop')) {
             closeSnippetsPop(true);
             return;
@@ -2878,7 +3194,7 @@
           }
           const activeEl = document.activeElement;
           const inInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
-          if (!inInput && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop') && Z.uiState.activeTab !== 'current') {
+          if (!inInput && !document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop, .zs-ctx-backdrop, .zs-lightbox-backdrop, .zs-opdf-backdrop, [role="dialog"][aria-modal="true"]') && Z.uiState.activeTab !== 'current') {
             e.preventDefault();
             switchTab('current');
             return;
@@ -2886,13 +3202,14 @@
         }
 
         const active = document.activeElement;
-        const isFormFocus = Boolean(active && (
+        const isEmptyComposer = Boolean(active === composerTa && !String(composerTa?.value || '').length);
+        const isFormFocus = Boolean(active && !isEmptyComposer && (
           active.tagName === 'INPUT' ||
           active.tagName === 'TEXTAREA' ||
           active.tagName === 'SELECT' ||
           active.isContentEditable
         ));
-        const hasModal = Boolean(activePickerBackdrop || document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop'));
+        const hasModal = Boolean(activePickerBackdrop || document.querySelector('.zs-prompt-modal-backdrop, .zs-confirm-backdrop, .zs-ctx-backdrop, .zs-lightbox-backdrop, .zs-opdf-backdrop, [role="dialog"][aria-modal="true"]'));
 
         // Strict focus-guarded Tab tab switching
         if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -2923,6 +3240,15 @@
               e.preventDefault();
               if (row.kind === 'drive') Z.io?.pullDrivePromptById?.(row.item.id).then(() => renderSessionsTable());
               else Z.io?.pushChatToDrive?.(row.item.id).then(() => renderSessionsTable());
+            }
+            return;
+          }
+          if (k.toLowerCase() === 'e') {
+            const row = sessionsVisibleRows[sessionsSelectedIdx];
+            if (row) {
+              e.preventDefault();
+              if (row.kind === 'local') openExportPicker(row.item);
+              else Z.io?.showToast?.('Pull Drive session locally before exporting');
             }
             return;
           }
@@ -3215,6 +3541,9 @@
     closeWorkspace,
     toggleWorkspace,
     openCliPicker,
+    openExportPicker,
+    syncPromptFromLocalFile,
+    unlinkPromptLocalFile,
     switchTab: (t) => uiRefs?.switchTab?.(t),
     cycleTab: (d) => uiRefs?.cycleTab?.(d),
     setSessionsSource: (s) => uiRefs?.setSessionsSource?.(s),
