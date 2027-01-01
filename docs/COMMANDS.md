@@ -30,13 +30,6 @@ Enable under `Settings -> Extensions` before use:
 | Command | Parameters | Description |
 | :--- | :--- | :--- |
 | `/compact` | `[keep=2]` | Summarize older turns keeping the last `N` active turns (`Apply & Hide Above` or `Open in New Clean Chat`) |
-
-## `personal` Branch Extension Slash Commands (default OFF)
-
-Available on the `personal` branch under `Settings -> Extensions`:
-
-| Command | Parameters | Description |
-| :--- | :--- | :--- |
 | `/u` | `[0..4]` | Switch Google multi-account slot (`/u/N/`) with 30s one-shot workspace reopen |
 | `/files` | `[mount \| refresh \| unmount \| status]` | Manage read-only local workspace folder for `@file` context *(alias: `/folder`)* |
 

@@ -420,7 +420,7 @@
 
   const Z = {
     __coreReady: true,
-    version: '0.4.0-personal.3',
+    version: '0.4.0',
     uiRefs: null,
     uiState: {
       workspaceOpen: false,

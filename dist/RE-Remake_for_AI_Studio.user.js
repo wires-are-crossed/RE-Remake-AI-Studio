@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RE-Remake for AI Studio
 // @namespace    RE-Remake-AI-Studio
-// @version      0.4.0-personal.3
+// @version      0.4.0
 // @description  Independent Copilot CLI-style local workspace mode switcher for Google AI Studio — de-bloated, TrustedHTML-safe, and RPC-hardened fork of Remake for AI Studio (upstream v2.0.0).
 // @author       RE-Remake-AI-Studio (based on Remake for AI Studio by WyccStreams / darthalex2014)
 // @copyright    2026, RE-Remake-AI-Studio; upstream Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014
@@ -531,7 +531,7 @@
 
   const Z = {
     __coreReady: true,
-    version: '0.4.0-personal.3',
+    version: '0.4.0',
     uiRefs: null,
     uiState: {
       workspaceOpen: false,
@@ -18308,7 +18308,7 @@
           h('span', { className: 'cli-neo-dom', textContent: 'google-ai-studio' })
         ),
         h('div', { className: 'cli-neo-rule', textContent: '------------------------' }),
-        specRow('App', `RE-Remake v${Z.version || '0.4.0-personal.3'}`, 'is-cyan'),
+        specRow('App', `RE-Remake v${Z.version || '0.4.0'}`, 'is-cyan'),
         specRow('Model', activeModelName),
         specRow('Thinking', thinkLabel, '', { 'data-think-tier': thinkTier }),
         specRow('System', activeSys?.title || 'None', activeSys?.title ? 'is-cyan' : 'is-muted'),

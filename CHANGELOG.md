@@ -4,7 +4,31 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
-## [0.4.0-personal.3] - 2027-01-01 *(personal branch)*
+## [0.4.0] - 2027-01-02
+
+### Changed
+- **Structural RPC Split (`03_rpc_engine.js` -> `03a_rpc_hooks_waa.js`, `03b_rpc_drive_tokens.js`, `03c_rpc_generation.js`)**:
+  - Decomposed the monolithic 5,005-line RPC engine into a strict acyclic DAG (`03a` hooks/models/error classifier/WAA warmup -> `03b` Drive storage & exact token counting -> `03c` chunk parsing & streaming generation engine).
+  - Connected boot-only internal helpers through a one-shot non-enumerable `Z.__rpcBoot` bridge deleted unconditionally inside `03c`'s `finally` block (including early-return exits), keeping `Z.rpc` exports identical (`70` standalone / `75` full-bundle keys) with zero internal leaks.
+  - Pruned dead helpers (`findNsKey`, `extractIncomingImages`).
+- **Structural CLI Shell Split (`07d_cli_shell_ui.js` -> `07d_cli_sessions_tab.js`, `07e_cli_prompts_tab.js`, `07f_cli_settings_tab.js`, `07g_cli_shell_ui.js`)**:
+  - Decomposed the monolithic 3,859-line CLI UI (`ensureUiBuilt()`) into cohesive per-tab modules (`07d` Sessions tab & empty-session lifecycle, `07e` Prompts tab & local file resync, `07f` Settings tab & Copy Diagnostics, `07g` 4-tab shell orchestrator/composer/slash commands/mode switcher) wired via an explicit `uiCtx` contract and a one-shot non-enumerable `Z.uiCtrl._cliTabs` bridge deleted immediately in `07g` before module registration.
+  - Pruned dead call `uiRefs?.closeLeftOverflowMenu?.()` from `closeTransientPopovers()`.
+- **Core Controller & Extension Diet (`core/modules/07a_workspace_controller.js`, `core/modules/16_ext_local_files.js`)**:
+  - Removed dead chat-tree remnants (`appendMarkedMultiline`, `syncRunSettingsUi`, unused `fmtTime`/chat-only tree checks) from `07a_workspace_controller.js` while preserving the `Prompts` folder tree and `Z.uiCtrl.openTreeActionMenu`.
+  - Dieted `16_ext_local_files.js` (`-65` lines: removed write-only `fileMap`, module-level `unmountBtn`, duplicated modal/picker/refresh boilerplate, and legacy cold-start `@` permission branch while retaining all live permission-recovery modals, `is-needs-perm` chip, and tests).
+- **Unified Pure-Browser `main` Baseline & `experimental` Branch**:
+  - Promoted `personal` into `main` at `v0.4.0` (`1,712,568 B`, **`-15.7%`** vs upstream `2,031,941 B`, `25` modules: `20` core `00..11` + `5` opt-in default-OFF extensions `12`–`16`), consolidating Multi-Account Switcher (`12`), A|B Dual Generation (`13`), Thought Step Strip (`14`), Conversation Compaction (`15`), and Read-Only Local Files (`16`), plus `/rename`, `Sessions` focus sync & empty-session dedup, `Copy Diagnostics`, single-flight `CountTokens` `401`/`403` circuit breaker, and `Preparing`/`Streaming`/`Max tok` footer labels.
+  - Updated `core/build.mjs` `CORE_MODULES` (`20` core files), `README.md`, `docs/REFERENCES.md`, `docs/COMMANDS.md`, and `docs/personal/README.md`, and branched `experimental` off the new `main` for future non-core experiments.
+
+### Added
+- **Version Parity & Split Boundary Tests (`tests/check_invariants.mjs`, `tests/test_*.mjs`)**:
+  - Added version-parity enforcement across `core/header.js` `@version`, `core/modules/00_core.js` `Z.version`, and `core/modules/07a_workspace_controller.js` fallback in `tests/check_invariants.mjs`.
+  - Added regression tests covering `03a`–`03c` early-return `__rpcBoot` cleanup & cross-module `directCountTokensProbe` reset, `07d`–`07g` non-enumerable `_cliTabs` partial-boot guard & `07a`/`07e`/`07f` seams, and full `CORE_MODULES` decoupling checks for all 5 extensions (`12`–`16`).
+
+---
+
+## [0.4.0-personal.3] - 2027-01-01 *(pre-promotion `personal` milestone)*
 
 ### Added
 - **`/rename <title>` Slash Command (`core/modules/07d_cli_shell_ui.js`, `docs/COMMANDS.md`)**: Rename the active session directly from the composer while preserving internal multi-word spaces (trims edges, normalizes tabs/newlines, caps at 120 Unicode code points). Empty `/rename` focuses the header title input with a usage toast; clicking `/rename` in slash autocomplete prefills `/rename `; clicking the Send button also executes slash commands.
