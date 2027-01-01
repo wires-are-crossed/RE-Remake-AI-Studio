@@ -16,10 +16,11 @@ const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_st
 const SRC_04 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '04_markdown.js'), 'utf8');
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
-const SRC_07A = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07a_workspace_controller.js'), 'utf8');
-const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_media_and_modals.js'), 'utf8');
-const SRC_07C = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07c_context_manager.js'), 'utf8');
-const SRC_07D = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07d_cli_shell_ui.js'), 'utf8');
+const UI_07_MODULES = CORE_MODULES.filter((f) => /^07[a-z]?_/.test(f));
+const UI_07_SRCS = UI_07_MODULES.map((name) => ({
+  name,
+  src: fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', name), 'utf8'),
+}));
 const SRC_12 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '12_ext_account_switcher.js'), 'utf8');
 const SRC_13 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '13_ext_dual_gen.js'), 'utf8');
 const SRC_14 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '14_ext_thought_strip.js'), 'utf8');
@@ -306,10 +307,7 @@ function createExtHarness({ initialPathname = '/prompts/new_chat', mountNativeSh
     [SRC_04, '04_markdown.js'],
     [SRC_05, '05_minimap.js'],
     [SRC_06, '06_turn_cards.js'],
-    [SRC_07A, '07a_workspace_controller.js'],
-    [SRC_07B, '07b_media_and_modals.js'],
-    [SRC_07C, '07c_context_manager.js'],
-    [SRC_07D, '07d_cli_shell_ui.js'],
+    ...UI_07_SRCS.map((m) => [m.src, m.name]),
     [SRC_12, '12_ext_account_switcher.js'],
     [SRC_13, '13_ext_dual_gen.js'],
     [SRC_14, '14_ext_thought_strip.js'],

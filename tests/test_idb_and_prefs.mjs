@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { CORE_MODULES } from '../core/build.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,10 +16,11 @@ const SRC_02 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '02_idb_st
 const SRC_04 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '04_markdown.js'), 'utf8');
 const SRC_05 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '05_minimap.js'), 'utf8');
 const SRC_06 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '06_turn_cards.js'), 'utf8');
-const SRC_07A = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07a_workspace_controller.js'), 'utf8');
-const SRC_07B = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07b_media_and_modals.js'), 'utf8');
-const SRC_07C = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07c_context_manager.js'), 'utf8');
-const SRC_07D = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '07d_cli_shell_ui.js'), 'utf8');
+const UI_07_MODULES = CORE_MODULES.filter((f) => /^07[a-z]?_/.test(f));
+const UI_07_SRCS = UI_07_MODULES.map((name) => ({
+  name,
+  src: fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', name), 'utf8'),
+}));
 const SRC_09 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '09_export_import.js'), 'utf8');
 const SRC_10 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', '10_tokens_context.js'), 'utf8');
 
@@ -747,10 +749,9 @@ function createIdbHarness({ initialDbs = {}, supportDatabasesApi = true, withUi 
   if (withUi) {
     vm.runInContext(SRC_05, ctx, { filename: '05_minimap.js' });
     vm.runInContext(SRC_06, ctx, { filename: '06_turn_cards.js' });
-    vm.runInContext(SRC_07A, ctx, { filename: '07a_workspace_controller.js' });
-    vm.runInContext(SRC_07B, ctx, { filename: '07b_media_and_modals.js' });
-    vm.runInContext(SRC_07C, ctx, { filename: '07c_context_manager.js' });
-    vm.runInContext(SRC_07D, ctx, { filename: '07d_cli_shell_ui.js' });
+    for (const mod of UI_07_SRCS) {
+      vm.runInContext(mod.src, ctx, { filename: mod.name });
+    }
   }
   if (withIo) {
     vm.runInContext(SRC_09, ctx, { filename: '09_export_import.js' });
@@ -2851,6 +2852,33 @@ test('v0.4.0-personal.3: Copy Diagnostics button and getDiagnostics() 5-block ze
     h.Z.uiRefs.composerTa.dispatchEvent({ type: 'input' });
     const slashTexts = doc.querySelectorAll('.cli-slash-pop .cli-slash-cmd').map((el) => el.textContent);
     assert.equal(slashTexts.includes('/diag'), false);
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('CP 2 split: 07d-07g load cleanly with zero _cliTabs leak and exact uiRefs/ui invariants', async () => {
+  const h = createIdbHarness({ withUi: true });
+  try {
+    assert.deepEqual(UI_07_MODULES, [
+      '07a_workspace_controller.js',
+      '07b_media_and_modals.js',
+      '07c_context_manager.js',
+      '07d_cli_sessions_tab.js',
+      '07e_cli_prompts_tab.js',
+      '07f_cli_settings_tab.js',
+      '07g_cli_shell_ui.js',
+    ]);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.Z.uiCtrl, '_cliTabs'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.Z, '_cliTabs'), false);
+    assert.equal(Object.keys(h.Z.uiRefs).length, 78);
+    assert.equal(Object.keys(h.Z.ui).length, 59);
+    assert.equal(h.Z.uiRefs.chatsListBox, undefined);
+    assert.equal(h.Z.uiRefs.collapseCodeBtn, undefined);
+    assert.equal(h.Z.uiRefs.hideThoughtsBtn, undefined);
+    assert.equal(h.Z.uiRefs.dualSendBtn, undefined);
+    assert.ok(h.Z.uiRefs.studioWidthRange);
+    assert.ok(h.Z.uiRefs.studioWidthLabel);
   } finally {
     h.cleanupTimers();
   }

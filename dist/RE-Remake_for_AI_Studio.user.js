@@ -22126,19 +22126,1718 @@
 })();
 
 // <<<<<<<<<<<<<<<<<<<< END MODULE: 07c_context_manager.js <<<<<<<<<<<<<<<<<<<<
-// >>>>>>>>>>>>>>>>>>>> MODULE: 07d_cli_shell_ui.js >>>>>>>>>>>>>>>>>>>>
+// >>>>>>>>>>>>>>>>>>>> MODULE: 07d_cli_sessions_tab.js >>>>>>>>>>>>>>>>>>>>
 
-/* === MODULE 07D: OPTION 4 COPILOT CLI-STYLE 4-TAB SHELL UI === */
+/* === MODULE 07D: CLI SESSIONS TAB & EMPTY-SESSION LIFECYCLE === */
 (() => {
   'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
 
   const Z = window.__aisZero;
   const C = Z?.uiCtrl;
-  if (!Z || !C || !Z.registerModule('07d_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
+  if (!Z || !C || !Z.registerModule('07d_cli_sessions_tab', { name: 'CLI Sessions Tab & Lifecycle' })) return;
+
+  const { h } = Z.dom;
+  const {
+    createNewChatHelper,
+    deleteChatInteractive,
+    renderChatsList,
+    flushActiveDraft,
+    renderAll,
+  } = C;
+
+  function isDefaultChatTitle(title) {
+    const t = String(title || '').trim();
+    return !t || /^new chat$/i.test(t) || /^chat\s+\d+$/i.test(t) || /^untitled$/i.test(t);
+  }
+
+  function isCleanEmptyChatSync(c) {
+    const store = Z.db?.store;
+    if (!c || !store) return false;
+    if (c.folderId || c.starred || c.linkedDriveId) return false;
+    if (!isDefaultChatTitle(c.title)) return false;
+    if (Z.rpc?.isChatGenerating?.(c.id)) return false;
+    const bLen = Array.isArray(store.bodies.get(c.id)) ? store.bodies.get(c.id).length : 0;
+    if ((Number(c.messageCount) || 0) > 0 || bLen > 0) return false;
+    const draftStr = c.id === store.prefs?.activeChatId
+      ? String(Z.uiRefs?.composerTa?.value || store.drafts?.get?.(c.id) || '').trim()
+      : String(store.drafts?.get?.(c.id) || '').trim();
+    if (draftStr.length > 0) return false;
+    if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
+    return true;
+  }
+
+  async function isVerifiedCleanEmptyChat(c) {
+    if (!isCleanEmptyChatSync(c)) return false;
+    if (await Z.db?.isChatOpenInOtherTab?.(c.id)) return false;
+    const body = typeof Z.db?.loadChatBody === 'function'
+      ? await Z.db.loadChatBody(c.id)
+      : (Z.db?.store?.bodies?.get?.(c.id) || []);
+    return Array.isArray(body) && body.length === 0;
+  }
+
+  let sessionLifecycleQueue = Promise.resolve();
+  function enqueueSessionOp(fn) {
+    const next = sessionLifecycleQueue.then(fn, fn);
+    sessionLifecycleQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  async function pruneExtraEmptyChatsInner(keepChatId) {
+    const store = Z.db?.store;
+    if (!store?.chats?.length) return 0;
+    const candidates = store.chats.filter((c) => c && c.id !== keepChatId && isCleanEmptyChatSync(c));
+    let pruned = 0;
+    for (const c of candidates) {
+      if (store.chats.length <= 1) break;
+      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
+      if (!(await isVerifiedCleanEmptyChat(c))) continue;
+      if (store.chats.length <= 1) break;
+      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
+      if (!isCleanEmptyChatSync(c)) continue;
+      try {
+        await Z.db.deleteChatRecord(c.id);
+        store.chats = store.chats.filter((x) => x && x.id !== c.id);
+        pruned++;
+      } catch (_) {}
+    }
+    if (pruned > 0) renderChatsList();
+    return pruned;
+  }
+
+  async function activateReusableEmptyChat(chatObj) {
+    const now = Date.now();
+    chatObj.updatedAt = now;
+    chatObj.sortOrder = now;
+    if (typeof Z.db.getInheritedSystemPromptId === 'function') {
+      chatObj.systemPromptId = Z.db.getInheritedSystemPromptId();
+      Z.db.syncActivePromptFromChat?.(chatObj);
+    }
+    await Z.db.markChatDirty(chatObj.id, true);
+    if (Z.db.store.prefs.activeChatId !== chatObj.id) {
+      await Z.db.selectChat(chatObj.id, null);
+    } else {
+      renderAll();
+    }
+  }
+
+  function startFreshSession() {
+    return enqueueSessionOp(async () => {
+      await Z.db.initDb();
+      flushActiveDraft();
+      const store = Z.db.store;
+      const active = Z.db.getActiveChat?.() || null;
+      if (active && isCleanEmptyChatSync(active)) {
+        const now = Date.now();
+        active.updatedAt = now;
+        active.sortOrder = now;
+        if (store.prefs.persistLastSystemPrompt === false && active.systemPromptId) {
+          active.systemPromptId = null;
+          Z.db.syncActivePromptFromChat?.(active);
+        }
+        await Z.db.markChatDirty(active.id, true);
+        await pruneExtraEmptyChatsInner(active.id);
+        renderAll();
+        return { id: active.id, reused: 'active' };
+      }
+      const sorted = (store.chats || [])
+        .filter((c) => c && c.id !== active?.id)
+        .slice()
+        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
+      for (const c of sorted) {
+        if (await isVerifiedCleanEmptyChat(c)) {
+          if (!isCleanEmptyChatSync(c)) continue;
+          await activateReusableEmptyChat(c);
+          await pruneExtraEmptyChatsInner(c.id);
+          return { id: c.id, reused: 'existing' };
+        }
+      }
+      const newId = await createNewChatHelper(null);
+      await pruneExtraEmptyChatsInner(newId);
+      return { id: newId, reused: 'created' };
+    });
+  }
+
+  function ensureFreshSessionOnEnter() {
+    return enqueueSessionOp(async () => {
+      const store = Z.db?.store;
+      if (!store?.ready) return false;
+      const active = Z.db.getActiveChat?.() || null;
+      if (active) {
+        const bodyLen = Array.isArray(store.bodies.get(active.id)) ? store.bodies.get(active.id).length : 0;
+        const activeCount = Math.max(Number(active.messageCount) || 0, bodyLen);
+        const activeDraft = String(Z.uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
+        const activeAtts = store.draftAttachments?.get?.(active.id) || [];
+        const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
+        if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) {
+          if (activeCount === 0 && !isGenerating) {
+            await pruneExtraEmptyChatsInner(active.id);
+          }
+          return false;
+        }
+      }
+      const sorted = (store.chats || [])
+        .filter((c) => c && c.id !== active?.id)
+        .slice()
+        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
+      for (const c of sorted) {
+        if (await isVerifiedCleanEmptyChat(c)) {
+          if (!isCleanEmptyChatSync(c)) continue;
+          await activateReusableEmptyChat(c);
+          await pruneExtraEmptyChatsInner(c.id);
+          return true;
+        }
+      }
+      const newId = await createNewChatHelper(null);
+      await pruneExtraEmptyChatsInner(newId);
+      return true;
+    });
+  }
+
+  function buildSessionsTab(uiCtx) {
+    const {
+      store,
+      CLI_SOURCES,
+      CLI_SOURCE_LABELS,
+      formatRelativeTime,
+      makeKbBtn,
+      openExportPicker,
+      switchTab,
+      cycleTab,
+    } = uiCtx;
+
+    let sessionsSource = Z.uiState.sessionsSource || 'all';
+    let sessionsSelectedIdx = 0;
+    let lastSyncedActiveChatId = null;
+    let sessionsQuery = '';
+    let sessionsRenamingId = null;
+    let driveRemoteItems = [];
+    let driveRemoteLoading = false;
+    let driveRemoteError = '';
+    let driveRemoteLoadedOnce = false;
+    let sessionsVisibleRows = [];
+
+    const sFilterChips = {};
+    const sFilterLeft = h('div', { className: 'cli-filter-left' },
+      h('span', { className: 'cli-filter-lbl', textContent: 'Source:' }),
+      ...CLI_SOURCES.map((src) => {
+        const chip = h('button', {
+          type: 'button',
+          className: 'cli-src-chip' + (src === sessionsSource ? ' is-active' : ''),
+          'data-source': src,
+          textContent: CLI_SOURCE_LABELS[src],
+          onClick: () => setSessionsSource(src),
+        });
+        sFilterChips[src] = chip;
+        return chip;
+      })
+    );
+    const sStatsEl = h('div', { className: 'cli-filter-right' });
+    const sNewBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn primary',
+      textContent: '+ New',
+      onClick: async () => {
+        const res = await startFreshSession();
+        switchTab('current');
+        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+      },
+    });
+    const sImportBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      textContent: 'Import',
+      onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()),
+    });
+    const sRefreshBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      textContent: 'Refresh',
+      style: 'display:none;',
+      onClick: () => loadDriveSessions(true),
+    });
+    const sSearchRow = h('div', { className: 'cli-inline-search-row' });
+    const sSearchInput = h('input', {
+      type: 'text',
+      className: 'zs-input',
+      placeholder: 'Filter sessions... (Esc to close)',
+      onInput: (e) => {
+        sessionsQuery = e.target.value || '';
+        sessionsSelectedIdx = 0;
+        renderSessionsTable();
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          sSearchRow.classList.remove('open');
+          sSearchInput.blur?.();
+          panelSessions.focus?.();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          activateSelectedSession();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (sessionsVisibleRows.length) {
+            sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length;
+            renderSessionsTable({ scrollIntoView: true });
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (sessionsVisibleRows.length) {
+            sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length;
+            renderSessionsTable({ scrollIntoView: true });
+          }
+        }
+      },
+    });
+    sSearchRow.append(
+      sSearchInput,
+      h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        textContent: 'Clear',
+        onClick: () => {
+          sessionsQuery = '';
+          sSearchInput.value = '';
+          sessionsSelectedIdx = 0;
+          sSearchRow.classList.remove('open');
+          renderSessionsTable();
+        },
+      })
+    );
+
+    const sTableBody = h('div', { className: 'cli-s-body' });
+    const sTableHead = h('div', { className: 'cli-s-head' },
+      h('span', {}),
+      h('span', {}),
+      h('span', { textContent: 'Session' }),
+      h('span', { className: 'cli-col-model', textContent: 'Model' }),
+      h('span', { className: 'cli-s-num cli-col-turns', textContent: 'Turns' }),
+      h('span', { className: 'cli-s-num cli-col-tokens', textContent: 'Tokens' }),
+      h('span', { className: 'is-sort', textContent: 'Last updated' }),
+      h('span', { textContent: 'Sync' })
+    );
+
+    const setSessionsSource = (src) => {
+      if (!CLI_SOURCES.includes(src)) return;
+      sessionsSource = src;
+      Z.uiState.sessionsSource = src;
+      sessionsSelectedIdx = 0;
+      for (const k of CLI_SOURCES) {
+        sFilterChips[k]?.classList?.toggle('is-active', k === src);
+      }
+      sRefreshBtn.style.display = src === 'drive' ? '' : 'none';
+      if (src === 'drive' && !driveRemoteLoadedOnce && !driveRemoteLoading) {
+        loadDriveSessions(false);
+      } else {
+        renderSessionsTable({ syncActive: true });
+      }
+    };
+
+    const loadDriveSessions = async (force = false) => {
+      if (driveRemoteLoading) return;
+      if (driveRemoteLoadedOnce && !force) { renderSessionsTable({ syncActive: true }); return; }
+      if (!Z.rpc?.listDrivePromptFiles) {
+        driveRemoteError = 'Google Drive API helper unavailable.';
+        renderSessionsTable();
+        return;
+      }
+      driveRemoteLoading = true;
+      driveRemoteError = '';
+      renderSessionsTable();
+      try {
+        driveRemoteItems = await Z.rpc.listDrivePromptFiles(200);
+        driveRemoteLoadedOnce = true;
+      } catch (err) {
+        driveRemoteError = String(err?.message || err);
+      } finally {
+        driveRemoteLoading = false;
+        renderSessionsTable(sessionsSource === 'drive' ? { syncActive: true } : undefined);
+      }
+    };
+
+    const activateSelectedSession = async () => {
+      const row = sessionsVisibleRows[sessionsSelectedIdx];
+      if (!row) return;
+      if (row.kind === 'drive') {
+        const res = await Z.io?.pullDrivePromptById?.(row.item.id);
+        if (res?.ok) switchTab('current');
+      } else {
+        await Z.db.selectChat(row.item.id, null);
+        switchTab('current');
+      }
+    };
+
+    const renderSessionsTable = (opts = null) => {
+      const syncActive = Boolean(opts?.syncActive);
+      const activeId = store.prefs?.activeChatId || null;
+      const activeChanged = Boolean(activeId && activeId !== lastSyncedActiveChatId);
+      const scrollIntoView = Boolean(opts?.scrollIntoView || syncActive || activeChanged);
+      const allChats = store.chats || [];
+      const linkedCount = allChats.filter((c) => Boolean(c?.linkedDriveId)).length;
+      const pinnedCount = allChats.filter((c) => Boolean(c?.starred)).length;
+      sStatsEl.replaceChildren(
+        h('span', { textContent: `${allChats.length} sessions` }),
+        h('span', { textContent: '\u00b7' }),
+        h('strong', { textContent: `${linkedCount} drive linked` }),
+        h('span', { textContent: '\u00b7' }),
+        h('span', { textContent: `${pinnedCount} pinned` }),
+        sRefreshBtn,
+        sNewBtn,
+        sImportBtn
+      );
+
+      const q = sessionsQuery.trim().toLowerCase();
+      if (sessionsSource === 'drive') {
+        if (driveRemoteLoading) {
+          sessionsVisibleRows = [];
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: 'Loading Google AI Studio Drive prompts...' }));
+          return;
+        }
+        if (driveRemoteError) {
+          sessionsVisibleRows = [];
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: `Drive list error: ${driveRemoteError}` }));
+          return;
+        }
+        const linkedMap = new Map();
+        for (const c of allChats) if (c?.linkedDriveId) linkedMap.set(c.linkedDriveId, c);
+        const list = (driveRemoteItems || [])
+          .filter((f) => !q || String(f.name || '').toLowerCase().includes(q))
+          .map((f) => ({ kind: 'drive', item: f, local: linkedMap.get(f.id) || null }));
+        sessionsVisibleRows = list;
+        if (!list.length) {
+          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No Drive prompts match filter.' : 'No AI Studio prompt files found on Google Drive.' }));
+          return;
+        }
+        if ((syncActive || activeChanged) && list.length) {
+          const activeChat = Z.db.getActiveChat?.();
+          if (activeChat?.linkedDriveId) {
+            const hit = list.findIndex((e) => e.item.id === activeChat.linkedDriveId);
+            if (hit >= 0) {
+              sessionsSelectedIdx = hit;
+              lastSyncedActiveChatId = activeId;
+            }
+          }
+        }
+        if (sessionsSelectedIdx >= list.length) sessionsSelectedIdx = list.length - 1;
+        if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
+        const rows = list.map((ent, idx) => {
+          const isAct = idx === sessionsSelectedIdx;
+          const isLinked = Boolean(ent.local);
+          const mTs = ent.item.modifiedTime ? Date.parse(ent.item.modifiedTime) : 0;
+          const szStr = ent.item.size ? (C.formatStorageBytes?.(Number(ent.item.size)) || '-') : '-';
+          return h('div', {
+            className: 'cli-s-row' + (isAct ? ' is-active' : ''),
+            'data-drive-id': ent.item.id,
+            onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
+            onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
+          },
+            h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
+            h('span', { className: isLinked ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' }),
+            h('span', { className: 'cli-s-title', textContent: ent.item.name || 'Untitled Drive prompt' }),
+            h('span', { className: 'cli-s-model cli-col-model', textContent: 'ai-studio' }),
+            h('span', { className: 'cli-s-num cli-col-turns', textContent: '-' }),
+            h('span', { className: 'cli-s-num cli-col-tokens', textContent: szStr }),
+            h('span', { className: 'cli-s-upd', textContent: mTs ? formatRelativeTime(mTs) : '-' }),
+            h('span', { className: 'cli-s-sync ' + (isLinked ? 'is-drive' : 'is-remote') },
+              isLinked ? h('span', { className: 'cli-dot-g' }) : null,
+              h('span', { textContent: isLinked ? 'Linked' : 'Remote' })
+            )
+          );
+        });
+        sTableBody.replaceChildren(...rows);
+        if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+
+      const filtered = allChats.filter((c) => {
+        if (sessionsSource === 'local' && c.linkedDriveId) return false;
+        if (sessionsSource === 'linked' && !c.linkedDriveId) return false;
+        if (sessionsSource === 'pinned' && !c.starred) return false;
+        if (q && !String(c.title || '').toLowerCase().includes(q)) return false;
+        return true;
+      }).slice().sort((a, b) => {
+        const sa = Boolean(a.starred);
+        const sb = Boolean(b.starred);
+        if (sa !== sb) return sa ? -1 : 1;
+        return (Number(b.updatedAt) || Number(b.sortOrder) || 0) - (Number(a.updatedAt) || Number(a.sortOrder) || 0);
+      });
+
+      sessionsVisibleRows = filtered.map((c) => ({ kind: 'local', item: c }));
+      if (!filtered.length) {
+        sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No sessions match filter.' : 'No sessions in this source view.' }));
+        return;
+      }
+      if ((syncActive || activeChanged) && activeId) {
+        const actIdx = filtered.findIndex((c) => c.id === activeId);
+        if (actIdx >= 0) {
+          sessionsSelectedIdx = actIdx;
+          lastSyncedActiveChatId = activeId;
+        } else if (sessionsSource === 'all' && !q) {
+          lastSyncedActiveChatId = activeId;
+        }
+      }
+      if (sessionsSelectedIdx >= filtered.length) sessionsSelectedIdx = filtered.length - 1;
+      if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
+
+      const shortModel = String(store.prefs.modelId || '').replace(/^models\//, '') || '-';
+      const rows = filtered.map((c, idx) => {
+        const isAct = idx === sessionsSelectedIdx;
+        const isRenaming = sessionsRenamingId === c.id;
+        const loaded = store.bodies.get(c.id);
+        const turns = Array.isArray(loaded) ? loaded.length : (Number(c.messageCount) || 0);
+        const tokInfo = Z.tokens?.getChatListTokenInfo?.(c);
+        const tokStr = tokInfo && tokInfo.tokens !== null ? `${tokInfo.exact ? '' : '~'}${Z.tokens.formatTokCompact(tokInfo.tokens)}` : '-';
+        let titleEl;
+        if (isRenaming) {
+          let done = false;
+          const inp = h('input', {
+            type: 'text',
+            className: 'zs-chat-rename-in',
+            value: c.title || '',
+            onClick: (e) => e.stopPropagation(),
+            onKeydown: async (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault(); e.stopPropagation();
+                if (done) return; done = true;
+                c.title = inp.value.trim() || c.title || 'Untitled';
+                c.updatedAt = Date.now();
+                sessionsRenamingId = null;
+                await Z.db.markChatDirty(c.id, true);
+                renderChatsList();
+                renderSessionsTable();
+              } else if (e.key === 'Escape') {
+                e.preventDefault(); e.stopPropagation();
+                if (done) return; done = true;
+                sessionsRenamingId = null;
+                renderSessionsTable();
+              }
+            },
+            onBlur: async () => {
+              if (done) return; done = true;
+              c.title = inp.value.trim() || c.title || 'Untitled';
+              sessionsRenamingId = null;
+              await Z.db.markChatDirty(c.id, true);
+              renderChatsList();
+              renderSessionsTable();
+            },
+          });
+          titleEl = inp;
+          requestAnimationFrame(() => { inp.focus?.(); inp.select?.(); });
+        } else {
+          titleEl = h('span', { className: 'cli-s-title', textContent: c.title || 'Untitled' });
+        }
+
+        const iconNode = c.starred
+          ? h('span', { className: 'cli-s-pin', textContent: '\u2605' })
+          : h('span', { className: c.linkedDriveId ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' });
+
+        return h('div', {
+          className: 'cli-s-row' + (isAct ? ' is-active' : ''),
+          'data-chat-id': c.id,
+          onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
+          onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
+        },
+          h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
+          iconNode,
+          titleEl,
+          h('span', { className: 'cli-s-model cli-col-model', textContent: shortModel }),
+          h('span', { className: 'cli-s-num cli-col-turns', textContent: String(turns) }),
+          h('span', { className: 'cli-s-num cli-col-tokens', textContent: tokStr }),
+          h('span', { className: 'cli-s-upd', textContent: formatRelativeTime(c.updatedAt || c.sortOrder) }),
+          h('span', { className: 'cli-s-sync' + (c.linkedDriveId ? ' is-drive' : '') },
+            c.linkedDriveId ? h('span', { className: 'cli-dot-g' }) : null,
+            h('span', { textContent: c.linkedDriveId ? 'Drive' : 'local' })
+          )
+        );
+      });
+      sTableBody.replaceChildren(...rows);
+      if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
+    };
+
+    const sessionsKeybar = h('footer', { className: 'cli-keybar' },
+      makeKbBtn('/', 'search', () => { sSearchRow.classList.add('open'); sSearchInput.focus?.(); }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      h('span', {}, h('b', { textContent: '\u2191/\u2193' }), ' navigate'),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('enter', 'open', () => activateSelectedSession()),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      h('span', {}, h('b', { textContent: '\u2190/\u2192' }), ' source'),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('n', 'new', async () => {
+        const res = await startFreshSession();
+        switchTab('current');
+        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('r', 'rename', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { sessionsRenamingId = row.item.id; renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('d', 'delete', async () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { await deleteChatInteractive(row.item, false); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('p', 'pin', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row?.kind === 'local') { Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('u', 'sync', async () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (!row) return;
+        if (row.kind === 'drive') { await Z.io?.pullDrivePromptById?.(row.item.id); renderSessionsTable(); }
+        else { await Z.io?.pushChatToDrive?.(row.item.id); renderSessionsTable(); }
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('e', 'export', () => {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (!row) return;
+        if (row.kind === 'local') openExportPicker(row.item);
+        else Z.io?.showToast?.('Pull Drive session locally before exporting');
+      }),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+      makeKbBtn('esc', 'back', () => switchTab('current'))
+    );
+
+    const panelSessions = h('section', {
+      className: 'cli-tab-panel cli-view-sessions',
+      'data-panel': 'sessions',
+      tabindex: '-1',
+    },
+      h('div', { className: 'cli-filter-bar' }, sFilterLeft, sStatsEl),
+      sSearchRow,
+      h('div', { className: 'cli-sessions-table-wrap' }, sTableHead, sTableBody),
+      sessionsKeybar
+    );
+
+    const handleKeydown = (e) => {
+      const k = String(e.key || '');
+      if (k === '/') { e.preventDefault(); sSearchRow.classList.add('open'); sSearchInput.focus?.(); return true; }
+      if (k === 'ArrowDown') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return true; }
+      if (k === 'ArrowUp') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return true; }
+      if (k === 'Enter') { e.preventDefault(); activateSelectedSession(); return true; }
+      if (k === 'ArrowRight') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx + 1) % CLI_SOURCES.length]); return true; }
+      if (k === 'ArrowLeft') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx - 1 + CLI_SOURCES.length) % CLI_SOURCES.length]); return true; }
+      if (k.toLowerCase() === 'n') {
+        e.preventDefault();
+        startFreshSession().then((res) => {
+          switchTab('current');
+          if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+        });
+        return true;
+      }
+      if (k.toLowerCase() === 'r') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); sessionsRenamingId = row.item.id; renderSessionsTable(); } return true; }
+      if (k.toLowerCase() === 'd') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); deleteChatInteractive(row.item, false).then(() => renderSessionsTable()); } return true; }
+      if (k.toLowerCase() === 'p') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); } return true; }
+      if (k.toLowerCase() === 'u') {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row) {
+          e.preventDefault();
+          if (row.kind === 'drive') Z.io?.pullDrivePromptById?.(row.item.id).then(() => renderSessionsTable());
+          else Z.io?.pushChatToDrive?.(row.item.id).then(() => renderSessionsTable());
+        }
+        return true;
+      }
+      if (k.toLowerCase() === 'e') {
+        const row = sessionsVisibleRows[sessionsSelectedIdx];
+        if (row) {
+          e.preventDefault();
+          if (row.kind === 'local') openExportPicker(row.item);
+          else Z.io?.showToast?.('Pull Drive session locally before exporting');
+        }
+        return true;
+      }
+      return false;
+    };
+
+    return {
+      panel: panelSessions,
+      setSource: setSessionsSource,
+      render: renderSessionsTable,
+      onActivate: () => {
+        renderSessionsTable({ syncActive: true });
+        requestAnimationFrame(() => panelSessions.focus?.());
+      },
+      handleKeydown,
+    };
+  }
+
+  (C._cliTabs = C._cliTabs || {}).sessions = {
+    build: buildSessionsTab,
+    startFreshSession,
+    ensureFreshSessionOnEnter,
+  };
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 07d_cli_sessions_tab.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 07e_cli_prompts_tab.js >>>>>>>>>>>>>>>>>>>>
+
+/* === MODULE 07E: CLI PROMPTS TAB & LOCAL FILE SYNC === */
+(() => {
+  'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
+
+  const Z = window.__aisZero;
+  const C = Z?.uiCtrl;
+  if (!Z || !C || !Z.registerModule('07e_cli_prompts_tab', { name: 'CLI Prompts Tab & Local Sync' })) return;
+
+  const { h, fmtTime } = Z.dom;
+  const {
+    closeMoveMenu,
+    createNewPromptHelper,
+    bindListRootDropHandlers,
+    renderPromptsList,
+  } = C;
+
+  const PROMPT_SYNC_KV_PREFIX = 'prompt_sync:';
+  const promptSyncInFlight = new Set();
+
+  function hasFsAccessPicker() {
+    return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
+  }
+
+  async function ensureHandleReadPermission(handle) {
+    if (!handle) return false;
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        const cur = await handle.queryPermission({ mode: 'read' });
+        if (cur === 'granted') return true;
+      }
+      if (typeof handle.requestPermission === 'function') {
+        const next = await handle.requestPermission({ mode: 'read' });
+        return next === 'granted';
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function pickLocalPromptFile() {
+    if (hasFsAccessPicker()) {
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          id: 'reremake-prompt-sync',
+          multiple: false,
+          excludeAcceptAllOption: false,
+          types: [{
+            description: 'Prompt text files',
+            accept: {
+              'text/markdown': ['.md', '.markdown'],
+              'text/plain': ['.txt', '.prompt'],
+              'application/json': ['.json'],
+              'application/xml': ['.xml'],
+              'text/yaml': ['.yaml', '.yml'],
+            },
+          }],
+        });
+        if (!handle) return null;
+        const file = await handle.getFile();
+        return { handle, file, persistent: true };
+      } catch (err) {
+        if (err?.name === 'AbortError') return null;
+        throw err;
+      }
+    }
+    return await new Promise((resolve) => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.txt,.md,.markdown,.prompt,.xml,.yaml,.yml,.json';
+      inp.style.display = 'none';
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        inp.remove();
+        resolve(val);
+      };
+      inp.addEventListener('change', () => {
+        const file = inp.files?.[0] || null;
+        finish(file ? { handle: null, file, persistent: false } : null);
+      }, { once: true });
+      inp.addEventListener('cancel', () => finish(null), { once: true });
+      document.body.appendChild(inp);
+      inp.click();
+    });
+  }
+
+  async function syncPromptFromLocalFile(prompt, opts = {}) {
+    if (!prompt || !prompt.id) return { ok: false, reason: 'no-prompt' };
+    if (promptSyncInFlight.has(prompt.id)) return { ok: false, reason: 'busy' };
+    const forcePick = Boolean(opts.forcePick);
+    promptSyncInFlight.add(prompt.id);
+    try {
+      let handle = null;
+      let file = null;
+      let persistent = false;
+
+      if (!forcePick && hasFsAccessPicker()) {
+        handle = await Z.db?.getKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
+        if (handle) {
+          const okPerm = await ensureHandleReadPermission(handle);
+          if (okPerm) {
+            try {
+              file = await handle.getFile();
+              persistent = true;
+            } catch (err) {
+              if (err?.name === 'NotFoundError') {
+                Z.io?.showToast?.(`Linked file "${prompt.syncFileName || handle.name || 'file'}" not found — pick a file to re-link`, 3800);
+              }
+              handle = null;
+              file = null;
+            }
+          } else {
+            Z.io?.showToast?.('File read permission denied — pick file to re-link', 3600);
+            handle = null;
+          }
+        }
+      }
+
+      if (!file) {
+        const picked = await pickLocalPromptFile();
+        if (!picked || !picked.file) return { ok: false, cancelled: true };
+        if (!Z.db?.store?.prompts?.some((x) => x && x.id === prompt.id)) {
+          return { ok: false, reason: 'deleted' };
+        }
+        handle = picked.handle;
+        file = picked.file;
+        persistent = Boolean(picked.persistent && handle);
+        if (persistent) {
+          const saved = await Z.db?.saveKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id, handle);
+          if (saved === false) persistent = false;
+        }
+      }
+
+      const livePrompt = Z.db?.store?.prompts?.find((x) => x && x.id === prompt.id);
+      if (!livePrompt) {
+        return { ok: false, reason: 'deleted' };
+      }
+
+      const rawText = await file.text();
+      const nextText = String(rawText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const prevNorm = String(livePrompt.text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const changed = nextText !== prevNorm;
+      const delta = nextText.length - prevNorm.length;
+      const fileName = String(file.name || livePrompt.syncFileName || 'prompt.txt');
+
+      if (persistent) {
+        livePrompt.syncFileName = fileName;
+        livePrompt.syncUpdatedAt = Date.now();
+      }
+      if (changed) {
+        livePrompt.text = nextText;
+        livePrompt.updatedAt = Date.now();
+      }
+      if (changed || persistent) {
+        await Z.db?.markPromptDirty?.(livePrompt.id, true);
+      }
+      if (changed && Z.uiRefs?.prBodyTa && Z.db?.getActiveSystemPrompt?.()?.id === livePrompt.id) {
+        Z.uiRefs.prBodyTa.value = livePrompt.text;
+      }
+      if (Z.uiRefs?.syncPromptsEditor) Z.uiRefs.syncPromptsEditor();
+      renderPromptsList();
+      Z.uiRefs?.syncCliFooter?.();
+      Z.tokens?.scheduleTokenRefresh?.(true);
+
+      const deltaStr = !changed
+        ? 'unchanged'
+        : `${delta >= 0 ? '+' : ''}${delta} chars`;
+      const verb = persistent ? 'Synced' : 'Loaded';
+      Z.io?.showToast?.(`${verb} "${fileName}" (${deltaStr})`, 2800);
+      return { ok: true, changed, delta, persistent, fileName };
+    } catch (err) {
+      const msg = String(err?.message || err);
+      Z.io?.showToast?.(`Prompt file sync failed: ${msg}`, 3600);
+      return { ok: false, error: msg };
+    } finally {
+      promptSyncInFlight.delete(prompt.id);
+    }
+  }
+
+  async function unlinkPromptLocalFile(prompt) {
+    if (!prompt || !prompt.id) return false;
+    if (promptSyncInFlight.has(prompt.id)) {
+      Z.io?.showToast?.('Wait for local file sync to finish', 2000);
+      return false;
+    }
+    delete prompt.syncFileName;
+    delete prompt.syncUpdatedAt;
+    await Z.db?.deleteKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
+    await Z.db?.markPromptDirty?.(prompt.id, true);
+    Z.uiRefs?.syncPromptsEditor?.();
+    renderPromptsList();
+    Z.io?.showToast?.('Unlinked local file', 2000);
+    return true;
+  }
+
+  function buildPromptsTab(uiCtx) {
+    const {
+      makeKbBtn,
+      switchTab,
+      cycleTab,
+      syncCliFooter,
+    } = uiCtx;
+
+    const promptsSearch = h('input', {
+      className: 'zs-input',
+      placeholder: 'Search prompts...',
+      onInput: (e) => {
+        Z.uiState.promptFilter = e.target.value;
+        renderPromptsList();
+      },
+    });
+    const promptsListBox = h('div', { className: 'zs-side-scroll' });
+    promptsListBox.addEventListener('scroll', () => { closeMoveMenu(); }, { passive: true });
+    bindListRootDropHandlers(promptsListBox, 'prompt');
+
+    const prTitleIn = h('input', {
+      type: 'text',
+      className: 'zs-input',
+      placeholder: 'Prompt title...',
+      onInput: (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        activeSys.title = e.target.value;
+        activeSys.updatedAt = Date.now();
+        Z.db.markPromptDirty?.(activeSys.id, false);
+        syncCliFooter();
+      },
+      onBlur: () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
+      },
+    });
+    const prBodyTa = h('textarea', {
+      className: 'cli-pr-ed-ta',
+      placeholder: 'Write system instructions for the model...',
+      onInput: (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        activeSys.text = e.target.value;
+        activeSys.updatedAt = Date.now();
+        Z.db.markPromptDirty?.(activeSys.id, false);
+        updatePrFoot(activeSys.text);
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+      onBlur: () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
+      },
+    });
+    const prMetaEl = h('span', { textContent: '0 chars' });
+    const prDelBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn danger',
+      textContent: 'Delete',
+      onClick: async () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        const deleted = await C.deletePromptInteractive?.(activeSys);
+        if (!deleted) return;
+        renderPromptsList();
+        syncPromptsEditor();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const prSyncBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn cli-pr-sync-btn',
+      textContent: 'Link file',
+      onClick: async (e) => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await syncPromptFromLocalFile(activeSys, { forcePick: Boolean(e?.shiftKey) || !activeSys.syncFileName });
+      },
+    });
+    const prUnlinkBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn cli-pr-unlink-btn',
+      textContent: 'Unlink',
+      style: 'display:none;',
+      onClick: async () => {
+        const activeSys = Z.db.getActiveSystemPrompt?.();
+        if (!activeSys) return;
+        await unlinkPromptLocalFile(activeSys);
+      },
+    });
+    const prUnsetBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      textContent: 'Unset',
+      onClick: () => {
+        Z.db.setChatSystemPrompt?.(null);
+        renderPromptsList();
+        syncPromptsEditor();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const updatePrFoot = (txt) => {
+      const len = String(txt || '').length;
+      const approxTok = Math.ceil(len / 4);
+      prMetaEl.textContent = `${len.toLocaleString('en-US')} chars \u00b7 ~${approxTok.toLocaleString('en-US')} tok`;
+    };
+    const syncPromptsEditor = () => {
+      const activeSys = Z.db.getActiveSystemPrompt?.();
+      const canPersist = hasFsAccessPicker();
+      if (activeSys) {
+        prTitleIn.disabled = false;
+        prBodyTa.disabled = false;
+        prDelBtn.disabled = false;
+        prUnsetBtn.disabled = false;
+        prSyncBtn.disabled = false;
+        if (canPersist) {
+          if (activeSys.syncFileName) {
+            prSyncBtn.textContent = `Resync \u00b7 ${activeSys.syncFileName}`;
+            const syncedAt = activeSys.syncUpdatedAt ? ` \u00b7 synced ${fmtTime(activeSys.syncUpdatedAt)}` : '';
+            prSyncBtn.title = `Resync from ${activeSys.syncFileName}${syncedAt} (Shift+Click to choose another file)`;
+            prUnlinkBtn.style.display = '';
+          } else {
+            prSyncBtn.textContent = 'Link file';
+            prSyncBtn.title = 'Link a local text file for 1-click resync';
+            prUnlinkBtn.style.display = 'none';
+          }
+        } else {
+          prSyncBtn.textContent = 'Load file...';
+          prSyncBtn.title = 'Load prompt text from a local file (one-shot)';
+          prUnlinkBtn.style.display = 'none';
+        }
+        if (document.activeElement !== prTitleIn) prTitleIn.value = String(activeSys.title || '');
+        if (document.activeElement !== prBodyTa) prBodyTa.value = String(activeSys.text || '');
+        updatePrFoot(activeSys.text);
+      } else {
+        prTitleIn.disabled = true;
+        prBodyTa.disabled = true;
+        prDelBtn.disabled = true;
+        prUnsetBtn.disabled = true;
+        prSyncBtn.disabled = true;
+        prSyncBtn.textContent = canPersist ? 'Link file' : 'Load file...';
+        prSyncBtn.title = 'Select or create a system prompt first';
+        prUnlinkBtn.style.display = 'none';
+        if (document.activeElement !== prTitleIn) prTitleIn.value = '';
+        if (document.activeElement !== prBodyTa) prBodyTa.value = '';
+        prMetaEl.textContent = 'No system instruction bound to current session';
+      }
+    };
+
+    const panelPrompts = h('section', {
+      className: 'cli-tab-panel cli-view-prompts',
+      'data-panel': 'prompts',
+      tabindex: '-1',
+    },
+      h('div', { className: 'cli-prompts-split' },
+        h('div', { className: 'cli-prompts-list-pane' },
+          h('div', { className: 'cli-prompts-tools' },
+            h('button', {
+              type: 'button',
+              className: 'cli-btn primary',
+              textContent: '+ New',
+              onClick: async () => { await createNewPromptHelper(null); syncPromptsEditor(); syncCliFooter(); },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Create prompt folder',
+              textContent: 'Folder',
+              onClick: async () => {
+                await Z.db.initDb();
+                const fld = Z.db.addFolder('prompt');
+                C.state.renamingFolderKey = `prompt:${fld.id}`;
+                C.state.confirmingDeleteFolderKey = null;
+                renderPromptsList();
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Import prompts',
+              textContent: 'Import',
+              onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'cli-btn',
+              title: 'Export prompts (.zip)',
+              textContent: 'Export',
+              onClick: () => Z.io?.exportAllPromptsZip?.(),
+            })
+          ),
+          h('div', { className: 'cli-prompts-search' }, promptsSearch),
+          promptsListBox
+        ),
+        h('div', { className: 'cli-prompts-editor-pane' },
+          h('div', { className: 'cli-pr-ed-head' }, prTitleIn, prUnsetBtn, prDelBtn),
+          prBodyTa,
+          h('div', { className: 'cli-pr-ed-foot' },
+            prMetaEl,
+            h('div', { className: 'cli-pr-sync-wrap' }, prSyncBtn, prUnlinkBtn),
+            h('span', { textContent: 'IDB (ais_reremake_db_v1)' })
+          )
+        )
+      ),
+      h('footer', { className: 'cli-keybar' },
+        makeKbBtn('n', 'new prompt', async () => { await createNewPromptHelper(null); syncPromptsEditor(); }),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('/', 'search', () => promptsSearch.focus?.()),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('esc', 'back', () => switchTab('current'))
+      )
+    );
+
+    const handleKeydown = (e) => {
+      if (e.key === '/') { e.preventDefault(); promptsSearch.focus?.(); return true; }
+      if (e.key.toLowerCase() === 'n') { e.preventDefault(); createNewPromptHelper(null).then(() => syncPromptsEditor()); return true; }
+      return false;
+    };
+
+    return {
+      panel: panelPrompts,
+      sync: syncPromptsEditor,
+      onActivate: () => {
+        renderPromptsList();
+        syncPromptsEditor();
+        requestAnimationFrame(() => panelPrompts.focus?.());
+      },
+      handleKeydown,
+      refs: {
+        promptsListBox,
+        syncPromptsEditor,
+        syncSystemBar: syncPromptsEditor,
+        prDelBtn,
+        prSyncBtn,
+        prUnlinkBtn,
+        prBodyTa,
+      },
+    };
+  }
+
+  (C._cliTabs = C._cliTabs || {}).prompts = {
+    build: buildPromptsTab,
+    syncPromptFromLocalFile,
+    unlinkPromptLocalFile,
+  };
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 07e_cli_prompts_tab.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 07f_cli_settings_tab.js >>>>>>>>>>>>>>>>>>>>
+
+/* === MODULE 07F: CLI SETTINGS TAB & DIAGNOSTICS === */
+(() => {
+  'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
+
+  const Z = window.__aisZero;
+  const C = Z?.uiCtrl;
+  if (!Z || !C || !Z.registerModule('07f_cli_settings_tab', { name: 'CLI Settings Tab & Diagnostics' })) return;
+
+  const { h, makeSvg, ICONS } = Z.dom;
+  const {
+    WIDTH_PRESETS,
+    renderThinkingLevelSelect,
+    syncToolsUi,
+    renderPromptsList,
+  } = C;
+
+  function buildSettingsTab(uiCtx) {
+    const {
+      store,
+      isFeatEnabled,
+      makeKbBtn,
+      switchTab,
+      cycleTab,
+      syncCliFooter,
+    } = uiCtx;
+
+    const wrapSelect = (sel) => h('div', { className: 'zs-select-wrap' },
+      sel,
+      h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 14))
+    );
+
+    const modelSelect = h('select', {
+      className: 'zs-select',
+      onChange: (e) => {
+        store.prefs.modelId = e.target.value;
+        Z.db.markPrefsDirty(true);
+        renderThinkingLevelSelect();
+        syncToolsUi();
+        syncCliFooter();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    });
+    const thinkLevelSelect = h('select', {
+      className: 'zs-select',
+      onChange: (e) => {
+        Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, e.target.value);
+        syncCliFooter();
+      },
+    });
+    const tempValEl = h('span', { className: 'zs-rs-val-pill' });
+    const tempResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.temperature = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter(); } });
+    const tempRange = h('input', { type: 'range', min: '0', max: '2', step: '0.05', onInput: (e) => { store.prefs.temperature = Math.max(0, Math.min(2, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); syncCliFooter(); }, onChange: () => Z.db.markPrefsDirty(true) });
+    const tempNumIn = h('input', {
+      type: 'number', min: '0', max: '2', step: '0.05', className: 'zs-rs-num-in', placeholder: 'Auto',
+      onChange: (e) => {
+        const raw = String(e.target.value || '').trim();
+        if (!raw) store.prefs.temperature = null;
+        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.temperature = Math.max(0, Math.min(2, Math.round(v * 1000) / 1000)); }
+        Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter();
+      },
+    });
+    const topPValEl = h('span', { className: 'zs-rs-val-pill' });
+    const topPResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.topP = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
+    const topPRange = h('input', { type: 'range', min: '0', max: '1', step: '0.01', onInput: (e) => { store.prefs.topP = Math.max(0, Math.min(1, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); }, onChange: () => Z.db.markPrefsDirty(true) });
+    const topPNumIn = h('input', {
+      type: 'number', min: '0', max: '1', step: '0.01', className: 'zs-rs-num-in', placeholder: 'Auto',
+      onChange: (e) => {
+        const raw = String(e.target.value || '').trim();
+        if (!raw) store.prefs.topP = null;
+        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.topP = Math.max(0, Math.min(1, Math.round(v * 1000) / 1000)); }
+        Z.db.markPrefsDirty(true); syncRunSettingsParams();
+      },
+    });
+    const maxTokValEl = h('span', { className: 'zs-rs-val-pill' });
+    const maxTokResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.maxOutputTokens = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
+    const maxTokNumIn = h('input', {
+      type: 'number', min: '1', max: '65536', step: '1', className: 'zs-rs-num-in', style: 'width:100%; text-align:left;', placeholder: 'Model default (65536)',
+      onChange: (e) => {
+        const raw = String(e.target.value || '').trim();
+        if (!raw) store.prefs.maxOutputTokens = null;
+        else {
+          const v = Number(raw);
+          const cap = Z.rpc?.getModelMeta?.(store.prefs.modelId)?.maxOutTokens || 65536;
+          if (Number.isFinite(v)) store.prefs.maxOutputTokens = Math.max(1, Math.min(cap, Math.round(v)));
+        }
+        Z.db.markPrefsDirty(true); syncRunSettingsParams();
+      },
+    });
+    const maxTokCapNoteEl = h('div', { className: 'ais-re-cap-note', textContent: 'Up to 65,536 output tokens.' });
+    const mediaResSelect = h('select', {
+      className: 'zs-select',
+      onChange: (e) => {
+        const val = Number(e.target.value);
+        store.prefs.mediaResolution = (val === 1 || val === 2 || val === 3) ? val : 0;
+        Z.db.markPrefsDirty(true);
+        syncRunSettingsParams();
+        Z.tokens?.scheduleDraftTokenRefresh?.();
+        Z.tokens?.scheduleTokenRefresh?.(true);
+      },
+    },
+      h('option', { value: '0', textContent: 'Default (Model auto)' }),
+      h('option', { value: '1', textContent: 'Low (1)' }),
+      h('option', { value: '2', textContent: 'Medium (2)' }),
+      h('option', { value: '3', textContent: 'High (3)' })
+    );
+
+    // Stop Sequences tag editor (wired to prefs.stopSequences -> RPC cfg[1])
+    const stopChipsEl = h('div', { className: 'cli-stop-chips' });
+    const stopInput = h('input', {
+      type: 'text',
+      className: 'zs-input',
+      placeholder: 'Add stop sequence (max 5)...',
+      onKeydown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addStopSeq();
+        }
+      },
+    });
+    const renderStopChips = () => {
+      const list = Z.rpc?.normalizeStopSequences
+        ? Z.rpc.normalizeStopSequences(store.prefs.stopSequences)
+        : (Array.isArray(store.prefs.stopSequences) ? store.prefs.stopSequences : []);
+      if (!list.length) {
+        stopChipsEl.replaceChildren(h('span', { className: 'ais-re-cap-note', textContent: 'No stop sequences configured.' }));
+        return;
+      }
+      stopChipsEl.replaceChildren(...list.map((seq, idx) =>
+        h('span', { className: 'cli-stop-chip' },
+          h('span', { textContent: seq }),
+          h('button', {
+            type: 'button',
+            'aria-label': `Remove stop sequence ${seq}`,
+            textContent: '\u00d7',
+            onClick: () => {
+              const next = list.filter((_, i) => i !== idx);
+              store.prefs.stopSequences = next;
+              Z.db.markPrefsDirty(true);
+              renderStopChips();
+            },
+          })
+        )
+      ));
+    };
+    const addStopSeq = () => {
+      const raw = stopInput.value.trim();
+      if (!raw) return;
+      const cur = Array.isArray(store.prefs.stopSequences) ? [...store.prefs.stopSequences] : [];
+      cur.push(raw);
+      store.prefs.stopSequences = Z.rpc?.normalizeStopSequences ? Z.rpc.normalizeStopSequences(cur) : cur.slice(0, 5);
+      stopInput.value = '';
+      Z.db.markPrefsDirty(true);
+      renderStopChips();
+    };
+
+    const SAFETY_ITEMS = [
+      [7, 'Harassment'],
+      [8, 'Hate Speech'],
+      [9, 'Sexually Explicit'],
+      [10, 'Dangerous Content'],
+    ];
+    const safetySelects = new Map();
+    const safetyRows = SAFETY_ITEMS.map(([cat, label]) => {
+      const sel = h('select', {
+        className: 'zs-select zs-rs-safety-sel',
+        onChange: (e) => {
+          if (!store.prefs.safetySettings || typeof store.prefs.safetySettings !== 'object') {
+            store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
+          }
+          store.prefs.safetySettings[cat] = Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 5)));
+          Z.db.markPrefsDirty(true);
+        },
+      },
+        h('option', { value: '5', textContent: 'Off (5)' }),
+        h('option', { value: '4', textContent: 'Block few (4)' }),
+        h('option', { value: '3', textContent: 'Block some (3)' }),
+        h('option', { value: '2', textContent: 'Block most (2)' }),
+        h('option', { value: '1', textContent: 'Strict (1)' })
+      );
+      safetySelects.set(cat, sel);
+      return h('div', { className: 'zs-rs-safety-row' },
+        h('span', { className: 'zs-rs-safety-lbl', textContent: label, title: label }),
+        wrapSelect(sel)
+      );
+    });
+    let safetyPanelOpen = false;
+    const safetyPanelEl = h('div', { className: 'zs-rs-safety-list ais-re-safety-panel is-collapsed' }, ...safetyRows);
+    const safetyEditBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn ais-re-safety-edit-btn',
+      textContent: 'Edit',
+      onClick: () => {
+        safetyPanelOpen = !safetyPanelOpen;
+        safetyPanelEl.classList.toggle('is-collapsed', !safetyPanelOpen);
+        safetyEditBtn.textContent = safetyPanelOpen ? 'Done' : 'Edit';
+      },
+    });
+
+    const syncRunSettingsParams = () => {
+      const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
+      const defTemp = (typeof meta?.defaultTemp === 'number' && Number.isFinite(meta.defaultTemp)) ? meta.defaultTemp : 1;
+      const curTemp = store.prefs.temperature;
+      const hasTemp = curTemp !== null && curTemp !== undefined && curTemp !== '' && Number.isFinite(Number(curTemp));
+      tempRange.value = String(hasTemp ? Math.max(0, Math.min(2, Number(curTemp))) : defTemp);
+      tempNumIn.value = hasTemp ? String(Math.max(0, Math.min(2, Number(curTemp)))) : '';
+      tempValEl.textContent = hasTemp ? String(curTemp) : `Default (${defTemp})`;
+      tempResetBtn.style.display = hasTemp ? '' : 'none';
+
+      const defTopP = (typeof meta?.defaultTopP === 'number' && Number.isFinite(meta.defaultTopP)) ? meta.defaultTopP : 0.95;
+      const curTopP = store.prefs.topP;
+      const hasTopP = curTopP !== null && curTopP !== undefined && curTopP !== '' && Number.isFinite(Number(curTopP));
+      topPRange.value = String(hasTopP ? Math.max(0, Math.min(1, Number(curTopP))) : defTopP);
+      topPNumIn.value = hasTopP ? String(Math.max(0, Math.min(1, Number(curTopP)))) : '';
+      topPValEl.textContent = hasTopP ? String(curTopP) : `Default (${defTopP})`;
+      topPResetBtn.style.display = hasTopP ? '' : 'none';
+
+      const capTok = (typeof meta?.maxOutTokens === 'number' && meta.maxOutTokens > 0) ? Math.round(meta.maxOutTokens) : 65536;
+      const curMax = store.prefs.maxOutputTokens;
+      const hasMax = curMax !== null && curMax !== undefined && curMax !== '' && Number.isFinite(Number(curMax));
+      maxTokNumIn.max = String(capTok);
+      maxTokNumIn.value = hasMax ? String(Math.max(1, Math.min(capTok, Math.round(Number(curMax))))) : '';
+      maxTokNumIn.placeholder = `Default (${capTok})`;
+      maxTokValEl.textContent = hasMax ? String(Math.max(1, Math.min(capTok, Math.round(Number(curMax))))) : `Default (${capTok})`;
+      maxTokResetBtn.style.display = hasMax ? '' : 'none';
+      maxTokCapNoteEl.textContent = `Up to ${capTok.toLocaleString('en-US')} output tokens.`;
+
+      const mr = Number(store.prefs.mediaResolution);
+      mediaResSelect.value = (mr === 1 || mr === 2 || mr === 3) ? String(mr) : '0';
+
+      const sMap = store.prefs.safetySettings || {};
+      for (const [cat, sel] of safetySelects.entries()) {
+        sel.value = String(Math.max(1, Math.min(5, Math.round(Number(sMap[cat] ?? sMap[String(cat)] ?? 5) || 5))));
+      }
+      renderStopChips();
+      syncCliFooter();
+    };
+
+    const makeToolToggle = ({ icon, name, sub, title, prefKey, extraBtn }) => {
+      const input = h('input', {
+        type: 'checkbox',
+        checked: Boolean(store.prefs[prefKey]),
+        onChange: (e) => {
+          store.prefs[prefKey] = Boolean(e.target.checked);
+          Z.db.markPrefsDirty(true);
+          syncToolsUi();
+        },
+      });
+      const subEl = h('span', { className: 'zs-tool-sub', textContent: sub });
+      const switchWrap = h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }));
+      const rightEl = h('span', { style: 'display:inline-flex; align-items:center; gap:6px; flex-shrink:0;' });
+      if (extraBtn) rightEl.appendChild(extraBtn);
+      rightEl.appendChild(switchWrap);
+      const row = h('div', {
+        className: 'zs-tool-row',
+        title,
+        onClick: (e) => {
+          if (extraBtn && (e.target === extraBtn || extraBtn.contains(e.target))) return;
+          if (input.disabled) return;
+          input.checked = !input.checked;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+      },
+        h('span', { className: 'zs-tool-left' },
+          h('span', { className: 'zs-tool-ic' }, makeSvg(icon, 16)),
+          h('span', { className: 'zs-tool-meta' }, h('span', { className: 'zs-tool-name', textContent: name }), subEl)
+        ),
+        rightEl
+      );
+      return { row, input, subEl };
+    };
+    const searchToolCtrl = makeToolToggle({ icon: ICONS.globe, name: 'Google Search', sub: 'Web grounding & citations', title: 'Grounding with Google Search', prefKey: 'useGoogleSearch' });
+    const urlToolCtrl = makeToolToggle({ icon: ICONS.link, name: 'URL Context', sub: 'Fetch links pasted in chat', title: 'Allow model to read URLs mentioned in conversation', prefKey: 'useUrlContext' });
+    const codeExecToolCtrl = makeToolToggle({ icon: ICONS.terminal, name: 'Code Execution', sub: 'Run Python in Google sandbox', title: 'Allow model to write and execute Python code', prefKey: 'useCodeExecution' });
+    const driveGearBtn = h('button', {
+      type: 'button', className: 'zs-tool-gear', title: 'Configure Drive PDF split settings', 'aria-label': 'Configure Drive PDF split settings',
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); C.openDriveSplitSettingsModal?.(); },
+    }, makeSvg(ICONS.settings, 14));
+    const driveToolCtrl = makeToolToggle({ icon: ICONS.drive, name: 'Upload to Drive', sub: 'Off · local IndexedDB', title: 'Upload media to Google Drive (SHA-256 deduplicated)', prefKey: 'uploadMediaToDrive', extraBtn: driveGearBtn });
+
+    const setFeatOn = (key, val) => {
+      if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
+      else {
+        store.prefs[key] = Boolean(val);
+        Z.db.markPrefsDirty(true);
+        Z.emit('features:changed', { key, enabled: isFeatEnabled(key) });
+      }
+    };
+    const makeSwitchRow = (label, checked, onChange, { desc = '', indent = false, disabled = false } = {}) => {
+      const input = h('input', {
+        type: 'checkbox',
+        checked: disabled ? false : Boolean(checked),
+        disabled,
+        onChange: (e) => onChange(Boolean(e.target.checked)),
+      });
+      return h('label', { className: 'ais-re-opt-row' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : '') },
+        h('span', { className: 'ais-re-opt-row-meta' },
+          h('span', { textContent: label }),
+          desc ? h('span', { className: 'ais-re-opt-row-desc', textContent: desc }) : null
+        ),
+        h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }))
+      );
+    };
+
+    const settingsRunCard = h('div', { className: 'cli-set-card', 'data-section': 'run-parameters' },
+      h('div', { className: 'cli-set-card-head' },
+        h('span', { className: 'cli-set-card-title', textContent: 'Run Parameters' }),
+        h('button', {
+          type: 'button',
+          className: 'cli-btn',
+          textContent: 'Reset defaults',
+          onClick: () => {
+            store.prefs.temperature = null;
+            store.prefs.topP = null;
+            store.prefs.maxOutputTokens = null;
+            store.prefs.stopSequences = [];
+            store.prefs.mediaResolution = 0;
+            store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
+            Z.db.markPrefsDirty(true);
+            syncRunSettingsParams();
+            Z.tokens?.scheduleDraftTokenRefresh?.();
+            Z.tokens?.scheduleTokenRefresh?.(true);
+          },
+        })
+      ),
+      h('div', { className: 'cli-set-two-col' },
+        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Model' })), wrapSelect(modelSelect)),
+        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })), wrapSelect(thinkLevelSelect)),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Temperature' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)),
+          h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
+        ),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Top-P' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, topPResetBtn, topPValEl)),
+          h('div', { className: 'zs-rs-range-row' }, topPRange, topPNumIn)
+        ),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Output length' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, maxTokResetBtn, maxTokValEl)),
+          maxTokNumIn,
+          maxTokCapNoteEl
+        ),
+        h('div', { 'data-test-id': 'mediaResolution' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media resolution' })), wrapSelect(mediaResSelect))
+      ),
+      h('div', { className: 'cli-stop-wrap', 'data-test-id': 'stopSequences' },
+        h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Stop sequences (max 5)' })),
+        stopChipsEl,
+        h('div', { className: 'cli-stop-add-row' },
+          stopInput,
+          h('button', { type: 'button', className: 'cli-btn', textContent: 'Add', onClick: addStopSeq })
+        )
+      ),
+      h('div', { className: 'zs-rs-param-row' },
+        h('div', { className: 'ais-re-safety-row-head' },
+          h('span', { style: 'font-size:12px; color:var(--cli-muted);', textContent: 'Safety settings' }),
+          safetyEditBtn
+        ),
+        safetyPanelEl
+      )
+    );
+
+    const settingsToolsCard = h('div', { className: 'cli-set-card', 'data-section': 'tools' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Tools' })),
+      h('div', { className: 'zs-tool-list' }, codeExecToolCtrl.row, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
+    );
+
+    const settingsWorkspaceBody = h('div', { style: 'display:flex; flex-direction:column; gap:10px;' });
+    const settingsWorkspaceCard = h('div', { className: 'cli-set-card', 'data-section': 'workspace' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Workspace & Behavior' })),
+      settingsWorkspaceBody
+    );
+
+    const settingsExtBody = h('div', { className: 'cli-ext-list' });
+    const settingsExtCard = h('div', { className: 'cli-set-card', 'data-section': 'reremake-options' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Extensions (Default OFF)' })),
+      settingsExtBody
+    );
+
+    let copyDiagResetTimer = 0;
+    const copyDiagBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      'data-action': 'copy-diagnostics',
+      textContent: 'Copy Diagnostics',
+      onClick: async () => {
+        try {
+          const snap = Z.getDiagnostics?.() || {};
+          const json = JSON.stringify(snap, null, 2);
+          if (!navigator.clipboard?.writeText) throw new Error('clipboard-unavailable');
+          await navigator.clipboard.writeText(json);
+          copyDiagBtn.textContent = 'Copied';
+          if (copyDiagResetTimer) clearTimeout(copyDiagResetTimer);
+          copyDiagResetTimer = setTimeout(() => {
+            copyDiagResetTimer = 0;
+            copyDiagBtn.textContent = 'Copy Diagnostics';
+          }, 1200);
+          Z.io?.showToast?.('Diagnostics JSON copied');
+        } catch (_) {
+          Z.io?.showToast?.('Clipboard unavailable — run window.__aisZero.getDiagnostics() in Console');
+        }
+      },
+    });
+    let legacyDataStatusText = 'Copies prompts and prompt folders read-only from ais_zero_db_v1.';
+    const legacyStatusEl = h('div', { className: 'ais-re-cap-note', textContent: legacyDataStatusText });
+    const settingsDataCard = h('div', { className: 'cli-set-card', 'data-section': 'data-storage' },
+      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Data & Storage' })),
+      h('div', { className: 'ais-re-opts-grid', style: 'grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));' },
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Storage Manager', onClick: () => C.openStorageManagerModal?.() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Chats (ZIP)', onClick: () => Z.io?.exportAllChatsZip?.() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => C.openOpticalPdfModal?.(null) }),
+        copyDiagBtn
+      ),
+      h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        style: 'align-self:flex-start;',
+        textContent: 'Import Legacy Prompts',
+        onClick: async () => {
+          const res = await Z.db?.importLegacyPrompts?.({ force: true });
+          if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
+            legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
+          } else if (res?.reason === 'no-legacy-db') {
+            legacyDataStatusText = 'Legacy database ais_zero_db_v1 not found.';
+          } else if (res?.reason === 'databases-api-unavailable') {
+            legacyDataStatusText = 'indexedDB.databases() unavailable in this browser.';
+          } else {
+            legacyDataStatusText = 'No new legacy prompts found.';
+          }
+          legacyStatusEl.textContent = legacyDataStatusText;
+          renderPromptsList();
+        },
+      }),
+      legacyStatusEl,
+      h('div', { className: 'zs-settings-divider' }),
+      h('div', { className: 'cli-shortcuts-grid' },
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle RE-Remake workspace' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+R' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Switch tab directly' }), h('span', { className: 'zs-kbd', textContent: 'Alt+1..4' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Model Picker' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+M' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings tab' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
+        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step turns on Current' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd+Up/Down' }))
+      )
+    );
+
+    const syncSettingsTab = () => {
+      const p = store.prefs;
+      const curW = Number(p.chatMaxWidthPx) || 1800;
+      const widthValLabel = h('span', { className: 'zs-rs-val-pill', textContent: curW >= 1800 ? '100%' : `${curW}px` });
+      const widthRange = h('input', {
+        type: 'range', min: '520', max: '1800', step: '20', value: String(curW),
+        onInput: (e) => {
+          p.chatMaxWidthPx = Number(e.target.value);
+          widthValLabel.textContent = p.chatMaxWidthPx >= 1800 ? '100%' : `${p.chatMaxWidthPx}px`;
+          Z.themes?.applyThemeAndLayout?.();
+          Z.db.markPrefsDirty(false);
+        },
+        onChange: () => Z.db.markPrefsDirty(true),
+      });
+      const widthChips = h('div', { className: 'zs-width-presets' },
+        ...WIDTH_PRESETS.map(([val, label]) => h('button', {
+          type: 'button',
+          className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
+          textContent: label,
+          onClick: () => { p.chatMaxWidthPx = val; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); syncSettingsTab(); },
+        }))
+      );
+      if (Z.uiRefs) { Z.uiRefs.studioWidthRange = widthRange; Z.uiRefs.studioWidthLabel = widthValLabel; }
+      settingsWorkspaceBody.replaceChildren(
+        makeSwitchRow('Auto-open RE-Remake on New Chat', Boolean(p.autoOpenWorkspace), (v) => { p.autoOpenWorkspace = v; Z.db.markPrefsDirty(true); Z.themes?.saveBootPrefsSync?.(p); }, { desc: 'Automatically enter RE-Remake on /prompts/new_chat' }),
+        makeSwitchRow('Remember last system prompt', p.persistLastSystemPrompt !== false, (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }),
+        makeSwitchRow('Monospace prose', Boolean(p.monospaceProse), (v) => { p.monospaceProse = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }, { desc: 'Render conversation text in monospace font' }),
+        makeSwitchRow('Wrap code lines', p.codeWrapLines !== false, (v) => { p.codeWrapLines = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }),
+        makeSwitchRow('Collapse all code blocks', Boolean(p.collapseAllCode), (v) => { Z.tokens?.applyCollapseAllCode?.(v); syncSettingsTab(); }, { desc: 'Collapse code blocks by default across the active chat' }),
+        makeSwitchRow('Exclude model thoughts from context', Boolean(p.hideThoughtsCtx), (v) => { Z.tokens?.applyHideThoughtsToggle?.(v); syncSettingsTab(); }, { desc: 'Exclude unprotected model thought blocks from AI context' }),
+        h('div', { className: 'zs-rs-param-row' },
+          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Stream width' }), widthValLabel),
+          h('div', { className: 'zs-rs-range-row' }, widthRange),
+          widthChips
+        )
+      );
+
+      const bmOn = isFeatEnabled('enableBookmarks');
+      const dynamicExts = (Z.getSettingsExtensions?.() || []).map((ext) => {
+        const disabled = ext.isDisabled ? Boolean(ext.isDisabled()) : false;
+        return makeSwitchRow(
+          ext.label,
+          isFeatEnabled(ext.key),
+          (v) => {
+            setFeatOn(ext.key, v);
+            ext.onChange?.(v);
+            syncSettingsTab();
+          },
+          { desc: ext.desc || '', indent: Boolean(ext.indent), disabled }
+        );
+      });
+      settingsExtBody.replaceChildren(
+        makeSwitchRow('Manual +User / +Model turns', isFeatEnabled('enableManualTurns'), (v) => setFeatOn('enableManualTurns', v)),
+        makeSwitchRow('Canvas Minimap Scrollbar', isFeatEnabled('enableMinimap'), (v) => setFeatOn('enableMinimap', v)),
+        makeSwitchRow('Bookmarks', bmOn, (v) => { setFeatOn('enableBookmarks', v); syncSettingsTab(); }),
+        makeSwitchRow('Bookmark Selection Popup', isFeatEnabled('enableBookmarkSelectionPopup'), (v) => setFeatOn('enableBookmarkSelectionPopup', v), { indent: true, disabled: !bmOn }),
+        makeSwitchRow('Quick Snippets', isFeatEnabled('enableSnippets'), (v) => setFeatOn('enableSnippets', v)),
+        makeSwitchRow('Command Palette (Ctrl+K)', isFeatEnabled('enableCommandPalette'), (v) => setFeatOn('enableCommandPalette', v)),
+        ...dynamicExts
+      );
+      syncRunSettingsParams();
+    };
+
+    const settingsNav = h('div', { className: 'cli-settings-nav' },
+      ...[
+        ['Run Parameters', settingsRunCard],
+        ['Tools', settingsToolsCard],
+        ['Workspace', settingsWorkspaceCard],
+        ['Extensions', settingsExtCard],
+        ['Data & Storage', settingsDataCard],
+      ].map(([label, target]) => h('button', {
+        type: 'button',
+        className: 'cli-btn',
+        textContent: label,
+        onClick: () => target.scrollIntoView?.({ block: 'start' }),
+      }))
+    );
+
+    const panelSettings = h('section', {
+      className: 'cli-tab-panel cli-view-settings',
+      'data-panel': 'settings',
+      tabindex: '-1',
+    },
+      settingsNav,
+      h('div', { className: 'cli-settings-scroll' },
+        h('div', { className: 'cli-settings-grid' },
+          settingsRunCard,
+          settingsToolsCard,
+          settingsWorkspaceCard,
+          settingsExtCard,
+          settingsDataCard
+        )
+      ),
+      h('footer', { className: 'cli-keybar' },
+        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
+        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
+        makeKbBtn('esc', 'back', () => switchTab('current'))
+      )
+    );
+
+    const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
+
+    return {
+      panel: panelSettings,
+      sync: syncSettingsTab,
+      syncRunSettingsParams,
+      scrollToTools: () => settingsToolsCard?.scrollIntoView?.({ block: 'start' }),
+      onActivate: () => {
+        syncSettingsTab();
+        requestAnimationFrame(() => panelSettings.focus?.());
+      },
+      refs: {
+        rightSide: panelSettings,
+        modelSelect,
+        thinkLevelSelect,
+        searchToolCtrl,
+        urlToolCtrl,
+        codeExecToolCtrl,
+        driveToolCtrl,
+        runSettingsCard: settingsRunCard,
+        runSettingsBadges,
+        syncRunSettingsParams,
+        syncSettingsTab,
+        studioWidthRange: null,
+        studioWidthLabel: null,
+      },
+    };
+  }
+
+  (C._cliTabs = C._cliTabs || {}).settings = {
+    build: buildSettingsTab,
+  };
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 07f_cli_settings_tab.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 07g_cli_shell_ui.js >>>>>>>>>>>>>>>>>>>>
+
+/* === MODULE 07G: OPTION 4 COPILOT CLI-STYLE 4-TAB SHELL UI === */
+(() => {
+  'use strict';
+
+  try { if (window.top !== window.self) return; } catch (_) { return; }
+
+  const Z = window.__aisZero;
+  const C = Z?.uiCtrl;
+  if (!Z || !C) return;
+  let cliTabMods;
+  try {
+    cliTabMods = C._cliTabs || {};
+  } finally {
+    delete C._cliTabs;
+  }
+  if (!Z.registerModule('07g_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
+  const sessionsMod = cliTabMods.sessions;
+  const promptsMod = cliTabMods.prompts;
+  const settingsMod = cliTabMods.settings;
+  if (!sessionsMod || !promptsMod || !settingsMod) return;
+  const { startFreshSession, ensureFreshSessionOnEnter } = sessionsMod;
+  const { syncPromptFromLocalFile, unlinkPromptLocalFile } = promptsMod;
 
   const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
   const {
-    WIDTH_PRESETS,
     isPlaygroundRoute,
     hasNativeShellContainer,
     appendMarkedSnippet,
@@ -22159,9 +23858,6 @@
     renderModelSelect,
     closeMoveMenu,
     createNewChatHelper,
-    createNewPromptHelper,
-    deleteChatInteractive,
-    bindListRootDropHandlers,
     renderChatsList,
     renderPromptsList,
     renderChatMessages,
@@ -22404,186 +24100,6 @@
     });
   }
 
-  const PROMPT_SYNC_KV_PREFIX = 'prompt_sync:';
-  const promptSyncInFlight = new Set();
-
-  function hasFsAccessPicker() {
-    return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
-  }
-
-  async function ensureHandleReadPermission(handle) {
-    if (!handle) return false;
-    try {
-      if (typeof handle.queryPermission === 'function') {
-        const cur = await handle.queryPermission({ mode: 'read' });
-        if (cur === 'granted') return true;
-      }
-      if (typeof handle.requestPermission === 'function') {
-        const next = await handle.requestPermission({ mode: 'read' });
-        return next === 'granted';
-      }
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  async function pickLocalPromptFile() {
-    if (hasFsAccessPicker()) {
-      try {
-        const [handle] = await window.showOpenFilePicker({
-          id: 'reremake-prompt-sync',
-          multiple: false,
-          excludeAcceptAllOption: false,
-          types: [{
-            description: 'Prompt text files',
-            accept: {
-              'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.prompt'],
-              'application/json': ['.json'],
-              'application/xml': ['.xml'],
-              'text/yaml': ['.yaml', '.yml'],
-            },
-          }],
-        });
-        if (!handle) return null;
-        const file = await handle.getFile();
-        return { handle, file, persistent: true };
-      } catch (err) {
-        if (err?.name === 'AbortError') return null;
-        throw err;
-      }
-    }
-    return await new Promise((resolve) => {
-      const inp = document.createElement('input');
-      inp.type = 'file';
-      inp.accept = '.txt,.md,.markdown,.prompt,.xml,.yaml,.yml,.json';
-      inp.style.display = 'none';
-      let done = false;
-      const finish = (val) => {
-        if (done) return;
-        done = true;
-        inp.remove();
-        resolve(val);
-      };
-      inp.addEventListener('change', () => {
-        const file = inp.files?.[0] || null;
-        finish(file ? { handle: null, file, persistent: false } : null);
-      }, { once: true });
-      inp.addEventListener('cancel', () => finish(null), { once: true });
-      document.body.appendChild(inp);
-      inp.click();
-    });
-  }
-
-  async function syncPromptFromLocalFile(prompt, opts = {}) {
-    if (!prompt || !prompt.id) return { ok: false, reason: 'no-prompt' };
-    if (promptSyncInFlight.has(prompt.id)) return { ok: false, reason: 'busy' };
-    const forcePick = Boolean(opts.forcePick);
-    promptSyncInFlight.add(prompt.id);
-    try {
-      let handle = null;
-      let file = null;
-      let persistent = false;
-
-      if (!forcePick && hasFsAccessPicker()) {
-        handle = await Z.db?.getKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
-        if (handle) {
-          const okPerm = await ensureHandleReadPermission(handle);
-          if (okPerm) {
-            try {
-              file = await handle.getFile();
-              persistent = true;
-            } catch (err) {
-              if (err?.name === 'NotFoundError') {
-                Z.io?.showToast?.(`Linked file "${prompt.syncFileName || handle.name || 'file'}" not found — pick a file to re-link`, 3800);
-              }
-              handle = null;
-              file = null;
-            }
-          } else {
-            Z.io?.showToast?.('File read permission denied — pick file to re-link', 3600);
-            handle = null;
-          }
-        }
-      }
-
-      if (!file) {
-        const picked = await pickLocalPromptFile();
-        if (!picked || !picked.file) return { ok: false, cancelled: true };
-        if (!Z.db?.store?.prompts?.some((x) => x && x.id === prompt.id)) {
-          return { ok: false, reason: 'deleted' };
-        }
-        handle = picked.handle;
-        file = picked.file;
-        persistent = Boolean(picked.persistent && handle);
-        if (persistent) {
-          const saved = await Z.db?.saveKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id, handle);
-          if (saved === false) persistent = false;
-        }
-      }
-
-      const livePrompt = Z.db?.store?.prompts?.find((x) => x && x.id === prompt.id);
-      if (!livePrompt) {
-        return { ok: false, reason: 'deleted' };
-      }
-
-      const rawText = await file.text();
-      const nextText = String(rawText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-      const prevNorm = String(livePrompt.text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-      const changed = nextText !== prevNorm;
-      const delta = nextText.length - prevNorm.length;
-      const fileName = String(file.name || livePrompt.syncFileName || 'prompt.txt');
-
-      if (persistent) {
-        livePrompt.syncFileName = fileName;
-        livePrompt.syncUpdatedAt = Date.now();
-      }
-      if (changed) {
-        livePrompt.text = nextText;
-        livePrompt.updatedAt = Date.now();
-      }
-      if (changed || persistent) {
-        await Z.db?.markPromptDirty?.(livePrompt.id, true);
-      }
-      if (changed && uiRefs?.prBodyTa && Z.db?.getActiveSystemPrompt?.()?.id === livePrompt.id) {
-        uiRefs.prBodyTa.value = livePrompt.text;
-      }
-      if (uiRefs?.syncPromptsEditor) uiRefs.syncPromptsEditor();
-      renderPromptsList();
-      uiRefs?.syncCliFooter?.();
-      Z.tokens?.scheduleTokenRefresh?.(true);
-
-      const deltaStr = !changed
-        ? 'unchanged'
-        : `${delta >= 0 ? '+' : ''}${delta} chars`;
-      const verb = persistent ? 'Synced' : 'Loaded';
-      Z.io?.showToast?.(`${verb} "${fileName}" (${deltaStr})`, 2800);
-      return { ok: true, changed, delta, persistent, fileName };
-    } catch (err) {
-      const msg = String(err?.message || err);
-      Z.io?.showToast?.(`Prompt file sync failed: ${msg}`, 3600);
-      return { ok: false, error: msg };
-    } finally {
-      promptSyncInFlight.delete(prompt.id);
-    }
-  }
-
-  async function unlinkPromptLocalFile(prompt) {
-    if (!prompt || !prompt.id) return false;
-    if (promptSyncInFlight.has(prompt.id)) {
-      Z.io?.showToast?.('Wait for local file sync to finish', 2000);
-      return false;
-    }
-    delete prompt.syncFileName;
-    delete prompt.syncUpdatedAt;
-    await Z.db?.deleteKvImmediate?.(PROMPT_SYNC_KV_PREFIX + prompt.id);
-    await Z.db?.markPromptDirty?.(prompt.id, true);
-    uiRefs?.syncPromptsEditor?.();
-    renderPromptsList();
-    Z.io?.showToast?.('Unlinked local file', 2000);
-    return true;
-  }
 
   function ensureUiBuilt() {
     if (uiBuilt && cachedRootEl) return cachedRootEl;
@@ -22888,7 +24404,7 @@
         menu.append(makeItem(ICONS.download, 'Pull Current AI Studio Chat', () => Z.io?.pullDrivePromptById?.(nativeDriveId)));
       }
       menu.append(makeItem(ICONS.folderOpen, 'Browse Drive in Sessions...', () => {
-        setSessionsSource('drive');
+        sessionsTab.setSource('drive');
         switchTab('sessions');
       }));
 
@@ -23189,7 +24705,7 @@
         return true;
       }
       if (cmd === '/sessions') {
-        if (CLI_SOURCES.includes(argLow)) setSessionsSource(argLow);
+        if (CLI_SOURCES.includes(argLow)) sessionsTab.setSource(argLow);
         switchTab('sessions');
         return true;
       }
@@ -23246,7 +24762,7 @@
         if (argLow === 'auto' || argLow === 'default' || argLow === 'reset') {
           store.prefs.temperature = null;
           Z.db.markPrefsDirty(true);
-          syncRunSettingsParams();
+          settingsTab.syncRunSettingsParams();
           syncCliFooter();
           Z.io?.showToast?.('Temperature reset to model default');
           return true;
@@ -23258,7 +24774,7 @@
         }
         store.prefs.temperature = Math.round(n * 1000) / 1000;
         Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
+        settingsTab.syncRunSettingsParams();
         syncCliFooter();
         Z.io?.showToast?.(`Temperature: ${store.prefs.temperature}`);
         return true;
@@ -23300,7 +24816,7 @@
           await Z.io?.pushChatToDrive?.(activeChat.id);
           return true;
         }
-        setSessionsSource('drive');
+        sessionsTab.setSource('drive');
         switchTab('sessions');
         return true;
       }
@@ -23350,7 +24866,7 @@
           return true;
         }
         switchTab('settings');
-        requestAnimationFrame(() => settingsToolsCard?.scrollIntoView?.({ block: 'start' }));
+        requestAnimationFrame(() => settingsTab.scrollToTools?.());
         return true;
       }
       if (cmd === '/settings') {
@@ -23970,357 +25486,6 @@
     const currentMainEl = h('main', { className: 'cli-current-main zs-main' }, sessionSubbarEl, centerStage, bottomDockEl);
     const panelCurrent = h('section', { className: 'cli-tab-panel cli-view-current is-active', 'data-panel': 'current' }, currentMainEl);
 
-    // ── Tab 2: Sessions ──
-    let sessionsSource = Z.uiState.sessionsSource || 'all';
-    let sessionsSelectedIdx = 0;
-    let lastSyncedActiveChatId = null;
-    let sessionsQuery = '';
-    let sessionsRenamingId = null;
-    let driveRemoteItems = [];
-    let driveRemoteLoading = false;
-    let driveRemoteError = '';
-    let driveRemoteLoadedOnce = false;
-    let sessionsVisibleRows = [];
-
-    const sFilterChips = {};
-    const sFilterLeft = h('div', { className: 'cli-filter-left' },
-      h('span', { className: 'cli-filter-lbl', textContent: 'Source:' }),
-      ...CLI_SOURCES.map((src) => {
-        const chip = h('button', {
-          type: 'button',
-          className: 'cli-src-chip' + (src === sessionsSource ? ' is-active' : ''),
-          'data-source': src,
-          textContent: CLI_SOURCE_LABELS[src],
-          onClick: () => setSessionsSource(src),
-        });
-        sFilterChips[src] = chip;
-        return chip;
-      })
-    );
-    const sStatsEl = h('div', { className: 'cli-filter-right' });
-    const sNewBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn primary',
-      textContent: '+ New',
-      onClick: async () => {
-        const res = await startFreshSession();
-        switchTab('current');
-        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
-      },
-    });
-    const sImportBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn',
-      textContent: 'Import',
-      onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()),
-    });
-    const sRefreshBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn',
-      textContent: 'Refresh',
-      style: 'display:none;',
-      onClick: () => loadDriveSessions(true),
-    });
-    const sSearchRow = h('div', { className: 'cli-inline-search-row' });
-    const sSearchInput = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      placeholder: 'Filter sessions... (Esc to close)',
-      onInput: (e) => {
-        sessionsQuery = e.target.value || '';
-        sessionsSelectedIdx = 0;
-        renderSessionsTable();
-      },
-      onKeydown: (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          sSearchRow.classList.remove('open');
-          sSearchInput.blur?.();
-          panelSessions.focus?.();
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          e.stopPropagation();
-          activateSelectedSession();
-        } else if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (sessionsVisibleRows.length) {
-            sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length;
-            renderSessionsTable({ scrollIntoView: true });
-          }
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (sessionsVisibleRows.length) {
-            sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length;
-            renderSessionsTable({ scrollIntoView: true });
-          }
-        }
-      },
-    });
-    sSearchRow.append(
-      sSearchInput,
-      h('button', {
-        type: 'button',
-        className: 'cli-btn',
-        textContent: 'Clear',
-        onClick: () => {
-          sessionsQuery = '';
-          sSearchInput.value = '';
-          sessionsSelectedIdx = 0;
-          sSearchRow.classList.remove('open');
-          renderSessionsTable();
-        },
-      })
-    );
-
-    const sTableBody = h('div', { className: 'cli-s-body' });
-    const sTableHead = h('div', { className: 'cli-s-head' },
-      h('span', {}),
-      h('span', {}),
-      h('span', { textContent: 'Session' }),
-      h('span', { className: 'cli-col-model', textContent: 'Model' }),
-      h('span', { className: 'cli-s-num cli-col-turns', textContent: 'Turns' }),
-      h('span', { className: 'cli-s-num cli-col-tokens', textContent: 'Tokens' }),
-      h('span', { className: 'is-sort', textContent: 'Last updated' }),
-      h('span', { textContent: 'Sync' })
-    );
-
-    const setSessionsSource = (src) => {
-      if (!CLI_SOURCES.includes(src)) return;
-      sessionsSource = src;
-      Z.uiState.sessionsSource = src;
-      sessionsSelectedIdx = 0;
-      for (const k of CLI_SOURCES) {
-        sFilterChips[k]?.classList?.toggle('is-active', k === src);
-      }
-      sRefreshBtn.style.display = src === 'drive' ? '' : 'none';
-      if (src === 'drive' && !driveRemoteLoadedOnce && !driveRemoteLoading) {
-        loadDriveSessions(false);
-      } else {
-        renderSessionsTable({ syncActive: true });
-      }
-    };
-
-    const loadDriveSessions = async (force = false) => {
-      if (driveRemoteLoading) return;
-      if (driveRemoteLoadedOnce && !force) { renderSessionsTable({ syncActive: true }); return; }
-      if (!Z.rpc?.listDrivePromptFiles) {
-        driveRemoteError = 'Google Drive API helper unavailable.';
-        renderSessionsTable();
-        return;
-      }
-      driveRemoteLoading = true;
-      driveRemoteError = '';
-      renderSessionsTable();
-      try {
-        driveRemoteItems = await Z.rpc.listDrivePromptFiles(200);
-        driveRemoteLoadedOnce = true;
-      } catch (err) {
-        driveRemoteError = String(err?.message || err);
-      } finally {
-        driveRemoteLoading = false;
-        renderSessionsTable(sessionsSource === 'drive' ? { syncActive: true } : undefined);
-      }
-    };
-
-    const activateSelectedSession = async () => {
-      const row = sessionsVisibleRows[sessionsSelectedIdx];
-      if (!row) return;
-      if (row.kind === 'drive') {
-        const res = await Z.io?.pullDrivePromptById?.(row.item.id);
-        if (res?.ok) switchTab('current');
-      } else {
-        await Z.db.selectChat(row.item.id, null);
-        switchTab('current');
-      }
-    };
-
-    const renderSessionsTable = (opts = null) => {
-      const syncActive = Boolean(opts?.syncActive);
-      const activeId = store.prefs?.activeChatId || null;
-      const activeChanged = Boolean(activeId && activeId !== lastSyncedActiveChatId);
-      const scrollIntoView = Boolean(opts?.scrollIntoView || syncActive || activeChanged);
-      const allChats = store.chats || [];
-      const linkedCount = allChats.filter((c) => Boolean(c?.linkedDriveId)).length;
-      const pinnedCount = allChats.filter((c) => Boolean(c?.starred)).length;
-      sStatsEl.replaceChildren(
-        h('span', { textContent: `${allChats.length} sessions` }),
-        h('span', { textContent: '\u00b7' }),
-        h('strong', { textContent: `${linkedCount} drive linked` }),
-        h('span', { textContent: '\u00b7' }),
-        h('span', { textContent: `${pinnedCount} pinned` }),
-        sRefreshBtn,
-        sNewBtn,
-        sImportBtn
-      );
-
-      const q = sessionsQuery.trim().toLowerCase();
-      if (sessionsSource === 'drive') {
-        if (driveRemoteLoading) {
-          sessionsVisibleRows = [];
-          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: 'Loading Google AI Studio Drive prompts...' }));
-          return;
-        }
-        if (driveRemoteError) {
-          sessionsVisibleRows = [];
-          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: `Drive list error: ${driveRemoteError}` }));
-          return;
-        }
-        const linkedMap = new Map();
-        for (const c of allChats) if (c?.linkedDriveId) linkedMap.set(c.linkedDriveId, c);
-        const list = (driveRemoteItems || [])
-          .filter((f) => !q || String(f.name || '').toLowerCase().includes(q))
-          .map((f) => ({ kind: 'drive', item: f, local: linkedMap.get(f.id) || null }));
-        sessionsVisibleRows = list;
-        if (!list.length) {
-          sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No Drive prompts match filter.' : 'No AI Studio prompt files found on Google Drive.' }));
-          return;
-        }
-        if ((syncActive || activeChanged) && list.length) {
-          const activeChat = Z.db.getActiveChat?.();
-          if (activeChat?.linkedDriveId) {
-            const hit = list.findIndex((e) => e.item.id === activeChat.linkedDriveId);
-            if (hit >= 0) {
-              sessionsSelectedIdx = hit;
-              lastSyncedActiveChatId = activeId;
-            }
-          }
-        }
-        if (sessionsSelectedIdx >= list.length) sessionsSelectedIdx = list.length - 1;
-        if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
-        const rows = list.map((ent, idx) => {
-          const isAct = idx === sessionsSelectedIdx;
-          const isLinked = Boolean(ent.local);
-          const mTs = ent.item.modifiedTime ? Date.parse(ent.item.modifiedTime) : 0;
-          const szStr = ent.item.size ? (C.formatStorageBytes?.(Number(ent.item.size)) || '-') : '-';
-          return h('div', {
-            className: 'cli-s-row' + (isAct ? ' is-active' : ''),
-            'data-drive-id': ent.item.id,
-            onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
-            onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
-          },
-            h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
-            h('span', { className: isLinked ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' }),
-            h('span', { className: 'cli-s-title', textContent: ent.item.name || 'Untitled Drive prompt' }),
-            h('span', { className: 'cli-s-model cli-col-model', textContent: 'ai-studio' }),
-            h('span', { className: 'cli-s-num cli-col-turns', textContent: '-' }),
-            h('span', { className: 'cli-s-num cli-col-tokens', textContent: szStr }),
-            h('span', { className: 'cli-s-upd', textContent: mTs ? formatRelativeTime(mTs) : '-' }),
-            h('span', { className: 'cli-s-sync ' + (isLinked ? 'is-drive' : 'is-remote') },
-              isLinked ? h('span', { className: 'cli-dot-g' }) : null,
-              h('span', { textContent: isLinked ? 'Linked' : 'Remote' })
-            )
-          );
-        });
-        sTableBody.replaceChildren(...rows);
-        if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
-        return;
-      }
-
-      const filtered = allChats.filter((c) => {
-        if (sessionsSource === 'local' && c.linkedDriveId) return false;
-        if (sessionsSource === 'linked' && !c.linkedDriveId) return false;
-        if (sessionsSource === 'pinned' && !c.starred) return false;
-        if (q && !String(c.title || '').toLowerCase().includes(q)) return false;
-        return true;
-      }).slice().sort((a, b) => {
-        const sa = Boolean(a.starred);
-        const sb = Boolean(b.starred);
-        if (sa !== sb) return sa ? -1 : 1;
-        return (Number(b.updatedAt) || Number(b.sortOrder) || 0) - (Number(a.updatedAt) || Number(a.sortOrder) || 0);
-      });
-
-      sessionsVisibleRows = filtered.map((c) => ({ kind: 'local', item: c }));
-      if (!filtered.length) {
-        sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No sessions match filter.' : 'No sessions in this source view.' }));
-        return;
-      }
-      if ((syncActive || activeChanged) && activeId) {
-        const actIdx = filtered.findIndex((c) => c.id === activeId);
-        if (actIdx >= 0) {
-          sessionsSelectedIdx = actIdx;
-          lastSyncedActiveChatId = activeId;
-        } else if (sessionsSource === 'all' && !q) {
-          lastSyncedActiveChatId = activeId;
-        }
-      }
-      if (sessionsSelectedIdx >= filtered.length) sessionsSelectedIdx = filtered.length - 1;
-      if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
-
-      const shortModel = String(store.prefs.modelId || '').replace(/^models\//, '') || '-';
-      const rows = filtered.map((c, idx) => {
-        const isAct = idx === sessionsSelectedIdx;
-        const isRenaming = sessionsRenamingId === c.id;
-        const loaded = store.bodies.get(c.id);
-        const turns = Array.isArray(loaded) ? loaded.length : (Number(c.messageCount) || 0);
-        const tokInfo = Z.tokens?.getChatListTokenInfo?.(c);
-        const tokStr = tokInfo && tokInfo.tokens !== null ? `${tokInfo.exact ? '' : '~'}${Z.tokens.formatTokCompact(tokInfo.tokens)}` : '-';
-        let titleEl;
-        if (isRenaming) {
-          let done = false;
-          const inp = h('input', {
-            type: 'text',
-            className: 'zs-chat-rename-in',
-            value: c.title || '',
-            onClick: (e) => e.stopPropagation(),
-            onKeydown: async (e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault(); e.stopPropagation();
-                if (done) return; done = true;
-                c.title = inp.value.trim() || c.title || 'Untitled';
-                c.updatedAt = Date.now();
-                sessionsRenamingId = null;
-                await Z.db.markChatDirty(c.id, true);
-                renderChatsList();
-                renderSessionsTable();
-              } else if (e.key === 'Escape') {
-                e.preventDefault(); e.stopPropagation();
-                if (done) return; done = true;
-                sessionsRenamingId = null;
-                renderSessionsTable();
-              }
-            },
-            onBlur: async () => {
-              if (done) return; done = true;
-              c.title = inp.value.trim() || c.title || 'Untitled';
-              sessionsRenamingId = null;
-              await Z.db.markChatDirty(c.id, true);
-              renderChatsList();
-              renderSessionsTable();
-            },
-          });
-          titleEl = inp;
-          requestAnimationFrame(() => { inp.focus?.(); inp.select?.(); });
-        } else {
-          titleEl = h('span', { className: 'cli-s-title', textContent: c.title || 'Untitled' });
-        }
-
-        const iconNode = c.starred
-          ? h('span', { className: 'cli-s-pin', textContent: '\u2605' })
-          : h('span', { className: c.linkedDriveId ? 'cli-dot-g' : 'cli-dot-l', style: 'margin:0 auto;' });
-
-        return h('div', {
-          className: 'cli-s-row' + (isAct ? ' is-active' : ''),
-          'data-chat-id': c.id,
-          onClick: () => { sessionsSelectedIdx = idx; renderSessionsTable(); },
-          onDblclick: () => { sessionsSelectedIdx = idx; activateSelectedSession(); },
-        },
-          h('span', { className: 'cli-s-cur', textContent: isAct ? '\u203a' : '' }),
-          iconNode,
-          titleEl,
-          h('span', { className: 'cli-s-model cli-col-model', textContent: shortModel }),
-          h('span', { className: 'cli-s-num cli-col-turns', textContent: String(turns) }),
-          h('span', { className: 'cli-s-num cli-col-tokens', textContent: tokStr }),
-          h('span', { className: 'cli-s-upd', textContent: formatRelativeTime(c.updatedAt || c.sortOrder) }),
-          h('span', { className: 'cli-s-sync' + (c.linkedDriveId ? ' is-drive' : '') },
-            c.linkedDriveId ? h('span', { className: 'cli-dot-g' }) : null,
-            h('span', { textContent: c.linkedDriveId ? 'Drive' : 'local' })
-          )
-        );
-      });
-      sTableBody.replaceChildren(...rows);
-      if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
-    };
 
     const makeKbBtn = (key, label, fn) => h('button', {
       type: 'button',
@@ -24328,794 +25493,24 @@
       onClick: fn,
     }, h('b', { textContent: key }), ` ${label}`);
 
-    const sessionsKeybar = h('footer', { className: 'cli-keybar' },
-      makeKbBtn('/', 'search', () => { sSearchRow.classList.add('open'); sSearchInput.focus?.(); }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      h('span', {}, h('b', { textContent: '\u2191/\u2193' }), ' navigate'),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('enter', 'open', () => activateSelectedSession()),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      h('span', {}, h('b', { textContent: '\u2190/\u2192' }), ' source'),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('n', 'new', async () => {
-        const res = await startFreshSession();
-        switchTab('current');
-        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('r', 'rename', () => {
-        const row = sessionsVisibleRows[sessionsSelectedIdx];
-        if (row?.kind === 'local') { sessionsRenamingId = row.item.id; renderSessionsTable(); }
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('d', 'delete', async () => {
-        const row = sessionsVisibleRows[sessionsSelectedIdx];
-        if (row?.kind === 'local') { await deleteChatInteractive(row.item, false); renderSessionsTable(); }
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('p', 'pin', () => {
-        const row = sessionsVisibleRows[sessionsSelectedIdx];
-        if (row?.kind === 'local') { Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); }
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('u', 'sync', async () => {
-        const row = sessionsVisibleRows[sessionsSelectedIdx];
-        if (!row) return;
-        if (row.kind === 'drive') { await Z.io?.pullDrivePromptById?.(row.item.id); renderSessionsTable(); }
-        else { await Z.io?.pushChatToDrive?.(row.item.id); renderSessionsTable(); }
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('e', 'export', () => {
-        const row = sessionsVisibleRows[sessionsSelectedIdx];
-        if (!row) return;
-        if (row.kind === 'local') openExportPicker(row.item);
-        else Z.io?.showToast?.('Pull Drive session locally before exporting');
-      }),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('tab', 'next tab', () => cycleTab(1)),
-      h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('esc', 'back', () => switchTab('current'))
-    );
-
-    const panelSessions = h('section', {
-      className: 'cli-tab-panel cli-view-sessions',
-      'data-panel': 'sessions',
-      tabindex: '-1',
-    },
-      h('div', { className: 'cli-filter-bar' }, sFilterLeft, sStatsEl),
-      sSearchRow,
-      h('div', { className: 'cli-sessions-table-wrap' }, sTableHead, sTableBody),
-      sessionsKeybar
-    );
-
-    // ── Tab 3: Prompts (2-Pane Split) ──
-    const promptsSearch = h('input', {
-      className: 'zs-input',
-      placeholder: 'Search prompts...',
-      onInput: (e) => {
-        Z.uiState.promptFilter = e.target.value;
-        renderPromptsList();
-      },
-    });
-    const promptsListBox = h('div', { className: 'zs-side-scroll' });
-    promptsListBox.addEventListener('scroll', () => { closeMoveMenu(); }, { passive: true });
-    bindListRootDropHandlers(promptsListBox, 'prompt');
-
-    const prTitleIn = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      placeholder: 'Prompt title...',
-      onInput: (e) => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        activeSys.title = e.target.value;
-        activeSys.updatedAt = Date.now();
-        Z.db.markPromptDirty?.(activeSys.id, false);
-        syncCliFooter();
-      },
-      onBlur: () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
-      },
-    });
-    const prBodyTa = h('textarea', {
-      className: 'cli-pr-ed-ta',
-      placeholder: 'Write system instructions for the model...',
-      onInput: (e) => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        activeSys.text = e.target.value;
-        activeSys.updatedAt = Date.now();
-        Z.db.markPromptDirty?.(activeSys.id, false);
-        updatePrFoot(activeSys.text);
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-      onBlur: () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (activeSys) { Z.db.markPromptDirty?.(activeSys.id, true); renderPromptsList(); }
-      },
-    });
-    const prMetaEl = h('span', { textContent: '0 chars' });
-    const prDelBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn danger',
-      textContent: 'Delete',
-      onClick: async () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        const deleted = await C.deletePromptInteractive?.(activeSys);
-        if (!deleted) return;
-        renderPromptsList();
-        syncPromptsEditor();
-        syncCliFooter();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const prSyncBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn cli-pr-sync-btn',
-      textContent: 'Link file',
-      onClick: async (e) => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        await syncPromptFromLocalFile(activeSys, { forcePick: Boolean(e?.shiftKey) || !activeSys.syncFileName });
-      },
-    });
-    const prUnlinkBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn cli-pr-unlink-btn',
-      textContent: 'Unlink',
-      style: 'display:none;',
-      onClick: async () => {
-        const activeSys = Z.db.getActiveSystemPrompt?.();
-        if (!activeSys) return;
-        await unlinkPromptLocalFile(activeSys);
-      },
-    });
-    const prUnsetBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn',
-      textContent: 'Unset',
-      onClick: () => {
-        Z.db.setChatSystemPrompt?.(null);
-        renderPromptsList();
-        syncPromptsEditor();
-        syncCliFooter();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const updatePrFoot = (txt) => {
-      const len = String(txt || '').length;
-      const approxTok = Math.ceil(len / 4);
-      prMetaEl.textContent = `${len.toLocaleString('en-US')} chars \u00b7 ~${approxTok.toLocaleString('en-US')} tok`;
+    const uiCtx = {
+      store,
+      CLI_SOURCES,
+      CLI_SOURCE_LABELS,
+      formatRelativeTime,
+      isFeatEnabled,
+      makeKbBtn,
+      openExportPicker,
+      switchTab: (id) => switchTab(id),
+      cycleTab: (d) => cycleTab(d),
+      syncCliFooter: () => syncCliFooter(),
     };
-    const syncPromptsEditor = () => {
-      const activeSys = Z.db.getActiveSystemPrompt?.();
-      const canPersist = hasFsAccessPicker();
-      if (activeSys) {
-        prTitleIn.disabled = false;
-        prBodyTa.disabled = false;
-        prDelBtn.disabled = false;
-        prUnsetBtn.disabled = false;
-        prSyncBtn.disabled = false;
-        if (canPersist) {
-          if (activeSys.syncFileName) {
-            prSyncBtn.textContent = `Resync \u00b7 ${activeSys.syncFileName}`;
-            const syncedAt = activeSys.syncUpdatedAt ? ` \u00b7 synced ${fmtTime(activeSys.syncUpdatedAt)}` : '';
-            prSyncBtn.title = `Resync from ${activeSys.syncFileName}${syncedAt} (Shift+Click to choose another file)`;
-            prUnlinkBtn.style.display = '';
-          } else {
-            prSyncBtn.textContent = 'Link file';
-            prSyncBtn.title = 'Link a local text file for 1-click resync';
-            prUnlinkBtn.style.display = 'none';
-          }
-        } else {
-          prSyncBtn.textContent = 'Load file...';
-          prSyncBtn.title = 'Load prompt text from a local file (one-shot)';
-          prUnlinkBtn.style.display = 'none';
-        }
-        if (document.activeElement !== prTitleIn) prTitleIn.value = String(activeSys.title || '');
-        if (document.activeElement !== prBodyTa) prBodyTa.value = String(activeSys.text || '');
-        updatePrFoot(activeSys.text);
-      } else {
-        prTitleIn.disabled = true;
-        prBodyTa.disabled = true;
-        prDelBtn.disabled = true;
-        prUnsetBtn.disabled = true;
-        prSyncBtn.disabled = true;
-        prSyncBtn.textContent = canPersist ? 'Link file' : 'Load file...';
-        prSyncBtn.title = 'Select or create a system prompt first';
-        prUnlinkBtn.style.display = 'none';
-        if (document.activeElement !== prTitleIn) prTitleIn.value = '';
-        if (document.activeElement !== prBodyTa) prBodyTa.value = '';
-        prMetaEl.textContent = 'No system instruction bound to current session';
-      }
-    };
-
-    const panelPrompts = h('section', {
-      className: 'cli-tab-panel cli-view-prompts',
-      'data-panel': 'prompts',
-      tabindex: '-1',
-    },
-      h('div', { className: 'cli-prompts-split' },
-        h('div', { className: 'cli-prompts-list-pane' },
-          h('div', { className: 'cli-prompts-tools' },
-            h('button', {
-              type: 'button',
-              className: 'cli-btn primary',
-              textContent: '+ New',
-              onClick: async () => { await createNewPromptHelper(null); syncPromptsEditor(); syncCliFooter(); },
-            }),
-            h('button', {
-              type: 'button',
-              className: 'cli-btn',
-              title: 'Create prompt folder',
-              textContent: 'Folder',
-              onClick: async () => {
-                await Z.db.initDb();
-                const fld = Z.db.addFolder('prompt');
-                C.state.renamingFolderKey = `prompt:${fld.id}`;
-                C.state.confirmingDeleteFolderKey = null;
-                renderPromptsList();
-              },
-            }),
-            h('button', {
-              type: 'button',
-              className: 'cli-btn',
-              title: 'Import prompts',
-              textContent: 'Import',
-              onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()),
-            }),
-            h('button', {
-              type: 'button',
-              className: 'cli-btn',
-              title: 'Export prompts (.zip)',
-              textContent: 'Export',
-              onClick: () => Z.io?.exportAllPromptsZip?.(),
-            })
-          ),
-          h('div', { className: 'cli-prompts-search' }, promptsSearch),
-          promptsListBox
-        ),
-        h('div', { className: 'cli-prompts-editor-pane' },
-          h('div', { className: 'cli-pr-ed-head' }, prTitleIn, prUnsetBtn, prDelBtn),
-          prBodyTa,
-          h('div', { className: 'cli-pr-ed-foot' },
-            prMetaEl,
-            h('div', { className: 'cli-pr-sync-wrap' }, prSyncBtn, prUnlinkBtn),
-            h('span', { textContent: 'IDB (ais_reremake_db_v1)' })
-          )
-        )
-      ),
-      h('footer', { className: 'cli-keybar' },
-        makeKbBtn('n', 'new prompt', async () => { await createNewPromptHelper(null); syncPromptsEditor(); }),
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        makeKbBtn('/', 'search', () => promptsSearch.focus?.()),
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        makeKbBtn('esc', 'back', () => switchTab('current'))
-      )
-    );
-
-    // ── Tab 4: Settings ──
-    const wrapSelect = (sel) => h('div', { className: 'zs-select-wrap' },
-      sel,
-      h('span', { className: 'zs-select-arrow' }, makeSvg(ICONS.chevron, 14))
-    );
-
-    const modelSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        store.prefs.modelId = e.target.value;
-        Z.db.markPrefsDirty(true);
-        renderThinkingLevelSelect();
-        syncToolsUi();
-        syncCliFooter();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    });
-    const thinkLevelSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        Z.rpc?.setThinkingLevelForModel?.(store.prefs.modelId, e.target.value);
-        syncCliFooter();
-      },
-    });
-    const tempValEl = h('span', { className: 'zs-rs-val-pill' });
-    const tempResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.temperature = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter(); } });
-    const tempRange = h('input', { type: 'range', min: '0', max: '2', step: '0.05', onInput: (e) => { store.prefs.temperature = Math.max(0, Math.min(2, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); syncCliFooter(); }, onChange: () => Z.db.markPrefsDirty(true) });
-    const tempNumIn = h('input', {
-      type: 'number', min: '0', max: '2', step: '0.05', className: 'zs-rs-num-in', placeholder: 'Auto',
-      onChange: (e) => {
-        const raw = String(e.target.value || '').trim();
-        if (!raw) store.prefs.temperature = null;
-        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.temperature = Math.max(0, Math.min(2, Math.round(v * 1000) / 1000)); }
-        Z.db.markPrefsDirty(true); syncRunSettingsParams(); syncCliFooter();
-      },
-    });
-    const topPValEl = h('span', { className: 'zs-rs-val-pill' });
-    const topPResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.topP = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
-    const topPRange = h('input', { type: 'range', min: '0', max: '1', step: '0.01', onInput: (e) => { store.prefs.topP = Math.max(0, Math.min(1, Math.round(Number(e.target.value) * 100) / 100)); Z.db.markPrefsDirty(false); syncRunSettingsParams(); }, onChange: () => Z.db.markPrefsDirty(true) });
-    const topPNumIn = h('input', {
-      type: 'number', min: '0', max: '1', step: '0.01', className: 'zs-rs-num-in', placeholder: 'Auto',
-      onChange: (e) => {
-        const raw = String(e.target.value || '').trim();
-        if (!raw) store.prefs.topP = null;
-        else { const v = Number(raw); if (Number.isFinite(v)) store.prefs.topP = Math.max(0, Math.min(1, Math.round(v * 1000) / 1000)); }
-        Z.db.markPrefsDirty(true); syncRunSettingsParams();
-      },
-    });
-    const maxTokValEl = h('span', { className: 'zs-rs-val-pill' });
-    const maxTokResetBtn = h('button', { type: 'button', className: 'zs-rs-reset-btn', textContent: 'Reset', onClick: () => { store.prefs.maxOutputTokens = null; Z.db.markPrefsDirty(true); syncRunSettingsParams(); } });
-    const maxTokNumIn = h('input', {
-      type: 'number', min: '1', max: '65536', step: '1', className: 'zs-rs-num-in', style: 'width:100%; text-align:left;', placeholder: 'Model default (65536)',
-      onChange: (e) => {
-        const raw = String(e.target.value || '').trim();
-        if (!raw) store.prefs.maxOutputTokens = null;
-        else {
-          const v = Number(raw);
-          const cap = Z.rpc?.getModelMeta?.(store.prefs.modelId)?.maxOutTokens || 65536;
-          if (Number.isFinite(v)) store.prefs.maxOutputTokens = Math.max(1, Math.min(cap, Math.round(v)));
-        }
-        Z.db.markPrefsDirty(true); syncRunSettingsParams();
-      },
-    });
-    const maxTokCapNoteEl = h('div', { className: 'ais-re-cap-note', textContent: 'Up to 65,536 output tokens.' });
-    const mediaResSelect = h('select', {
-      className: 'zs-select',
-      onChange: (e) => {
-        const val = Number(e.target.value);
-        store.prefs.mediaResolution = (val === 1 || val === 2 || val === 3) ? val : 0;
-        Z.db.markPrefsDirty(true);
-        syncRunSettingsParams();
-        Z.tokens?.scheduleDraftTokenRefresh?.();
-        Z.tokens?.scheduleTokenRefresh?.(true);
-      },
-    },
-      h('option', { value: '0', textContent: 'Default (Model auto)' }),
-      h('option', { value: '1', textContent: 'Low (1)' }),
-      h('option', { value: '2', textContent: 'Medium (2)' }),
-      h('option', { value: '3', textContent: 'High (3)' })
-    );
-
-    // Stop Sequences tag editor (wired to prefs.stopSequences -> RPC cfg[1])
-    const stopChipsEl = h('div', { className: 'cli-stop-chips' });
-    const stopInput = h('input', {
-      type: 'text',
-      className: 'zs-input',
-      placeholder: 'Add stop sequence (max 5)...',
-      onKeydown: (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          addStopSeq();
-        }
-      },
-    });
-    const renderStopChips = () => {
-      const list = Z.rpc?.normalizeStopSequences
-        ? Z.rpc.normalizeStopSequences(store.prefs.stopSequences)
-        : (Array.isArray(store.prefs.stopSequences) ? store.prefs.stopSequences : []);
-      if (!list.length) {
-        stopChipsEl.replaceChildren(h('span', { className: 'ais-re-cap-note', textContent: 'No stop sequences configured.' }));
-        return;
-      }
-      stopChipsEl.replaceChildren(...list.map((seq, idx) =>
-        h('span', { className: 'cli-stop-chip' },
-          h('span', { textContent: seq }),
-          h('button', {
-            type: 'button',
-            'aria-label': `Remove stop sequence ${seq}`,
-            textContent: '\u00d7',
-            onClick: () => {
-              const next = list.filter((_, i) => i !== idx);
-              store.prefs.stopSequences = next;
-              Z.db.markPrefsDirty(true);
-              renderStopChips();
-            },
-          })
-        )
-      ));
-    };
-    const addStopSeq = () => {
-      const raw = stopInput.value.trim();
-      if (!raw) return;
-      const cur = Array.isArray(store.prefs.stopSequences) ? [...store.prefs.stopSequences] : [];
-      cur.push(raw);
-      store.prefs.stopSequences = Z.rpc?.normalizeStopSequences ? Z.rpc.normalizeStopSequences(cur) : cur.slice(0, 5);
-      stopInput.value = '';
-      Z.db.markPrefsDirty(true);
-      renderStopChips();
-    };
-
-    const SAFETY_ITEMS = [
-      [7, 'Harassment'],
-      [8, 'Hate Speech'],
-      [9, 'Sexually Explicit'],
-      [10, 'Dangerous Content'],
-    ];
-    const safetySelects = new Map();
-    const safetyRows = SAFETY_ITEMS.map(([cat, label]) => {
-      const sel = h('select', {
-        className: 'zs-select zs-rs-safety-sel',
-        onChange: (e) => {
-          if (!store.prefs.safetySettings || typeof store.prefs.safetySettings !== 'object') {
-            store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
-          }
-          store.prefs.safetySettings[cat] = Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 5)));
-          Z.db.markPrefsDirty(true);
-        },
-      },
-        h('option', { value: '5', textContent: 'Off (5)' }),
-        h('option', { value: '4', textContent: 'Block few (4)' }),
-        h('option', { value: '3', textContent: 'Block some (3)' }),
-        h('option', { value: '2', textContent: 'Block most (2)' }),
-        h('option', { value: '1', textContent: 'Strict (1)' })
-      );
-      safetySelects.set(cat, sel);
-      return h('div', { className: 'zs-rs-safety-row' },
-        h('span', { className: 'zs-rs-safety-lbl', textContent: label, title: label }),
-        wrapSelect(sel)
-      );
-    });
-    let safetyPanelOpen = false;
-    const safetyPanelEl = h('div', { className: 'zs-rs-safety-list ais-re-safety-panel is-collapsed' }, ...safetyRows);
-    const safetyEditBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn ais-re-safety-edit-btn',
-      textContent: 'Edit',
-      onClick: () => {
-        safetyPanelOpen = !safetyPanelOpen;
-        safetyPanelEl.classList.toggle('is-collapsed', !safetyPanelOpen);
-        safetyEditBtn.textContent = safetyPanelOpen ? 'Done' : 'Edit';
-      },
-    });
-
-    const syncRunSettingsParams = () => {
-      const meta = Z.rpc?.getModelMeta?.(store.prefs.modelId);
-      const defTemp = (typeof meta?.defaultTemp === 'number' && Number.isFinite(meta.defaultTemp)) ? meta.defaultTemp : 1;
-      const curTemp = store.prefs.temperature;
-      const hasTemp = curTemp !== null && curTemp !== undefined && curTemp !== '' && Number.isFinite(Number(curTemp));
-      tempRange.value = String(hasTemp ? Math.max(0, Math.min(2, Number(curTemp))) : defTemp);
-      tempNumIn.value = hasTemp ? String(Math.max(0, Math.min(2, Number(curTemp)))) : '';
-      tempValEl.textContent = hasTemp ? String(curTemp) : `Default (${defTemp})`;
-      tempResetBtn.style.display = hasTemp ? '' : 'none';
-
-      const defTopP = (typeof meta?.defaultTopP === 'number' && Number.isFinite(meta.defaultTopP)) ? meta.defaultTopP : 0.95;
-      const curTopP = store.prefs.topP;
-      const hasTopP = curTopP !== null && curTopP !== undefined && curTopP !== '' && Number.isFinite(Number(curTopP));
-      topPRange.value = String(hasTopP ? Math.max(0, Math.min(1, Number(curTopP))) : defTopP);
-      topPNumIn.value = hasTopP ? String(Math.max(0, Math.min(1, Number(curTopP)))) : '';
-      topPValEl.textContent = hasTopP ? String(curTopP) : `Default (${defTopP})`;
-      topPResetBtn.style.display = hasTopP ? '' : 'none';
-
-      const capTok = (typeof meta?.maxOutTokens === 'number' && meta.maxOutTokens > 0) ? Math.round(meta.maxOutTokens) : 65536;
-      const curMax = store.prefs.maxOutputTokens;
-      const hasMax = curMax !== null && curMax !== undefined && curMax !== '' && Number.isFinite(Number(curMax));
-      maxTokNumIn.max = String(capTok);
-      maxTokNumIn.value = hasMax ? String(Math.max(1, Math.min(capTok, Math.round(Number(curMax))))) : '';
-      maxTokNumIn.placeholder = `Default (${capTok})`;
-      maxTokValEl.textContent = hasMax ? String(Math.max(1, Math.min(capTok, Math.round(Number(curMax))))) : `Default (${capTok})`;
-      maxTokResetBtn.style.display = hasMax ? '' : 'none';
-      maxTokCapNoteEl.textContent = `Up to ${capTok.toLocaleString('en-US')} output tokens.`;
-
-      const mr = Number(store.prefs.mediaResolution);
-      mediaResSelect.value = (mr === 1 || mr === 2 || mr === 3) ? String(mr) : '0';
-
-      const sMap = store.prefs.safetySettings || {};
-      for (const [cat, sel] of safetySelects.entries()) {
-        sel.value = String(Math.max(1, Math.min(5, Math.round(Number(sMap[cat] ?? sMap[String(cat)] ?? 5) || 5))));
-      }
-      renderStopChips();
-      syncCliFooter();
-    };
-
-    const makeToolToggle = ({ icon, name, sub, title, prefKey, extraBtn }) => {
-      const input = h('input', {
-        type: 'checkbox',
-        checked: Boolean(store.prefs[prefKey]),
-        onChange: (e) => {
-          store.prefs[prefKey] = Boolean(e.target.checked);
-          Z.db.markPrefsDirty(true);
-          syncToolsUi();
-        },
-      });
-      const subEl = h('span', { className: 'zs-tool-sub', textContent: sub });
-      const switchWrap = h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }));
-      const rightEl = h('span', { style: 'display:inline-flex; align-items:center; gap:6px; flex-shrink:0;' });
-      if (extraBtn) rightEl.appendChild(extraBtn);
-      rightEl.appendChild(switchWrap);
-      const row = h('div', {
-        className: 'zs-tool-row',
-        title,
-        onClick: (e) => {
-          if (extraBtn && (e.target === extraBtn || extraBtn.contains(e.target))) return;
-          if (input.disabled) return;
-          input.checked = !input.checked;
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        },
-      },
-        h('span', { className: 'zs-tool-left' },
-          h('span', { className: 'zs-tool-ic' }, makeSvg(icon, 16)),
-          h('span', { className: 'zs-tool-meta' }, h('span', { className: 'zs-tool-name', textContent: name }), subEl)
-        ),
-        rightEl
-      );
-      return { row, input, subEl };
-    };
-    const searchToolCtrl = makeToolToggle({ icon: ICONS.globe, name: 'Google Search', sub: 'Web grounding & citations', title: 'Grounding with Google Search', prefKey: 'useGoogleSearch' });
-    const urlToolCtrl = makeToolToggle({ icon: ICONS.link, name: 'URL Context', sub: 'Fetch links pasted in chat', title: 'Allow model to read URLs mentioned in conversation', prefKey: 'useUrlContext' });
-    const codeExecToolCtrl = makeToolToggle({ icon: ICONS.terminal, name: 'Code Execution', sub: 'Run Python in Google sandbox', title: 'Allow model to write and execute Python code', prefKey: 'useCodeExecution' });
-    const driveGearBtn = h('button', {
-      type: 'button', className: 'zs-tool-gear', title: 'Configure Drive PDF split settings', 'aria-label': 'Configure Drive PDF split settings',
-      onClick: (e) => { e.preventDefault(); e.stopPropagation(); C.openDriveSplitSettingsModal?.(); },
-    }, makeSvg(ICONS.settings, 14));
-    const driveToolCtrl = makeToolToggle({ icon: ICONS.drive, name: 'Upload to Drive', sub: 'Off · local IndexedDB', title: 'Upload media to Google Drive (SHA-256 deduplicated)', prefKey: 'uploadMediaToDrive', extraBtn: driveGearBtn });
-
-    const setFeatOn = (key, val) => {
-      if (typeof Z.setFeatureEnabled === 'function') Z.setFeatureEnabled(key, val);
-      else {
-        store.prefs[key] = Boolean(val);
-        Z.db.markPrefsDirty(true);
-        Z.emit('features:changed', { key, enabled: isFeatEnabled(key) });
-      }
-    };
-    const makeSwitchRow = (label, checked, onChange, { desc = '', indent = false, disabled = false } = {}) => {
-      const input = h('input', {
-        type: 'checkbox',
-        checked: disabled ? false : Boolean(checked),
-        disabled,
-        onChange: (e) => onChange(Boolean(e.target.checked)),
-      });
-      return h('label', { className: 'ais-re-opt-row' + (indent ? ' is-sub' : '') + (disabled ? ' is-disabled' : '') },
-        h('span', { className: 'ais-re-opt-row-meta' },
-          h('span', { textContent: label }),
-          desc ? h('span', { className: 'ais-re-opt-row-desc', textContent: desc }) : null
-        ),
-        h('label', { className: 'zs-switch', onClick: (e) => e.stopPropagation() }, input, h('span', { className: 'zs-switch-track' }))
-      );
-    };
-
-    const settingsRunCard = h('div', { className: 'cli-set-card', 'data-section': 'run-parameters' },
-      h('div', { className: 'cli-set-card-head' },
-        h('span', { className: 'cli-set-card-title', textContent: 'Run Parameters' }),
-        h('button', {
-          type: 'button',
-          className: 'cli-btn',
-          textContent: 'Reset defaults',
-          onClick: () => {
-            store.prefs.temperature = null;
-            store.prefs.topP = null;
-            store.prefs.maxOutputTokens = null;
-            store.prefs.stopSequences = [];
-            store.prefs.mediaResolution = 0;
-            store.prefs.safetySettings = { 7: 5, 8: 5, 9: 5, 10: 5 };
-            Z.db.markPrefsDirty(true);
-            syncRunSettingsParams();
-            Z.tokens?.scheduleDraftTokenRefresh?.();
-            Z.tokens?.scheduleTokenRefresh?.(true);
-          },
-        })
-      ),
-      h('div', { className: 'cli-set-two-col' },
-        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Model' })), wrapSelect(modelSelect)),
-        h('div', { className: 'zs-rs-param-row' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Thinking level' })), wrapSelect(thinkLevelSelect)),
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Temperature' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, tempResetBtn, tempValEl)),
-          h('div', { className: 'zs-rs-range-row' }, tempRange, tempNumIn)
-        ),
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Top-P' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, topPResetBtn, topPValEl)),
-          h('div', { className: 'zs-rs-range-row' }, topPRange, topPNumIn)
-        ),
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Output length' }), h('span', { style: 'display:inline-flex; align-items:center; gap:5px;' }, maxTokResetBtn, maxTokValEl)),
-          maxTokNumIn,
-          maxTokCapNoteEl
-        ),
-        h('div', { 'data-test-id': 'mediaResolution' }, h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Media resolution' })), wrapSelect(mediaResSelect))
-      ),
-      h('div', { className: 'cli-stop-wrap', 'data-test-id': 'stopSequences' },
-        h('div', { className: 'zs-field-label' }, h('span', { textContent: 'Stop sequences (max 5)' })),
-        stopChipsEl,
-        h('div', { className: 'cli-stop-add-row' },
-          stopInput,
-          h('button', { type: 'button', className: 'cli-btn', textContent: 'Add', onClick: addStopSeq })
-        )
-      ),
-      h('div', { className: 'zs-rs-param-row' },
-        h('div', { className: 'ais-re-safety-row-head' },
-          h('span', { style: 'font-size:12px; color:var(--cli-muted);', textContent: 'Safety settings' }),
-          safetyEditBtn
-        ),
-        safetyPanelEl
-      )
-    );
-
-    const settingsToolsCard = h('div', { className: 'cli-set-card', 'data-section': 'tools' },
-      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Tools' })),
-      h('div', { className: 'zs-tool-list' }, codeExecToolCtrl.row, searchToolCtrl.row, urlToolCtrl.row, driveToolCtrl.row)
-    );
-
-    const settingsWorkspaceBody = h('div', { style: 'display:flex; flex-direction:column; gap:10px;' });
-    const settingsWorkspaceCard = h('div', { className: 'cli-set-card', 'data-section': 'workspace' },
-      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Workspace & Behavior' })),
-      settingsWorkspaceBody
-    );
-
-    const settingsExtBody = h('div', { className: 'cli-ext-list' });
-    const settingsExtCard = h('div', { className: 'cli-set-card', 'data-section': 'reremake-options' },
-      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Extensions (Default OFF)' })),
-      settingsExtBody
-    );
-
-    let copyDiagResetTimer = 0;
-    const copyDiagBtn = h('button', {
-      type: 'button',
-      className: 'cli-btn',
-      'data-action': 'copy-diagnostics',
-      textContent: 'Copy Diagnostics',
-      onClick: async () => {
-        try {
-          const snap = Z.getDiagnostics?.() || {};
-          const json = JSON.stringify(snap, null, 2);
-          if (!navigator.clipboard?.writeText) throw new Error('clipboard-unavailable');
-          await navigator.clipboard.writeText(json);
-          copyDiagBtn.textContent = 'Copied';
-          if (copyDiagResetTimer) clearTimeout(copyDiagResetTimer);
-          copyDiagResetTimer = setTimeout(() => {
-            copyDiagResetTimer = 0;
-            copyDiagBtn.textContent = 'Copy Diagnostics';
-          }, 1200);
-          Z.io?.showToast?.('Diagnostics JSON copied');
-        } catch (_) {
-          Z.io?.showToast?.('Clipboard unavailable — run window.__aisZero.getDiagnostics() in Console');
-        }
-      },
-    });
-    let legacyDataStatusText = 'Copies prompts and prompt folders read-only from ais_zero_db_v1.';
-    const legacyStatusEl = h('div', { className: 'ais-re-cap-note', textContent: legacyDataStatusText });
-    const settingsDataCard = h('div', { className: 'cli-set-card', 'data-section': 'data-storage' },
-      h('div', { className: 'cli-set-card-head' }, h('span', { className: 'cli-set-card-title', textContent: 'Data & Storage' })),
-      h('div', { className: 'ais-re-opts-grid', style: 'grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));' },
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Storage Manager', onClick: () => C.openStorageManagerModal?.() }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Chats (ZIP)', onClick: () => Z.io?.exportAllChatsZip?.() }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => C.openOpticalPdfModal?.(null) }),
-        copyDiagBtn
-      ),
-      h('button', {
-        type: 'button',
-        className: 'cli-btn',
-        style: 'align-self:flex-start;',
-        textContent: 'Import Legacy Prompts',
-        onClick: async () => {
-          const res = await Z.db?.importLegacyPrompts?.({ force: true });
-          if (res?.importedPrompts > 0 || res?.importedFolders > 0) {
-            legacyDataStatusText = `Imported ${res.importedPrompts} prompt(s) and ${res.importedFolders} folder(s) from ais_zero_db_v1.`;
-          } else if (res?.reason === 'no-legacy-db') {
-            legacyDataStatusText = 'Legacy database ais_zero_db_v1 not found.';
-          } else if (res?.reason === 'databases-api-unavailable') {
-            legacyDataStatusText = 'indexedDB.databases() unavailable in this browser.';
-          } else {
-            legacyDataStatusText = 'No new legacy prompts found.';
-          }
-          legacyStatusEl.textContent = legacyDataStatusText;
-          renderPromptsList();
-        },
-      }),
-      legacyStatusEl,
-      h('div', { className: 'zs-settings-divider' }),
-      h('div', { className: 'cli-shortcuts-grid' },
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Toggle RE-Remake workspace' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+R' })),
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Switch tab directly' }), h('span', { className: 'zs-kbd', textContent: 'Alt+1..4' })),
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Model Picker' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl+M' })),
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Open Settings tab' }), h('span', { className: 'zs-kbd', textContent: 'Alt+Shift+S' })),
-        h('div', { className: 'zs-shortcut-row' }, h('span', { textContent: 'Step turns on Current' }), h('span', { className: 'zs-kbd', textContent: 'Ctrl/Cmd+Up/Down' }))
-      )
-    );
-
-    const syncSettingsTab = () => {
-      const p = store.prefs;
-      const curW = Number(p.chatMaxWidthPx) || 1800;
-      const widthValLabel = h('span', { className: 'zs-rs-val-pill', textContent: curW >= 1800 ? '100%' : `${curW}px` });
-      const widthRange = h('input', {
-        type: 'range', min: '520', max: '1800', step: '20', value: String(curW),
-        onInput: (e) => {
-          p.chatMaxWidthPx = Number(e.target.value);
-          widthValLabel.textContent = p.chatMaxWidthPx >= 1800 ? '100%' : `${p.chatMaxWidthPx}px`;
-          Z.themes?.applyThemeAndLayout?.();
-          Z.db.markPrefsDirty(false);
-        },
-        onChange: () => Z.db.markPrefsDirty(true),
-      });
-      const widthChips = h('div', { className: 'zs-width-presets' },
-        ...WIDTH_PRESETS.map(([val, label]) => h('button', {
-          type: 'button',
-          className: 'zs-width-chip' + ((curW === val || (val >= 1800 && curW >= 1800)) ? ' active' : ''),
-          textContent: label,
-          onClick: () => { p.chatMaxWidthPx = val; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); syncSettingsTab(); },
-        }))
-      );
-      if (uiRefs) { uiRefs.studioWidthRange = widthRange; uiRefs.studioWidthLabel = widthValLabel; }
-      settingsWorkspaceBody.replaceChildren(
-        makeSwitchRow('Auto-open RE-Remake on New Chat', Boolean(p.autoOpenWorkspace), (v) => { p.autoOpenWorkspace = v; Z.db.markPrefsDirty(true); Z.themes?.saveBootPrefsSync?.(p); }, { desc: 'Automatically enter RE-Remake on /prompts/new_chat' }),
-        makeSwitchRow('Remember last system prompt', p.persistLastSystemPrompt !== false, (v) => { p.persistLastSystemPrompt = v; Z.db.markPrefsDirty(true); }),
-        makeSwitchRow('Monospace prose', Boolean(p.monospaceProse), (v) => { p.monospaceProse = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }, { desc: 'Render conversation text in monospace font' }),
-        makeSwitchRow('Wrap code lines', p.codeWrapLines !== false, (v) => { p.codeWrapLines = v; Z.themes?.applyThemeAndLayout?.(); Z.db.markPrefsDirty(true); }),
-        makeSwitchRow('Collapse all code blocks', Boolean(p.collapseAllCode), (v) => { Z.tokens?.applyCollapseAllCode?.(v); syncSettingsTab(); }, { desc: 'Collapse code blocks by default across the active chat' }),
-        makeSwitchRow('Exclude model thoughts from context', Boolean(p.hideThoughtsCtx), (v) => { Z.tokens?.applyHideThoughtsToggle?.(v); syncSettingsTab(); }, { desc: 'Exclude unprotected model thought blocks from AI context' }),
-        h('div', { className: 'zs-rs-param-row' },
-          h('div', { className: 'zs-rs-param-head' }, h('span', { textContent: 'Stream width' }), widthValLabel),
-          h('div', { className: 'zs-rs-range-row' }, widthRange),
-          widthChips
-        )
-      );
-
-      const bmOn = isFeatEnabled('enableBookmarks');
-      const dynamicExts = (Z.getSettingsExtensions?.() || []).map((ext) => {
-        const disabled = ext.isDisabled ? Boolean(ext.isDisabled()) : false;
-        return makeSwitchRow(
-          ext.label,
-          isFeatEnabled(ext.key),
-          (v) => {
-            setFeatOn(ext.key, v);
-            ext.onChange?.(v);
-            syncSettingsTab();
-          },
-          { desc: ext.desc || '', indent: Boolean(ext.indent), disabled }
-        );
-      });
-      settingsExtBody.replaceChildren(
-        makeSwitchRow('Manual +User / +Model turns', isFeatEnabled('enableManualTurns'), (v) => setFeatOn('enableManualTurns', v)),
-        makeSwitchRow('Canvas Minimap Scrollbar', isFeatEnabled('enableMinimap'), (v) => setFeatOn('enableMinimap', v)),
-        makeSwitchRow('Bookmarks', bmOn, (v) => { setFeatOn('enableBookmarks', v); syncSettingsTab(); }),
-        makeSwitchRow('Bookmark Selection Popup', isFeatEnabled('enableBookmarkSelectionPopup'), (v) => setFeatOn('enableBookmarkSelectionPopup', v), { indent: true, disabled: !bmOn }),
-        makeSwitchRow('Quick Snippets', isFeatEnabled('enableSnippets'), (v) => setFeatOn('enableSnippets', v)),
-        makeSwitchRow('Command Palette (Ctrl+K)', isFeatEnabled('enableCommandPalette'), (v) => setFeatOn('enableCommandPalette', v)),
-        ...dynamicExts
-      );
-      syncRunSettingsParams();
-    };
-
-    const settingsNav = h('div', { className: 'cli-settings-nav' },
-      ...[
-        ['Run Parameters', settingsRunCard],
-        ['Tools', settingsToolsCard],
-        ['Workspace', settingsWorkspaceCard],
-        ['Extensions', settingsExtCard],
-        ['Data & Storage', settingsDataCard],
-      ].map(([label, target]) => h('button', {
-        type: 'button',
-        className: 'cli-btn',
-        textContent: label,
-        onClick: () => target.scrollIntoView?.({ block: 'start' }),
-      }))
-    );
-
-    const panelSettings = h('section', {
-      className: 'cli-tab-panel cli-view-settings',
-      'data-panel': 'settings',
-      tabindex: '-1',
-    },
-      settingsNav,
-      h('div', { className: 'cli-settings-scroll' },
-        h('div', { className: 'cli-settings-grid' },
-          settingsRunCard,
-          settingsToolsCard,
-          settingsWorkspaceCard,
-          settingsExtCard,
-          settingsDataCard
-        )
-      ),
-      h('footer', { className: 'cli-keybar' },
-        makeKbBtn('tab', 'next tab', () => cycleTab(1)),
-        h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-        makeKbBtn('esc', 'back', () => switchTab('current'))
-      )
-    );
+    const sessionsTab = sessionsMod.build(uiCtx);
+    const promptsTab = promptsMod.build(uiCtx);
+    const settingsTab = settingsMod.build(uiCtx);
+    const panelSessions = sessionsTab.panel;
+    const panelPrompts = promptsTab.panel;
+    const panelSettings = settingsTab.panel;
 
     // ── Tab Panels Host & Switcher ──
     const panelsMap = {
@@ -25141,15 +25536,11 @@
         panelsMap[id]?.classList?.toggle('is-active', active);
       }
       if (next === 'sessions') {
-        renderSessionsTable({ syncActive: true });
-        requestAnimationFrame(() => panelSessions.focus?.());
+        sessionsTab.onActivate();
       } else if (next === 'prompts') {
-        renderPromptsList();
-        syncPromptsEditor();
-        requestAnimationFrame(() => panelPrompts.focus?.());
+        promptsTab.onActivate();
       } else if (next === 'settings') {
-        syncSettingsTab();
-        requestAnimationFrame(() => panelSettings.focus?.());
+        settingsTab.onActivate();
       } else {
         syncCliFooter();
         requestAnimationFrame(() => {
@@ -25268,10 +25659,9 @@
       }
     };
 
-    const runSettingsBadges = h('span', { className: 'zs-rs-badges', style: 'display:none;' });
-
     uiRefs = {
-      rightSide: panelSettings,
+      ...settingsTab.refs,
+      ...promptsTab.refs,
       headerEl: tabsBarEl,
       toolbarGroupEl: tabsRightEl,
       portalEl,
@@ -25285,16 +25675,6 @@
       titleInput,
       syncTopTitleUi,
       commitTopTitle,
-      modelSelect,
-      thinkLevelSelect,
-      searchToolCtrl,
-      urlToolCtrl,
-      codeExecToolCtrl,
-      driveToolCtrl,
-      runSettingsCard: settingsRunCard,
-      runSettingsBadges,
-      syncRunSettingsParams,
-      syncSystemBar: syncPromptsEditor,
       composerBox,
       composerBarEl,
       attTray,
@@ -25302,7 +25682,6 @@
       largePasteBtn,
       syncLargePasteBtn,
       attachInput,
-      promptsListBox,
       chatCol,
       scroller,
       jumpBottomBtn,
@@ -25330,14 +25709,8 @@
       syncFeatureVisibility,
       switchTab,
       cycleTab,
-      setSessionsSource,
-      syncSessionsTab: renderSessionsTable,
-      syncPromptsEditor,
-      prDelBtn,
-      prSyncBtn,
-      prUnlinkBtn,
-      prBodyTa,
-      syncSettingsTab,
+      setSessionsSource: sessionsTab.setSource,
+      syncSessionsTab: sessionsTab.render,
       syncCliFooter,
       syncReadyChip,
       runReadyProbe,
@@ -25347,14 +25720,12 @@
       openModelPicker,
       openCommandPalette,
       openHelpModal,
-      studioWidthRange: null,
-      studioWidthLabel: null,
     };
     Z.uiRefs = uiRefs;
     Z.minimap?.attachHost?.({ stage: centerStage, scroller, root: mmRoot, canvas: mmCanvas, visor: mmVisor, tip: mmTip, zeroRoot: root });
     syncFeatureVisibility();
-    syncSettingsTab();
-    syncPromptsEditor();
+    settingsTab.sync();
+    promptsTab.sync();
     syncCliFooter();
 
     // ── Global Keyboard Dispatcher (Focus-Guarded) ──
@@ -25468,50 +25839,15 @@
           }
         }
 
+
         // Sessions tab keyboard shortcuts
         if (Z.uiState.activeTab === 'sessions' && !isFormFocus && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          const k = String(e.key || '');
-          if (k === '/') { e.preventDefault(); sSearchRow.classList.add('open'); sSearchInput.focus?.(); return; }
-          if (k === 'ArrowDown') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return; }
-          if (k === 'ArrowUp') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return; }
-          if (k === 'Enter') { e.preventDefault(); activateSelectedSession(); return; }
-          if (k === 'ArrowRight') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx + 1) % CLI_SOURCES.length]); return; }
-          if (k === 'ArrowLeft') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx - 1 + CLI_SOURCES.length) % CLI_SOURCES.length]); return; }
-          if (k.toLowerCase() === 'n') {
-            e.preventDefault();
-            startFreshSession().then((res) => {
-              switchTab('current');
-              if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
-            });
-            return;
-          }
-          if (k.toLowerCase() === 'r') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); sessionsRenamingId = row.item.id; renderSessionsTable(); } return; }
-          if (k.toLowerCase() === 'd') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); deleteChatInteractive(row.item, false).then(() => renderSessionsTable()); } return; }
-          if (k.toLowerCase() === 'p') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); } return; }
-          if (k.toLowerCase() === 'u') {
-            const row = sessionsVisibleRows[sessionsSelectedIdx];
-            if (row) {
-              e.preventDefault();
-              if (row.kind === 'drive') Z.io?.pullDrivePromptById?.(row.item.id).then(() => renderSessionsTable());
-              else Z.io?.pushChatToDrive?.(row.item.id).then(() => renderSessionsTable());
-            }
-            return;
-          }
-          if (k.toLowerCase() === 'e') {
-            const row = sessionsVisibleRows[sessionsSelectedIdx];
-            if (row) {
-              e.preventDefault();
-              if (row.kind === 'local') openExportPicker(row.item);
-              else Z.io?.showToast?.('Pull Drive session locally before exporting');
-            }
-            return;
-          }
+          if (sessionsTab.handleKeydown(e)) return;
         }
 
         // Prompts tab shortcuts
         if (Z.uiState.activeTab === 'prompts' && !isFormFocus && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          if (e.key === '/') { e.preventDefault(); promptsSearch.focus?.(); return; }
-          if (e.key.toLowerCase() === 'n') { e.preventDefault(); createNewPromptHelper(null).then(() => syncPromptsEditor()); return; }
+          if (promptsTab.handleKeydown(e)) return;
         }
 
         // Ctrl/Cmd + ArrowUp/ArrowDown turn stepping on Current
@@ -25618,153 +25954,6 @@
     } catch (_) {}
   }
 
-  function isDefaultChatTitle(title) {
-    const t = String(title || '').trim();
-    return !t || /^new chat$/i.test(t) || /^chat\s+\d+$/i.test(t) || /^untitled$/i.test(t);
-  }
-
-  function isCleanEmptyChatSync(c) {
-    const store = Z.db?.store;
-    if (!c || !store) return false;
-    if (c.folderId || c.starred || c.linkedDriveId) return false;
-    if (!isDefaultChatTitle(c.title)) return false;
-    if (Z.rpc?.isChatGenerating?.(c.id)) return false;
-    const bLen = Array.isArray(store.bodies.get(c.id)) ? store.bodies.get(c.id).length : 0;
-    if ((Number(c.messageCount) || 0) > 0 || bLen > 0) return false;
-    const draftStr = c.id === store.prefs?.activeChatId
-      ? String(uiRefs?.composerTa?.value || store.drafts?.get?.(c.id) || '').trim()
-      : String(store.drafts?.get?.(c.id) || '').trim();
-    if (draftStr.length > 0) return false;
-    if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
-    return true;
-  }
-
-  async function isVerifiedCleanEmptyChat(c) {
-    if (!isCleanEmptyChatSync(c)) return false;
-    if (await Z.db?.isChatOpenInOtherTab?.(c.id)) return false;
-    const body = typeof Z.db?.loadChatBody === 'function'
-      ? await Z.db.loadChatBody(c.id)
-      : (Z.db?.store?.bodies?.get?.(c.id) || []);
-    return Array.isArray(body) && body.length === 0;
-  }
-
-  let sessionLifecycleQueue = Promise.resolve();
-  function enqueueSessionOp(fn) {
-    const next = sessionLifecycleQueue.then(fn, fn);
-    sessionLifecycleQueue = next.then(() => undefined, () => undefined);
-    return next;
-  }
-
-  async function pruneExtraEmptyChatsInner(keepChatId) {
-    const store = Z.db?.store;
-    if (!store?.chats?.length) return 0;
-    const candidates = store.chats.filter((c) => c && c.id !== keepChatId && isCleanEmptyChatSync(c));
-    let pruned = 0;
-    for (const c of candidates) {
-      if (store.chats.length <= 1) break;
-      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
-      if (!(await isVerifiedCleanEmptyChat(c))) continue;
-      if (store.chats.length <= 1) break;
-      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
-      if (!isCleanEmptyChatSync(c)) continue;
-      try {
-        await Z.db.deleteChatRecord(c.id);
-        store.chats = store.chats.filter((x) => x && x.id !== c.id);
-        pruned++;
-      } catch (_) {}
-    }
-    if (pruned > 0) renderChatsList();
-    return pruned;
-  }
-
-  async function activateReusableEmptyChat(chatObj) {
-    const now = Date.now();
-    chatObj.updatedAt = now;
-    chatObj.sortOrder = now;
-    if (typeof Z.db.getInheritedSystemPromptId === 'function') {
-      chatObj.systemPromptId = Z.db.getInheritedSystemPromptId();
-      Z.db.syncActivePromptFromChat?.(chatObj);
-    }
-    await Z.db.markChatDirty(chatObj.id, true);
-    if (Z.db.store.prefs.activeChatId !== chatObj.id) {
-      await Z.db.selectChat(chatObj.id, null);
-    } else {
-      renderAll();
-    }
-  }
-
-  function startFreshSession() {
-    return enqueueSessionOp(async () => {
-      await Z.db.initDb();
-      flushActiveDraft();
-      const store = Z.db.store;
-      const active = Z.db.getActiveChat?.() || null;
-      if (active && isCleanEmptyChatSync(active)) {
-        const now = Date.now();
-        active.updatedAt = now;
-        active.sortOrder = now;
-        if (store.prefs.persistLastSystemPrompt === false && active.systemPromptId) {
-          active.systemPromptId = null;
-          Z.db.syncActivePromptFromChat?.(active);
-        }
-        await Z.db.markChatDirty(active.id, true);
-        await pruneExtraEmptyChatsInner(active.id);
-        renderAll();
-        return { id: active.id, reused: 'active' };
-      }
-      const sorted = (store.chats || [])
-        .filter((c) => c && c.id !== active?.id)
-        .slice()
-        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
-      for (const c of sorted) {
-        if (await isVerifiedCleanEmptyChat(c)) {
-          if (!isCleanEmptyChatSync(c)) continue;
-          await activateReusableEmptyChat(c);
-          await pruneExtraEmptyChatsInner(c.id);
-          return { id: c.id, reused: 'existing' };
-        }
-      }
-      const newId = await createNewChatHelper(null);
-      await pruneExtraEmptyChatsInner(newId);
-      return { id: newId, reused: 'created' };
-    });
-  }
-
-  function ensureFreshSessionOnEnter() {
-    return enqueueSessionOp(async () => {
-      const store = Z.db?.store;
-      if (!store?.ready) return false;
-      const active = Z.db.getActiveChat?.() || null;
-      if (active) {
-        const bodyLen = Array.isArray(store.bodies.get(active.id)) ? store.bodies.get(active.id).length : 0;
-        const activeCount = Math.max(Number(active.messageCount) || 0, bodyLen);
-        const activeDraft = String(uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
-        const activeAtts = store.draftAttachments?.get?.(active.id) || [];
-        const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
-        if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) {
-          if (activeCount === 0 && !isGenerating) {
-            await pruneExtraEmptyChatsInner(active.id);
-          }
-          return false;
-        }
-      }
-      const sorted = (store.chats || [])
-        .filter((c) => c && c.id !== active?.id)
-        .slice()
-        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
-      for (const c of sorted) {
-        if (await isVerifiedCleanEmptyChat(c)) {
-          if (!isCleanEmptyChatSync(c)) continue;
-          await activateReusableEmptyChat(c);
-          await pruneExtraEmptyChatsInner(c.id);
-          return true;
-        }
-      }
-      const newId = await createNewChatHelper(null);
-      await pruneExtraEmptyChatsInner(newId);
-      return true;
-    });
-  }
 
   function openWorkspace(opts = {}) {
     if (!document.body) return false;
@@ -25984,7 +26173,7 @@
   }
 })();
 
-// <<<<<<<<<<<<<<<<<<<< END MODULE: 07d_cli_shell_ui.js <<<<<<<<<<<<<<<<<<<<
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 07g_cli_shell_ui.js <<<<<<<<<<<<<<<<<<<<
 // >>>>>>>>>>>>>>>>>>>> MODULE: 08_perf_antilag.js >>>>>>>>>>>>>>>>>>>>
 
 /* === MODULE 08: ANTI-LAG INPUTS (10M-100M CHARS) + LAZY CHAT HYDRATION (1000+ TURNS) === */
