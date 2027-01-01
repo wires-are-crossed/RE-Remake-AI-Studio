@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { CORE_MODULES } from '../core/build.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -557,10 +558,8 @@ test('Extension 16 (Local Files): default OFF, zero write APIs, zero Handoff, co
   assert.equal(/\b(createWritable|removeEntry|showSaveFilePicker)\b|readwrite|\bcreate\s*:\s*true\b/.test(SRC_16), false);
   // Zero Handoff / IDB persistence remnants
   assert.equal(/AGY Handoff|copy-agy-handoff|local_files:root_v1|saveKvImmediate|getKvImmediate|deleteKvImmediate/.test(SRC_16), false);
-  // Zero coupling inside core/modules/00..11
-  const coreModules = fs.readdirSync(path.join(ROOT_DIR, 'core', 'modules'))
-    .filter((f) => /^(0[0-9]|1[01])_/.test(f) && f.endsWith('.js'));
-  for (const mod of coreModules) {
+  // Zero coupling inside all CORE_MODULES (including letter-suffixed splits)
+  for (const mod of CORE_MODULES) {
     const src = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', mod), 'utf8');
     assert.equal(/16_ext_local_files|enableLocalFiles|extLocalFiles|registerCodeCardAction|AGY Handoff|local_files:/.test(src), false, `Core module ${mod} must stay decoupled from Extension 16`);
   }

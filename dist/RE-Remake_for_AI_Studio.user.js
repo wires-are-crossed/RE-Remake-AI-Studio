@@ -6192,16 +6192,15 @@
 // <<<<<<<<<<<<<<<<<<<< END MODULE: 02_idb_store.js <<<<<<<<<<<<<<<<<<<<
 
 
-// >>>>>>>>>>>>>>>>>>>> MODULE: 03_rpc_engine.js >>>>>>>>>>>>>>>>>>>>
+// >>>>>>>>>>>>>>>>>>>> MODULE: 03a_rpc_hooks_waa.js >>>>>>>>>>>>>>>>>>>>
 
-/* === MODULE 03: ZERO-SITE RPC ENGINE (Ey + AA + WAA warmup + Google DOM wipe) === */
+/* === MODULE 03a: RPC HOOKS, MODELS, ERROR CLASSIFIER & WAA WARMUP === */
 (() => {
   'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
 
   const Z = window.__aisZero;
-  if (!Z || !Z.registerModule('03_rpc_engine', { name: 'Google AI Studio Direct RPC' })) return;
-
-  const { uid } = Z.dom;
+  if (!Z || !Z.registerModule('03a_rpc_hooks_waa', { name: 'RPC Hooks, Models & WAA Warmup' })) return;
 
   const state = {
     ns: null,
@@ -6277,7 +6276,6 @@
     errorText: '',
   };
 
-  const STREAM_STALL_TIMEOUT_MS = 240000;
   let hookScanTimer = null;
   let modelsRetryTimer = null;
   let waaWakeCleanup = null;
@@ -7489,8 +7487,7 @@
     return out;
   }
 
-  let directCountTokensProbeP = null;
-  let directCountTokensProbedOk = false;
+  const directCountTokensProbe = { inFlight: null, probedOk: false };
 
   function recordApiKeyCandidate(key) {
     const val = typeof key === 'string' ? key.trim() : '';
@@ -7498,7 +7495,7 @@
     state.sniffedApiKeys.push(val);
     if (!state.directCountTokensBadKeys.has(val)) {
       state.directCountTokensDisabled = false;
-      directCountTokensProbedOk = false;
+      directCountTokensProbe.probedOk = false;
     }
   }
 
@@ -8110,375 +8107,6 @@
     };
   }
 
-  const BLOCK_FINISH_REASONS = new Set([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
-  const BLOCK_REASON_LABELS = new Map([
-    [0, 'UNSPECIFIED'],
-    [3, 'SAFETY'],
-    [4, 'RECITATION'],
-    [5, 'OTHER (CONTENT_FILTER)'],
-    [6, 'UNSUPPORTED_LANGUAGE'],
-    [7, 'BLOCKLIST'],
-    [8, 'PROHIBITED_CONTENT'],
-    [9, 'SPII'],
-    [10, 'MALFORMED_FUNCTION_CALL'],
-    [11, 'IMAGE_SAFETY'],
-    [12, 'UNEXPECTED_TOOL_CALL'],
-    [13, 'TOOL_LIMIT_REACHED'],
-    [14, 'IMAGE_PROHIBITED_CONTENT'],
-    [15, 'MODEL_ARMOR'],
-    [16, 'NO_IMAGE_GENERATED'],
-    [17, 'IMAGE_RECITATION'],
-    [18, 'MISSING_THOUGHT_SIGNATURE'],
-    [19, 'MALFORMED_RESPONSE'],
-  ]);
-  const PROMPT_FEEDBACK_BLOCK_MAP = new Map([
-    [1, 3],  // SAFETY
-    [2, 5],  // OTHER
-    [3, 7],  // BLOCKLIST
-    [4, 8],  // PROHIBITED_CONTENT
-    [5, 11], // IMAGE_SAFETY
-    [6, 15], // MODEL_ARMOR
-  ]);
-
-  function isPolicyErrorMessage(msg) {
-    return typeof msg === 'string' && /safety|prohibited|blocked|policy|sensitive|copyright|model[_ ]?armor|recitation|blocklist|spii|cannot be submitted|could not be submitted/i.test(msg);
-  }
-
-  function inferFinishReasonFromText(msg) {
-    const s = String(msg || '');
-    if (/model[_ ]?armor/i.test(s)) return 15;
-    if (/prohibited/i.test(s)) return 8;
-    if (/recitation|copyright/i.test(s)) return 4;
-    if (/blocklist/i.test(s)) return 7;
-    if (/spii/i.test(s)) return 9;
-    if (/safety/i.test(s)) return 3;
-    return 8;
-  }
-
-  function extractSafetyRatingsFromContainer(container) {
-    const out = [];
-    if (!container) return out;
-    const scanArr = (arr) => {
-      if (!Array.isArray(arr)) return;
-      for (const item of arr) {
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const unwrapped = unwrapVal(item);
-          if (unwrapped) {
-            const cat = Number(item.category ?? item.harmCategory ?? unwrapped[2] ?? unwrapped[0] ?? 0);
-            const prob = Number(item.probability ?? item.prob ?? unwrapped[3] ?? unwrapped[1] ?? 0);
-            if (cat > 0 && prob >= 1 && prob <= 4) {
-              out.push({ category: cat, probability: prob, blocked: Boolean(item.blocked || unwrapped[0] === true) });
-            }
-          } else {
-            const cat = Number(item.category ?? item.harmCategory ?? 0);
-            const prob = Number(item.probability ?? item.prob ?? 0);
-            if (cat > 0 && prob >= 1 && prob <= 4) {
-              out.push({ category: cat, probability: prob, blocked: Boolean(item.blocked) });
-            }
-          }
-          continue;
-        }
-        if (Array.isArray(item)) {
-          const cat3 = Number(item[2]);
-          const prob4 = Number(item[3]);
-          if (Number.isFinite(cat3) && cat3 >= 1 && cat3 <= 20 && Number.isFinite(prob4) && prob4 >= 1 && prob4 <= 4) {
-            out.push({ category: cat3, probability: prob4, blocked: item[0] === true });
-          } else if (item.length <= 4) {
-            const cat1 = Number(item[0]);
-            const prob2 = Number(item[1]);
-            if (Number.isFinite(cat1) && cat1 >= 1 && cat1 <= 20 && Number.isFinite(prob2) && prob2 >= 1 && prob2 <= 4) {
-              out.push({ category: cat1, probability: prob2, blocked: item[2] === true });
-            }
-          }
-        }
-      }
-    };
-    if (Array.isArray(container)) {
-      scanArr(container);
-    } else if (typeof container === 'object') {
-      scanArr(container.safetyRatings || unwrapVal(container));
-    }
-    return out;
-  }
-
-  function mergeSafetyRatings(targetList, incoming) {
-    if (!Array.isArray(incoming) || !incoming.length) return;
-    for (const r of incoming) {
-      if (!r || !r.category) continue;
-      const existing = targetList.find(x => x.category === r.category);
-      if (existing) {
-        if (r.probability > existing.probability) existing.probability = r.probability;
-        if (r.blocked) existing.blocked = true;
-      } else {
-        targetList.push({ category: r.category, probability: r.probability, blocked: Boolean(r.blocked) });
-      }
-    }
-  }
-
-  function readProtoValue(rawVal) {
-    const v = unwrapVal(rawVal);
-    if (!Array.isArray(v)) return null;
-    if (typeof v[2] === 'string') return v[2];
-    if (typeof v[1] === 'number') return v[1];
-    if (typeof v[3] === 'boolean') return v[3];
-    if (v[4] !== undefined && v[4] !== null) return readProtoStruct(v[4]);
-    if (v[5] !== undefined && v[5] !== null) {
-      const lv = unwrapVal(v[5]);
-      const arr = Array.isArray(lv?.[0]) ? lv[0] : lv;
-      return Array.isArray(arr) ? arr.map(readProtoValue) : [];
-    }
-    return null;
-  }
-
-  function readProtoStruct(rawStruct) {
-    const s = unwrapVal(rawStruct);
-    if (!Array.isArray(s)) return {};
-    const fields = Array.isArray(s[0]) ? s[0] : s;
-    const obj = {};
-    for (const rawEntry of fields) {
-      const entry = unwrapVal(rawEntry);
-      if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
-      obj[entry[0]] = readProtoValue(entry[1]);
-    }
-    return obj;
-  }
-
-  function decodeBasicEntities(s) {
-    return String(s || '')
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, '\'')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d) || 0))
-      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) || 0));
-  }
-
-  function parseSearchSuggestionHtml(html) {
-    const out = [];
-    if (typeof html !== 'string' || !html.trim()) return out;
-    const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-    let m;
-    while ((m = re.exec(html)) !== null) {
-      const attrs = m[1] || '';
-      const hrefM = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-      const href = decodeBasicEntities((hrefM?.[1] ?? hrefM?.[2] ?? '').trim());
-      const query = decodeBasicEntities(String(m[2] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-      if (href && query) out.push({ query, url: href });
-    }
-    return out;
-  }
-
-  function extractGroundingChunk(rawC) {
-    if (!rawC) return null;
-    if (typeof rawC === 'object' && !Array.isArray(rawC)) {
-      const web = rawC.web || rawC.retrievedContext || rawC;
-      if (typeof web?.uri === 'string') {
-        return { uri: web.uri, title: String(web.title || web.domain || '').trim() };
-      }
-    }
-    const c = unwrapVal(rawC);
-    if (!Array.isArray(c)) return null;
-    if (typeof c[0] === 'string' && /^https?:\/\//i.test(c[0])) {
-      return { uri: c[0], title: String(c[1] || '').trim() };
-    }
-    for (const slotIdx of [0, 1]) {
-      const sub = unwrapVal(c[slotIdx]);
-      if (Array.isArray(sub) && typeof sub[0] === 'string') {
-        return { uri: sub[0], title: String(sub[1] || sub[2] || '').trim() };
-      }
-    }
-    return null;
-  }
-
-  function extractIncomingInline(parts, mimePrefix) {
-    const found = [];
-    if (!Array.isArray(parts)) return found;
-    for (const rawPart of parts) {
-      const p = unwrapVal(rawPart);
-      if (!Array.isArray(p)) continue;
-      const inline = unwrapVal(p[2]);
-      if (Array.isArray(inline) && typeof inline[0] === 'string' && typeof inline[1] === 'string' && inline[0].startsWith(mimePrefix)) {
-        found.push({ mimeType: inline[0], base64: inline[1] });
-      }
-    }
-    return found;
-  }
-
-  function extractIncomingImages(parts) {
-    return extractIncomingInline(parts, 'image/');
-  }
-
-  function parseChunkParts(resp) {
-    const out = {
-      text: '',
-      thought: '',
-      images: [],
-      audios: [],
-      usage: null,
-      finishReason: 0,
-      finishMessage: '',
-      ratings: [],
-      promptBlockReason: 0,
-      toolCalls: [],
-      urlContextMetadata: [],
-      searchSuggestions: [],
-      grounding: null,
-    };
-    const top = unwrapVal(resp);
-    if (!top) return out;
-    const cands = unwrapVal(top[0]);
-    if (Array.isArray(cands)) {
-      for (const c of cands) {
-        const cand = unwrapVal(c);
-        if (!cand) continue;
-        const content = unwrapVal(cand[0]);
-        const parts = content && unwrapVal(content[0]);
-        if (Array.isArray(parts)) {
-          out.images.push(...extractIncomingInline(parts, 'image/'));
-          out.audios.push(...extractIncomingInline(parts, 'audio/'));
-          for (const rawPart of parts) {
-            const p = unwrapVal(rawPart);
-            if (!Array.isArray(p)) continue;
-            if (p[25] !== undefined && p[25] !== null) {
-              const tc = unwrapVal(p[25]);
-              if (Array.isArray(tc)) {
-                const args = tc[2] ? readProtoStruct(tc[2]) : {};
-                const queries = Array.isArray(args.queries) ? args.queries.filter(q => typeof q === 'string' && q.trim()) : [];
-                const urls = Array.isArray(args.urls) ? args.urls.filter(u => typeof u === 'string' && u.trim()) : [];
-                out.toolCalls.push({ toolType: Number(tc[0] || 0), queries, urls });
-              }
-            }
-            if (p[26] !== undefined && p[26] !== null) {
-              const tr = unwrapVal(p[26]);
-              if (Array.isArray(tr) && tr[2]) {
-                const res = readProtoStruct(tr[2]);
-                if (Array.isArray(res.url_metadata)) {
-                  for (const item of res.url_metadata) {
-                    const url = typeof item?.retrieved_url === 'string' ? item.retrieved_url.trim() : '';
-                    const status = typeof item?.url_retrieval_status === 'string' ? item.url_retrieval_status.trim() : '';
-                    if (url) out.urlContextMetadata.push({ url, status: status || 'URL_RETRIEVAL_STATUS_UNSPECIFIED' });
-                  }
-                }
-                if (typeof res.search_suggestions === 'string') {
-                  out.searchSuggestions.push(...parseSearchSuggestionHtml(res.search_suggestions));
-                }
-              }
-            }
-            if (p[7] !== undefined && p[7] !== null) {
-              const ec = unwrapVal(p[7]);
-              if (Array.isArray(ec) && typeof ec[1] === 'string' && ec[1].trim()) {
-                const lang = Number(ec[0]) === 1 ? 'python' : '';
-                const codeBody = ec[1].trimEnd();
-                const ticks = codeBody.match(/`+/g);
-                const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
-                const fence = '`'.repeat(Math.max(3, maxTicks + 1));
-                out.text += `\n${fence}${lang}\n${codeBody}\n${fence}\n`;
-              }
-            }
-            if (p[8] !== undefined && p[8] !== null) {
-              const cr = unwrapVal(p[8]);
-              if (Array.isArray(cr)) {
-                const outcome = Number(cr[0] || 0);
-                const body = typeof cr[1] === 'string' ? cr[1].trimEnd() : '';
-                const isOk = outcome === 0 || outcome === 1;
-                const fenceLang = outcome === 3 ? 'output-timeout' : (!isOk ? 'output-error' : 'output');
-                if (body.trim() || !isOk) {
-                  const displayBody = body.trim()
-                    ? body
-                    : (outcome === 3
-                        ? 'Execution timed out (OUTCOME_DEADLINE_EXCEEDED).'
-                        : 'Execution failed (OUTCOME_FAILED).');
-                  const ticks = displayBody.match(/`+/g);
-                  const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
-                  const fence = '`'.repeat(Math.max(3, maxTicks + 1));
-                  out.text += `\n${fence}${fenceLang}\n${displayBody}\n${fence}\n`;
-                }
-              }
-            }
-            if (p[0] !== null || typeof p[1] !== 'string') continue;
-            if (p[12]) out.thought += p[1];
-            else if (p[1]) out.text += p[1];
-          }
-        }
-        const gm = unwrapVal(cand[7]);
-        if (Array.isArray(gm)) {
-          const gChunksRaw = unwrapVal(gm[1]);
-          const chunks = Array.isArray(gChunksRaw) ? gChunksRaw.map(extractGroundingChunk) : [];
-          const gSuppRaw = unwrapVal(gm[2]);
-          const supports = [];
-          if (Array.isArray(gSuppRaw)) {
-            for (const rawS of gSuppRaw) {
-              const s = unwrapVal(rawS);
-              if (!Array.isArray(s)) continue;
-              const seg = unwrapVal(s[0]);
-              const idxs = unwrapVal(s[1]);
-              const endByte = Number(seg?.[2]);
-              const startByte = Number(seg?.[1] ?? 0);
-              const segText = typeof seg?.[3] === 'string' ? seg[3] : '';
-              if (Number.isFinite(endByte) && endByte > 0 && Array.isArray(idxs) && idxs.length) {
-                supports.push({
-                  startByte: Number.isFinite(startByte) ? startByte : 0,
-                  endByte,
-                  text: segText,
-                  chunkIndices: idxs.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0),
-                });
-              }
-            }
-          }
-          const queries = [];
-          for (const qIdx of [4, 5]) {
-            const qList = unwrapVal(gm[qIdx]);
-            if (Array.isArray(qList)) {
-              for (const q of qList) if (typeof q === 'string' && q.trim()) queries.push(q.trim());
-            }
-          }
-          const sep = unwrapVal(gm[0]);
-          const sepHtml = typeof sep?.[0] === 'string' ? sep[0] : (typeof sep === 'string' ? sep : '');
-          const sepSuggestions = sepHtml ? parseSearchSuggestionHtml(sepHtml) : [];
-          if (chunks.some(Boolean) || supports.length || queries.length || sepSuggestions.length) {
-            out.grounding = { chunks, supports, queries, searchSuggestions: sepSuggestions };
-          }
-        }
-        const fr = Number(cand[1] ?? 0);
-        if (Number.isFinite(fr) && fr > 0) out.finishReason = fr;
-        if (typeof cand[3] === 'string' && cand[3].trim()) out.finishMessage = cand[3].trim();
-        for (const srIdx of [4, 5, 6]) {
-          const sr = unwrapVal(cand[srIdx]);
-          if (Array.isArray(sr)) mergeSafetyRatings(out.ratings, extractSafetyRatingsFromContainer(sr));
-        }
-      }
-    }
-    const pf = unwrapVal(top[1]);
-    if (Array.isArray(pf)) {
-      const br = Number(pf[0] ?? 0);
-      if (Number.isFinite(br) && br > 0) {
-        out.promptBlockReason = br;
-        if (!out.finishReason) out.finishReason = PROMPT_FEEDBACK_BLOCK_MAP.get(br) || 8;
-      }
-      const pfRatings = unwrapVal(pf[1]);
-      if (Array.isArray(pfRatings)) mergeSafetyRatings(out.ratings, extractSafetyRatingsFromContainer(pfRatings));
-      if (typeof pf[2] === 'string' && pf[2].trim() && !out.finishMessage) {
-        out.finishMessage = pf[2].trim();
-      }
-    }
-    const usageArr = unwrapVal(top[2]);
-    if (Array.isArray(usageArr)) {
-      const promptTok = Number(usageArr[0]);
-      const candTok = Number(usageArr[1]);
-      const totTok = Number(usageArr[2]);
-      const thoughtTok = Number(usageArr[9]);
-      out.usage = {
-        promptTokens: Number.isFinite(promptTok) ? promptTok : null,
-        candidatesTokens: Number.isFinite(candTok) ? candTok : null,
-        totalTokens: Number.isFinite(totTok) ? totTok : null,
-        thoughtTokens: Number.isFinite(thoughtTok) ? thoughtTok : null,
-      };
-    }
-    return out;
-  }
-
-  // ---------- Keep-Alive (Web Lock + local WebRTC DataChannel) and background notifications ----------
   function installBackgroundKeepAlive() {
     if (window.__aisZeroKeepAlive) return;
     window.__aisZeroKeepAlive = true;
@@ -8522,78 +8150,473 @@
       })();
     }
   }
-  installBackgroundKeepAlive();
 
-  let bgActiveNotification = null;
-  let bgLastNotifyAt = 0;
-  function clearBgNotification() {
-    if (!bgActiveNotification) return;
-    try { bgActiveNotification.close(); } catch (_) {}
-    bgActiveNotification = null;
-  }
-  if (typeof Notification === 'function') {
-    if (Notification.permission === 'default') {
-      window.addEventListener('pointerdown', () => {
-        try { Notification.requestPermission().catch(() => {}); } catch (_) {}
-      }, { once: true, capture: true });
-    }
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) clearBgNotification(); });
-    window.addEventListener('focus', clearBgNotification);
-  }
-  function notifyBgGenerationDone(chat, isOk) {
-    if (typeof Notification !== 'function') return;
-    if ((!document.hidden && document.hasFocus()) || Notification.permission !== 'granted') return;
-    const now = Date.now();
-    if (now - bgLastNotifyAt < 1800) return;
-    bgLastNotifyAt = now;
-
-    const chatTitle = String(chat?.title || '').trim() || 'AI Studio';
-    const title = isOk ? `Response ready · ${chatTitle}` : `Error · ${chatTitle}`;
-    const body = isOk ? 'Click to return to this chat' : 'Generation stopped with an error';
-    clearBgNotification();
+  function modelProtoHasCap(mProto, capId) {
     try {
-      const n = new Notification(title, { body, tag: 'ais_zero_' + (chat?.id || 'chat') });
-      n.onclick = () => {
-        try { window.focus(); } catch (_) {}
-        if (chat?.id && Z.db?.store?.prefs?.activeChatId !== chat.id) {
-          Z.db.selectChat(chat.id);
-        }
-        try { n.close(); } catch (_) {}
+      let found = false;
+      const walk = (x) => {
+        if (found || !Array.isArray(x)) return;
+        if (x.includes(capId) && x.includes(1)) { found = true; return; }
+        for (const item of x) if (Array.isArray(item)) walk(item);
       };
-      n.onclose = () => { if (bgActiveNotification === n) bgActiveNotification = null; };
-      bgActiveNotification = n;
+      const arr = unwrapVal(mProto);
+      walk(arr || Object.values(mProto || {}));
+      return found;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getDefaultMediaResolutionForModel(modelId) {
+    const meta = getModelMeta(modelId);
+    if (meta && typeof meta.supportsMediaRes === 'boolean') {
+      return meta.supportsMediaRes ? 3 : null;
+    }
+    const mProto = state.modelProtos?.get?.(modelId);
+    if (mProto) return modelProtoHasCap(mProto, 43) ? 3 : null;
+    return null;
+  }
+
+  function parseRpcErrorPayload(rawText, httpStatus = 0) {
+    const st = Number(httpStatus) || 0;
+    const prefix = st >= 400 ? `HTTP ${st}` : 'RPC error';
+    const raw = String(rawText || '').trim();
+    if (!raw) return { summary: prefix, violations: [], formatted: prefix, grpcCode: null };
+    const clean = raw.replace(/^\)\]\}'\s*/, '').trim();
+    const violations = [];
+    const seenV = new Set();
+    const addViolation = (field, desc) => {
+      const f = field != null && String(field).trim() ? String(field).trim() : '';
+      const d = desc != null && String(desc).trim() ? String(desc).trim() : '';
+      if (!d && !f) return;
+      const line = (f && d && !d.includes(f)) ? `${f}: ${d}` : (d || f);
+      if (seenV.has(line)) return;
+      seenV.add(line);
+      violations.push(line);
+    };
+    const GRPC_NAMES = {
+      3: 'INVALID_ARGUMENT',
+      4: 'DEADLINE_EXCEEDED',
+      5: 'NOT_FOUND',
+      7: 'PERMISSION_DENIED',
+      8: 'RESOURCE_EXHAUSTED',
+      9: 'FAILED_PRECONDITION',
+      13: 'INTERNAL',
+      14: 'UNAVAILABLE',
+      16: 'UNAUTHENTICATED',
+    };
+    const parseJspbJson = (src) => {
+      try {
+        return JSON.parse(src);
+      } catch (origErr) {
+        if (!src || (src[0] !== '[' && src[0] !== '{')) throw origErr;
+        let out = '';
+        let inStr = false;
+        let esc = false;
+        let prevSig = '';
+        for (let i = 0; i < src.length; i++) {
+          const ch = src[i];
+          if (inStr) {
+            out += ch;
+            if (esc) esc = false;
+            else if (ch === '\\') esc = true;
+            else if (ch === '"') { inStr = false; prevSig = '"'; }
+            continue;
+          }
+          if (ch === '"') {
+            inStr = true;
+            out += ch;
+            continue;
+          }
+          if (ch === ',' && (prevSig === '[' || prevSig === ',')) {
+            out += 'null,';
+            prevSig = ',';
+            continue;
+          }
+          if (ch === ']' && prevSig === ',') {
+            out += 'null]';
+            prevSig = ']';
+            continue;
+          }
+          out += ch;
+          if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') prevSig = ch;
+        }
+        return JSON.parse(out);
+      }
+    };
+    try {
+      const parsed = parseJspbJson(clean);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const eo = (parsed.error && typeof parsed.error === 'object') ? parsed.error : parsed;
+        const eStatus = eo.status ? String(eo.status) : '';
+        const eMsg = eo.message ? String(eo.message).trim() : '';
+        const details = Array.isArray(eo.details) ? eo.details : [];
+        let quotaMetric = '';
+        for (const d of details) {
+          if (!d || typeof d !== 'object') continue;
+          if (Array.isArray(d.fieldViolations)) {
+            for (const fv of d.fieldViolations) addViolation(fv?.field, fv?.description);
+          }
+          if (Array.isArray(d.violations)) {
+            for (const v of d.violations) {
+              if (!quotaMetric && v?.quotaMetric) quotaMetric = String(v.quotaMetric).trim();
+              addViolation(v?.subject || v?.quotaMetric || v?.type, v?.description);
+            }
+          }
+          if (d.reason) addViolation(d.domain || '', `${d.reason}${d.metadata ? ' ' + JSON.stringify(d.metadata) : ''}`);
+        }
+        const head = `${prefix}${eStatus ? ` (${eStatus})` : ''}${eMsg ? `: ${eMsg}` : ''}`;
+        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
+        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
+        const resObj = {
+          summary: head,
+          violations,
+          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
+          grpcCode: Number.isFinite(Number(eo.code)) ? Number(eo.code) : null,
+        };
+        if (quotaMetric) resObj.quotaMetric = quotaMetric;
+        return resObj;
+      }
+      if (Array.isArray(parsed)) {
+        let grpcCode = null;
+        let topMsg = '';
+        let resetAtMs = 0;
+        let quotaMetric = '';
+        const innerEnv = (parsed[0] == null && Array.isArray(parsed[1]) && typeof parsed[1][0] === 'number' && parsed[1][0] > 0 && parsed[1][0] < 20)
+          ? parsed[1]
+          : null;
+        const rootEnv = innerEnv || parsed;
+        if (typeof rootEnv[0] === 'number' && rootEnv[0] > 0 && rootEnv[0] < 20) grpcCode = rootEnv[0];
+        if (typeof rootEnv[1] === 'string' && rootEnv[1].trim()) topMsg = rootEnv[1].trim();
+        if (innerEnv && typeof innerEnv[2] === 'string' && innerEnv[2].trim()) {
+          const reasonOrMetric = innerEnv[2].trim();
+          if (reasonOrMetric !== topMsg && !reasonOrMetric.startsWith('type.googleapis.com/')) {
+            const isMetric = /TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|quota|token_count|request_count/i.test(reasonOrMetric);
+            if (isMetric) quotaMetric = reasonOrMetric;
+            addViolation(isMetric ? 'quotaMetric' : 'reason', reasonOrMetric);
+          }
+        }
+        const walkJspb = (node, depth = 0) => {
+          if (!Array.isArray(node) || depth > 10 || violations.length >= 40) return;
+          if (grpcCode === 8 && !resetAtMs && node.length === 1 && typeof node[0] === 'string' && /^1[7-9]\d{8}$/.test(node[0])) {
+            const sec = Number(node[0]);
+            if (sec >= 1700000000 && sec <= 2200000000) {
+              resetAtMs = sec * 1000;
+              addViolation('resetAt', new Date(resetAtMs).toISOString());
+              return;
+            }
+          }
+          if (
+            node.length === 2
+            && (node[0] === null || (typeof node[0] === 'string' && !node[0].startsWith('type.googleapis.com/')))
+            && typeof node[1] === 'string'
+          ) {
+            const left = node[0];
+            const right = node[1].trim();
+            if (!quotaMetric && typeof left === 'string' && /^quota[_]?metric$/i.test(left.trim()) && right) {
+              quotaMetric = right;
+            }
+            const rightOk = right.length >= 4 || (typeof left === 'string' && left.trim().length >= 1 && right.length >= 1);
+            if (rightOk && right !== topMsg && !right.startsWith('type.googleapis.com/')) {
+              addViolation(left, right);
+              return;
+            }
+          }
+          for (const child of node) {
+            if (Array.isArray(child)) walkJspb(child, depth + 1);
+          }
+        };
+        walkJspb(parsed, 0);
+        const codeTag = grpcCode && GRPC_NAMES[grpcCode] ? GRPC_NAMES[grpcCode] : (grpcCode != null ? `code ${grpcCode}` : '');
+        const head = `${prefix}${codeTag ? ` (${codeTag})` : ''}${topMsg ? `: ${topMsg}` : ''}`;
+        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
+        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
+        const resObj = {
+          summary: head,
+          violations,
+          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
+          grpcCode,
+        };
+        if (quotaMetric) resObj.quotaMetric = quotaMetric;
+        if (resetAtMs > 0) resObj.resetAtMs = resetAtMs;
+        return resObj;
+      }
     } catch (_) {}
+    const stripped = /<html|<!doctype/i.test(clean)
+      ? clean.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      : clean.replace(/\s+/g, ' ').trim();
+    const snippet = stripped.slice(0, 500);
+    const head = snippet ? `${prefix}: ${snippet}` : prefix;
+    return { summary: head, violations: [], formatted: head, grpcCode: null };
   }
 
-  function isChatGenerating(chatId) {
-    const id = chatId || Z.db?.getActiveChat?.()?.id;
-    return Boolean(id && state.activeStreams.has(id));
+  function getRecentRpcHttpErrorDetail(err, maxAgeMs = 15000) {
+    try {
+      const rec = state._lastRpcHttpError;
+      if (!rec || !rec.parsed || !rec.parsed.formatted) return '';
+      if ((Date.now() - (Number(rec.ts) || 0)) > maxAgeMs) return '';
+      let errSt = Number(err?.status || 0);
+      if (!(errSt >= 400)) {
+        const rawErrStr = String(err?.message || err?.details || '');
+        const mSt = rawErrStr.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
+        if (mSt) errSt = Number(mSt[1]) || 0;
+      }
+      if (errSt >= 400 && rec.status && errSt !== rec.status) return '';
+      return rec.parsed.formatted;
+    } catch (_) {
+      return '';
+    }
   }
 
-  function isAnyGenerating() {
-    return state.activeStreams.size > 0;
+  function extractErrBlob(err) {
+    if (!err) return '';
+    if (typeof err === 'string') return err;
+    const parts = [];
+    if (err.details != null) parts.push(typeof err.details === 'string' ? err.details : JSON.stringify(err.details));
+    if (err.message != null) {
+      const msgStr = String(err.message);
+      if (!parts.includes(msgStr)) parts.push(msgStr);
+    }
+    if (!parts.length) {
+      try { parts.push(JSON.stringify(err)); } catch (_) { parts.push(String(err)); }
+    }
+    const base = parts.join(' ').trim();
+    const explicitGeneric = !base
+      || /Http response at 400 or 500 level|RPC stream error|Service unavailable|^RPC error \d+:?\s*$/i.test(base);
+    let errSt = Number(err?.status || 0);
+    if (!(errSt >= 400)) {
+      const mSt = base.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
+      if (mSt) errSt = Number(mSt[1]) || 0;
+    }
+    const shortHttpErr = errSt >= 400
+      && base.length < 48
+      && !/TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|INVALID_ARGUMENT|NOT_FOUND/i.test(base);
+    if (explicitGeneric || shortHttpErr) {
+      const rich = getRecentRpcHttpErrorDetail(err);
+      if (rich && !base.includes(rich.slice(0, 40))) {
+        return base ? `${rich}\n(${base})` : rich;
+      }
+    }
+    return base;
   }
 
-  function hasUnreadReady(chatId) {
-    return Boolean(chatId && state.unreadReadyChats.has(chatId));
+  function classifyRateLimitErr(err) {
+    if (!err) return null;
+    const msg = extractErrBlob(err);
+    const isRl = Boolean(
+      err.isRateLimit || err.status === 429 || err.code === 8
+      || /\b429\b|RESOURCE_EXHAUSTED|resource has been exhausted|quota|rate.?limit|too many/i.test(msg)
+    );
+    if (!isRl) return null;
+    if (
+      /TokensPer.*PerDay|TokensPerDay|tokens?\s+per\s+(?:user\s+per\s+)?day|per_day.*token|token.*per_day|\bTPD\b/i.test(msg)
+      || (/(?:usage|daily)\s+limit\s+for\s+this\s+model|reached\s+your\s+usage\s+limit/i.test(msg) && /resets?\s+in\s+(?:[1-9]\d*)\s*hour/i.test(msg))
+    ) {
+      return {
+        kind: 'TPD',
+        retryable: false,
+        title: 'Daily Token Limit Exceeded (TPD)',
+        detail: 'Daily token quota per user/project/model exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
+      };
+    }
+    if (/RequestsPer.*PerDay|RequestsPerDay|requests?\s+per\s+(?:user\s+per\s+)?day|PerDay|\bRPD\b/i.test(msg)) {
+      return {
+        kind: 'RPD',
+        retryable: false,
+        title: 'Daily Request Limit Exceeded (RPD)',
+        detail: 'Daily request quota exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
+      };
+    }
+    if (/spend.*(?:limit|rate|quota)|10[- ]minute/i.test(msg)) {
+      return {
+        kind: 'SPEND',
+        retryable: true,
+        title: 'Spend-Based Rate Limit (429)',
+        detail: 'Rolling 10-minute spend-based rate limit reached. Wait briefly or reduce context/output size.',
+      };
+    }
+    if (/ImagesPerMinute|images?\s+per\s+minute|\bIPM\b/i.test(msg)) {
+      return {
+        kind: 'IPM',
+        retryable: true,
+        title: 'Images Per Minute Limit (IPM)',
+        detail: 'Image generation per-minute rate limit exceeded (rolling 60s window).',
+      };
+    }
+    if (/TokensPer.*Minute|TokensPerMinute|tokens?\s+per\s+minute|input_token_count|\bTPM\b/i.test(msg)) {
+      return {
+        kind: 'TPM',
+        retryable: true,
+        title: 'Tokens Per Minute Limit (TPM)',
+        detail: 'Input tokens per-minute rate limit exceeded (rolling 60s window). Wait briefly or shorten prompt/context.',
+      };
+    }
+    if (/RequestsPer.*Minute|RequestsPerMinute|requests?\s+per\s+minute|\bRPM\b/i.test(msg)) {
+      return {
+        kind: 'RPM',
+        retryable: true,
+        title: 'Requests Per Minute Limit (RPM)',
+        detail: 'Requests per-minute rate limit exceeded (rolling 60s window). Wait briefly before retrying.',
+      };
+    }
+    return {
+      kind: 'RATE_LIMIT',
+      retryable: true,
+      title: 'Rate Limit / Quota Exceeded (429)',
+      detail: 'API rate limit or quota exceeded (429 RESOURCE_EXHAUSTED).',
+    };
   }
 
-  function clearUnreadReady(chatId) {
-    if (!chatId || !state.unreadReadyChats.has(chatId)) return false;
-    state.unreadReadyChats.delete(chatId);
-    return true;
+  function isRateLimitErr(err) {
+    return Boolean(classifyRateLimitErr(err));
   }
 
-  function syncGlobalGeneratingFlag() {
-    state.isGenerating = state.activeStreams.size > 0;
+  function diagnoseGoogleDeps() {
+    const requiredFns = [
+      ['ns', state.ns],
+      ['ey', state.ey],
+      ['aa', state.aa],
+      ['fyCls', state.fyCls],
+      ['liveFy', state.liveFy],
+      ['reqCls', state.reqCls],
+      ['waaTokenFn', state.waaTokenFn],
+      ['zaFn', state.zaFn],
+      ['listModelsFn', state.listModelsFn],
+      ['lmReqCls', state.lmReqCls],
+      ['qmFn', state.qmFn],
+      ['modelProtoCls', state.modelProtoCls],
+      ['countTokensFn', state.countTokensFn],
+      ['genAccessTokenFn', state.genAccessTokenFn],
+      ['genAccessTokenReqFn', state.genAccessTokenReqFn],
+    ];
+    const requiredProps = [
+      ['eyProp', state.eyProp],
+      ['urlProp', state.urlProp],
+      ['ctClientProp', state.ctClientProp],
+      ['ctTypeKey', state.ctTypeKey],
+      ['ctDriveKey', state.ctDriveKey],
+      ['ctImgInlineKey', state.ctImgInlineKey],
+      ['ctFileInlineKey', state.ctFileInlineKey],
+      ['ctAudInlineKey', state.ctAudInlineKey],
+      ['ctBytesKey', state.ctBytesKey],
+    ];
+    const missing = [];
+    const resolved = {};
+    for (const [k, v] of requiredFns) {
+      resolved[k] = Boolean(v);
+      if (!v) missing.push(k);
+    }
+    for (const [k, v] of requiredProps) {
+      resolved[k] = v || null;
+      if (!v) missing.push(k);
+    }
+    const rpcEndpoints = {};
+    for (const ep of ['GenerateContent', 'ListModels', 'CountTokens']) {
+      const m = findFyRpcMethod(ep);
+      rpcEndpoints[ep] = m ? m.name : null;
+    }
+    return {
+      ok: missing.length === 0,
+      missing,
+      resolved,
+      rpcEndpoints,
+      modelsCount: state.models.length,
+      modelProtosCount: state.modelProtos.size,
+      fastHashInfo: state.fastHashInfo || null,
+    };
   }
 
-  function base64ToBlob(b64, mimeType = 'image/png') {
-    const bin = atob(String(b64 || ''));
-    const u8 = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    return new Blob([u8], { type: mimeType });
+  let started = false;
+  function startEngine() {
+    if (started) return;
+    started = true;
+    Z.on('rpc:error', (msg) => {
+      state.errorText = String(msg || '');
+      Z.emit('rpc:status');
+    });
+    installBackgroundKeepAlive();
+    installPassiveNetworkSniffer();
+    installTrustedInputTracker();
+    installNsTrap();
   }
+
+  Z.rpc = {
+    state,
+    THINKING_LEVEL_LABELS,
+    getModelMeta,
+    getModelDisplayName,
+    getEffectiveThinkingLevel,
+    setThinkingLevelForModel,
+    normalizeThinkingLevelForModel,
+    parseRpcErrorPayload,
+    getRecentRpcHttpErrorDetail,
+    extractErrBlob,
+    classifyRateLimitErr,
+    startWaaWarmupMonitor,
+    getDefaultMediaResolutionForModel,
+    computeFastSha256Hex,
+    installFastChecksumWrappers,
+    probeSessionReady,
+    wipeOriginalSite,
+    getAccountInfo,
+    fetchModels,
+    ensureListModelsFallback,
+    resolveGmDescCodec,
+    decodeGrpcWebBase64Frames,
+    decodeModelsNetworkPayload,
+    filterParsedModels,
+    hydrateModelProtos,
+    ingestModelsPayload,
+    scanNs,
+    stopHookScanTimer,
+    findFyRpcMethod,
+    diagnoseGoogleDeps,
+  };
+
+  Object.defineProperty(Z, '__rpcBoot', {
+    value: {
+      unwrapVal,
+      getAaReadyPromise,
+      cleanupWaaWarmupMonitor,
+      normalizeBaseUrl,
+      parseJsonWireRaw,
+      isRateLimitErr,
+      directCountTokensProbe,
+      startEngine,
+    },
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 03a_rpc_hooks_waa.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 03b_rpc_drive_tokens.js >>>>>>>>>>>>>>>>>>>>
+
+/* === MODULE 03b: GOOGLE DRIVE STORAGE & EXACT TOKEN COUNTING === */
+(() => {
+  'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
+
+  const Z = window.__aisZero;
+  const rpc = Z?.rpc;
+  const B = Z?.__rpcBoot;
+  if (!Z || !rpc || !B || !Z.registerModule('03b_rpc_drive_tokens', { name: 'RPC Drive Storage & Token Counting' })) return;
+
+  const {
+    state,
+    scanNs,
+    getAccountInfo,
+    ensureListModelsFallback,
+    hydrateModelProtos,
+    getDefaultMediaResolutionForModel,
+  } = rpc;
+  const {
+    normalizeBaseUrl,
+    parseJsonWireRaw,
+    isRateLimitErr,
+    directCountTokensProbe,
+  } = B;
 
   function extractTokenString(val) {
     if (typeof val === 'string' && val.length > 20) return val;
@@ -8989,6 +9012,785 @@
     };
   }
 
+  function parseSapisidCookies(cookieStr) {
+    const raw = typeof cookieStr === 'string'
+      ? cookieStr
+      : (typeof document !== 'undefined' ? String(document.cookie || '') : '');
+    const map = Object.create(null);
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) map[k] = v;
+    }
+    return map;
+  }
+
+  async function sha1Hex(text) {
+    if (!globalThis.crypto?.subtle?.digest) return '';
+    const buf = new TextEncoder().encode(String(text));
+    const digest = await globalThis.crypto.subtle.digest('SHA-1', buf);
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return hex;
+  }
+
+  // Fallback-only exact token counter: used strictly when minified internal countTokensFn
+  // symbols are unavailable or fail. Targets only same-origin MakerSuiteService/CountTokens.
+  async function computeSapisidHash(cookieStr = null, origin = null, tsSec = Math.floor(Date.now() / 1000)) {
+    const cookies = parseSapisidCookies(cookieStr);
+    const targetOrigin = origin || (typeof window !== 'undefined' && window.location?.origin) || 'https://aistudio.google.com';
+    const primary = cookies.SAPISID || cookies['__Secure-3PAPISID'] || cookies['__Secure-1PAPISID'] || '';
+    if (!primary) return null;
+    const primaryHex = await sha1Hex(`${tsSec} ${primary} ${targetOrigin}`);
+    if (!primaryHex) return null;
+    const parts = [`SAPISIDHASH ${tsSec}_${primaryHex}`];
+    if (cookies['__Secure-1PAPISID']) {
+      const h1 = await sha1Hex(`${tsSec} ${cookies['__Secure-1PAPISID']} ${targetOrigin}`);
+      if (h1) parts.push(`SAPISID1PHASH ${tsSec}_${h1}`);
+    }
+    if (cookies['__Secure-3PAPISID']) {
+      const h3 = await sha1Hex(`${tsSec} ${cookies['__Secure-3PAPISID']} ${targetOrigin}`);
+      if (h3) parts.push(`SAPISID3PHASH ${tsSec}_${h3}`);
+    }
+    return parts.join(' ');
+  }
+
+  function getApiKeyCandidates() {
+    const out = [];
+    const pushKey = (k) => {
+      const s = typeof k === 'string' ? k.trim() : '';
+      if (s && !out.includes(s)) out.push(s);
+    };
+    try { pushKey(globalThis.WIZ_global_data?.WIu0Nc); } catch (_) {}
+    try { pushKey(typeof window !== 'undefined' ? window.WIZ_global_data?.WIu0Nc : ''); } catch (_) {}
+    for (const k of state.sniffedApiKeys || []) pushKey(k);
+    try {
+      const md = state.aa?.getMetadata?.();
+      if (md && typeof md === 'object') {
+        pushKey(md['X-Goog-Api-Key'] || md['x-goog-api-key']);
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  async function countTokensDirectRest(chunkStr, role, modelId) {
+    if (state.directCountTokensDisabled) return null;
+    if (!directCountTokensProbe.probedOk && directCountTokensProbe.inFlight) {
+      const probeRes = await directCountTokensProbe.inFlight;
+      if (probeRes?.err) throw probeRes.err;
+      if (state.directCountTokensDisabled) return null;
+      if (!probeRes?.ok) return null;
+    }
+
+    const runOnce = async () => {
+      if (state.directCountTokensDisabled) return null;
+      const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
+        ? window.fetch
+        : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+      if (!fetchFn) return null;
+      const authHeader = await computeSapisidHash();
+      const allApiKeys = getApiKeyCandidates();
+      if (!authHeader || !allApiKeys.length) return null;
+      const apiKeys = allApiKeys.filter((k) => !state.directCountTokensBadKeys.has(k));
+      if (!apiKeys.length) {
+        state.directCountTokensDisabled = true;
+        return null;
+      }
+
+      const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
+      const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
+      let attempted = 0;
+      let authFailures = 0;
+
+      for (const apiKey of apiKeys) {
+        attempted++;
+        let res;
+        try {
+          res = await fetchFn(url, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json+protobuf',
+              'X-Goog-Api-Key': apiKey,
+              'Authorization': authHeader,
+            },
+            body,
+          });
+        } catch (_) {
+          continue;
+        }
+        if (!res) continue;
+        if (res.status === 401 || res.status === 403) {
+          authFailures++;
+          state.directCountTokensBadKeys.add(apiKey);
+          continue;
+        }
+        if (res.status === 429) {
+          const e = new Error('RATE_LIMIT_429');
+          e.isRateLimit = true;
+          throw e;
+        }
+        if (!res.ok) continue;
+        try {
+          const rawText = await res.text();
+          const parsed = parseJsonWireRaw(rawText);
+          const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
+          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
+            const num = Number(val);
+            if (Number.isFinite(num) && num > 0) return Math.round(num);
+          }
+        } catch (_) {}
+      }
+      if (attempted > 0 && authFailures === attempted) {
+        const remaining = getApiKeyCandidates().filter((k) => !state.directCountTokensBadKeys.has(k));
+        if (!remaining.length) state.directCountTokensDisabled = true;
+      }
+      return null;
+    };
+
+    if (!directCountTokensProbe.probedOk && !directCountTokensProbe.inFlight) {
+      const p = runOnce().then(
+        (val) => ({ ok: val !== null, val, err: null }),
+        (err) => ({ ok: false, val: null, err })
+      );
+      directCountTokensProbe.inFlight = p;
+      let probeRes;
+      try {
+        probeRes = await p;
+      } finally {
+        if (directCountTokensProbe.inFlight === p) directCountTokensProbe.inFlight = null;
+      }
+      if (probeRes.err) throw probeRes.err;
+      if (probeRes.val !== null) directCountTokensProbe.probedOk = true;
+      return probeRes.val;
+    }
+    const res = await runOnce();
+    if (res !== null) directCountTokensProbe.probedOk = true;
+    return res;
+  }
+
+  async function countTokensExact(text, role = 'user', modelId = null) {
+    const ns = state.ns || window.default_MakerSuite;
+    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey)) scanNs(ns);
+    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
+      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
+      hydrateModelProtos();
+    }
+    const str = String(text ?? '');
+    if (!str.trim()) return 0;
+    const mid = modelId || Z.db?.store?.prefs?.modelId || 'models/gemini-2.5-flash';
+    let mProto = state.modelProtos.get(mid);
+    if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
+
+    const countChunk = async (chunkStr) => {
+      if (state.liveFy && state.countTokensFn && state.ctClientProp && state.ctTypeKey && mProto) {
+        const chunk = {
+          id: 'ct_' + Math.random().toString(36).slice(2, 8),
+          role: role === 'model' ? 'model' : 'user',
+          text: chunkStr,
+          thought: false,
+          [state.ctTypeKey || 'Bb']: 'text',
+        };
+        const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
+        try {
+          const val = await state.countTokensFn(caller, chunk, mProto, {});
+          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
+            const num = Number(val);
+            if (Number.isFinite(num) && num > 0) return Math.round(num);
+          }
+        } catch (err) {
+          if (isRateLimitErr(err)) {
+            const e = new Error('RATE_LIMIT_429');
+            e.isRateLimit = true;
+            throw e;
+          }
+        }
+      }
+
+      // Fallback to same-origin Direct REST CountTokens only if internal countTokensFn is unavailable or returns null.
+      return await countTokensDirectRest(chunkStr, role, mid);
+    };
+
+    const MAX_CT_CHUNK = 2900000;
+    if (str.length <= MAX_CT_CHUNK) {
+      return await countChunk(str);
+    }
+    let sum = 0;
+    for (let pos = 0; pos < str.length; pos += MAX_CT_CHUNK) {
+      const part = str.slice(pos, pos + MAX_CT_CHUNK);
+      if (!part.trim()) continue;
+      const c = await countChunk(part);
+      if (c === null) return null;
+      sum += c;
+    }
+    return sum;
+  }
+
+  function shouldUploadAttachmentToDrive(att) {
+    const prefs = Z.db?.store?.prefs;
+    if (!prefs?.uploadMediaToDrive || !att) return false;
+    const k = String(att.kind || '');
+    if (k === 'pdf') return prefs.driveUploadPdf !== false;
+    if (k === 'video') return prefs.driveUploadVideo === true;
+    if (k === 'image') return prefs.driveUploadImage === true;
+    if (k === 'audio') return prefs.driveUploadAudio === true;
+    return false;
+  }
+
+  async function countMediaTokensExact(att, modelId = null) {
+    const ns = state.ns || window.default_MakerSuite;
+    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey || !state.ctDriveKeySet)) scanNs(ns);
+    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
+      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
+      hydrateModelProtos();
+    }
+    if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey) return null;
+    const k = String(att?.kind || '');
+    if (!att || (k !== 'image' && k !== 'pdf' && k !== 'video' && k !== 'audio')) return null;
+    const mid = modelId || Z.db?.store?.prefs?.modelId;
+    let mProto = state.modelProtos.get(mid);
+    if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
+    if (!mProto) return null;
+
+    const typeKey = state.ctTypeKey || 'Bb';
+    const chunk = {
+      id: 'ct_m_' + Math.random().toString(36).slice(2, 8),
+      role: 'user',
+    };
+    if (att.driveId && !isDriveForeignToAccount(att)) {
+      chunk[typeKey] = k === 'image' ? 'image' : (k === 'video' ? 'video' : (k === 'audio' ? 'audio' : 'file'));
+      chunk[state.ctDriveKey || 'xb'] = { id: att.driveId };
+    } else {
+      if (Number(att.size) > 25 * 1024 * 1024) {
+        att._countErr = isDriveForeignToAccount(att)
+          ? 'File >25 MB is linked to another account Drive; click Re-upload to current Drive'
+          : 'File >25 MB inline limit; upload to Drive or enable in Drive Settings';
+        return null;
+      }
+      const b64 = att.base64 || (att.mediaId ? await Z.db.getMediaBase64(att.mediaId) : '');
+      if (!b64) return null;
+      chunk[typeKey] = k === 'image' ? 'image' : (k === 'audio' ? 'audio' : 'file');
+      const inlineKey = k === 'image'
+        ? (state.ctImgInlineKey || 'Xe')
+        : (k === 'audio' ? (state.ctAudInlineKey || 'Jk') : (state.ctFileInlineKey || 'Ed'));
+      const defMime = k === 'image' ? 'image/png' : (k === 'video' ? 'video/mp4' : (k === 'audio' ? 'audio/mpeg' : 'application/pdf'));
+      chunk[inlineKey] = { [state.ctBytesKey || 'rc']: b64, mimeType: att.mimeType || defMime };
+    }
+    try {
+      const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
+      const prefMr = Number(Z.db?.store?.prefs?.mediaResolution);
+      const resolvedMr = (prefMr === 1 || prefMr === 2 || prefMr === 3)
+        ? prefMr
+        : (getDefaultMediaResolutionForModel(mid) || 3);
+      const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => resolvedMr });
+      delete att._countErr;
+      if (val === null || val === undefined || val === '' || typeof val === 'boolean' || Array.isArray(val)) return null;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num <= 0) return null;
+      return Math.round(num);
+    } catch (err) {
+      if (isRateLimitErr(err)) {
+        const e = new Error('RATE_LIMIT_429');
+        e.isRateLimit = true;
+        throw e;
+      }
+      const msg = String(err?.details || err?.message || err || '');
+      if (msg) att._countErr = msg;
+      return null;
+    }
+  }
+
+  Object.assign(rpc, {
+    countTokensExact,
+    countMediaTokensExact,
+    shouldUploadAttachmentToDrive,
+    isDriveForeignToAccount,
+    getDriveBearerToken,
+    uploadBlobToDrive,
+    downloadDriveBlob,
+    deleteDriveFile,
+    listDrivePromptFiles,
+    getDriveFileMeta,
+    findAiStudioDriveTemplateMeta,
+    findAiStudioDriveFolderId,
+    saveDrivePromptFile,
+    computeSapisidHash,
+    getApiKeyCandidates,
+    countTokensDirectRest,
+  });
+})();
+
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 03b_rpc_drive_tokens.js <<<<<<<<<<<<<<<<<<<<
+// >>>>>>>>>>>>>>>>>>>> MODULE: 03c_rpc_generation.js >>>>>>>>>>>>>>>>>>>>
+
+/* === MODULE 03c: RPC GENERATION, CHUNK PARSING & STREAMING ENGINE === */
+(() => {
+  'use strict';
+  try { if (window.top !== window.self) return; } catch (_) { return; }
+
+  const Z = window.__aisZero;
+  const rpc = Z?.rpc;
+  const B = Z?.__rpcBoot;
+  if (!Z || !rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
+
+  try {
+    const { uid } = Z.dom;
+    const {
+      state,
+      getModelMeta,
+      getModelDisplayName,
+      getEffectiveThinkingLevel,
+      getDefaultMediaResolutionForModel,
+      getAccountInfo,
+      wipeOriginalSite,
+      extractErrBlob,
+      classifyRateLimitErr,
+      uploadBlobToDrive,
+      isDriveForeignToAccount,
+      shouldUploadAttachmentToDrive,
+    } = rpc;
+    const {
+      unwrapVal,
+      getAaReadyPromise,
+      cleanupWaaWarmupMonitor,
+      startEngine,
+    } = B;
+
+  const STREAM_STALL_TIMEOUT_MS = 240000;
+
+  const BLOCK_FINISH_REASONS = new Set([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  const BLOCK_REASON_LABELS = new Map([
+    [0, 'UNSPECIFIED'],
+    [3, 'SAFETY'],
+    [4, 'RECITATION'],
+    [5, 'OTHER (CONTENT_FILTER)'],
+    [6, 'UNSUPPORTED_LANGUAGE'],
+    [7, 'BLOCKLIST'],
+    [8, 'PROHIBITED_CONTENT'],
+    [9, 'SPII'],
+    [10, 'MALFORMED_FUNCTION_CALL'],
+    [11, 'IMAGE_SAFETY'],
+    [12, 'UNEXPECTED_TOOL_CALL'],
+    [13, 'TOOL_LIMIT_REACHED'],
+    [14, 'IMAGE_PROHIBITED_CONTENT'],
+    [15, 'MODEL_ARMOR'],
+    [16, 'NO_IMAGE_GENERATED'],
+    [17, 'IMAGE_RECITATION'],
+    [18, 'MISSING_THOUGHT_SIGNATURE'],
+    [19, 'MALFORMED_RESPONSE'],
+  ]);
+  const PROMPT_FEEDBACK_BLOCK_MAP = new Map([
+    [1, 3],  // SAFETY
+    [2, 5],  // OTHER
+    [3, 7],  // BLOCKLIST
+    [4, 8],  // PROHIBITED_CONTENT
+    [5, 11], // IMAGE_SAFETY
+    [6, 15], // MODEL_ARMOR
+  ]);
+
+  function isPolicyErrorMessage(msg) {
+    return typeof msg === 'string' && /safety|prohibited|blocked|policy|sensitive|copyright|model[_ ]?armor|recitation|blocklist|spii|cannot be submitted|could not be submitted/i.test(msg);
+  }
+
+  function inferFinishReasonFromText(msg) {
+    const s = String(msg || '');
+    if (/model[_ ]?armor/i.test(s)) return 15;
+    if (/prohibited/i.test(s)) return 8;
+    if (/recitation|copyright/i.test(s)) return 4;
+    if (/blocklist/i.test(s)) return 7;
+    if (/spii/i.test(s)) return 9;
+    if (/safety/i.test(s)) return 3;
+    return 8;
+  }
+
+  function extractSafetyRatingsFromContainer(container) {
+    const out = [];
+    if (!container) return out;
+    const scanArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const unwrapped = unwrapVal(item);
+          if (unwrapped) {
+            const cat = Number(item.category ?? item.harmCategory ?? unwrapped[2] ?? unwrapped[0] ?? 0);
+            const prob = Number(item.probability ?? item.prob ?? unwrapped[3] ?? unwrapped[1] ?? 0);
+            if (cat > 0 && prob >= 1 && prob <= 4) {
+              out.push({ category: cat, probability: prob, blocked: Boolean(item.blocked || unwrapped[0] === true) });
+            }
+          } else {
+            const cat = Number(item.category ?? item.harmCategory ?? 0);
+            const prob = Number(item.probability ?? item.prob ?? 0);
+            if (cat > 0 && prob >= 1 && prob <= 4) {
+              out.push({ category: cat, probability: prob, blocked: Boolean(item.blocked) });
+            }
+          }
+          continue;
+        }
+        if (Array.isArray(item)) {
+          const cat3 = Number(item[2]);
+          const prob4 = Number(item[3]);
+          if (Number.isFinite(cat3) && cat3 >= 1 && cat3 <= 20 && Number.isFinite(prob4) && prob4 >= 1 && prob4 <= 4) {
+            out.push({ category: cat3, probability: prob4, blocked: item[0] === true });
+          } else if (item.length <= 4) {
+            const cat1 = Number(item[0]);
+            const prob2 = Number(item[1]);
+            if (Number.isFinite(cat1) && cat1 >= 1 && cat1 <= 20 && Number.isFinite(prob2) && prob2 >= 1 && prob2 <= 4) {
+              out.push({ category: cat1, probability: prob2, blocked: item[2] === true });
+            }
+          }
+        }
+      }
+    };
+    if (Array.isArray(container)) {
+      scanArr(container);
+    } else if (typeof container === 'object') {
+      scanArr(container.safetyRatings || unwrapVal(container));
+    }
+    return out;
+  }
+
+  function mergeSafetyRatings(targetList, incoming) {
+    if (!Array.isArray(incoming) || !incoming.length) return;
+    for (const r of incoming) {
+      if (!r || !r.category) continue;
+      const existing = targetList.find(x => x.category === r.category);
+      if (existing) {
+        if (r.probability > existing.probability) existing.probability = r.probability;
+        if (r.blocked) existing.blocked = true;
+      } else {
+        targetList.push({ category: r.category, probability: r.probability, blocked: Boolean(r.blocked) });
+      }
+    }
+  }
+
+  function readProtoValue(rawVal) {
+    const v = unwrapVal(rawVal);
+    if (!Array.isArray(v)) return null;
+    if (typeof v[2] === 'string') return v[2];
+    if (typeof v[1] === 'number') return v[1];
+    if (typeof v[3] === 'boolean') return v[3];
+    if (v[4] !== undefined && v[4] !== null) return readProtoStruct(v[4]);
+    if (v[5] !== undefined && v[5] !== null) {
+      const lv = unwrapVal(v[5]);
+      const arr = Array.isArray(lv?.[0]) ? lv[0] : lv;
+      return Array.isArray(arr) ? arr.map(readProtoValue) : [];
+    }
+    return null;
+  }
+
+  function readProtoStruct(rawStruct) {
+    const s = unwrapVal(rawStruct);
+    if (!Array.isArray(s)) return {};
+    const fields = Array.isArray(s[0]) ? s[0] : s;
+    const obj = {};
+    for (const rawEntry of fields) {
+      const entry = unwrapVal(rawEntry);
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+      obj[entry[0]] = readProtoValue(entry[1]);
+    }
+    return obj;
+  }
+
+  function decodeBasicEntities(s) {
+    return String(s || '')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, '\'')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d) || 0))
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) || 0));
+  }
+
+  function parseSearchSuggestionHtml(html) {
+    const out = [];
+    if (typeof html !== 'string' || !html.trim()) return out;
+    const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const attrs = m[1] || '';
+      const hrefM = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const href = decodeBasicEntities((hrefM?.[1] ?? hrefM?.[2] ?? '').trim());
+      const query = decodeBasicEntities(String(m[2] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      if (href && query) out.push({ query, url: href });
+    }
+    return out;
+  }
+
+  function extractGroundingChunk(rawC) {
+    if (!rawC) return null;
+    if (typeof rawC === 'object' && !Array.isArray(rawC)) {
+      const web = rawC.web || rawC.retrievedContext || rawC;
+      if (typeof web?.uri === 'string') {
+        return { uri: web.uri, title: String(web.title || web.domain || '').trim() };
+      }
+    }
+    const c = unwrapVal(rawC);
+    if (!Array.isArray(c)) return null;
+    if (typeof c[0] === 'string' && /^https?:\/\//i.test(c[0])) {
+      return { uri: c[0], title: String(c[1] || '').trim() };
+    }
+    for (const slotIdx of [0, 1]) {
+      const sub = unwrapVal(c[slotIdx]);
+      if (Array.isArray(sub) && typeof sub[0] === 'string') {
+        return { uri: sub[0], title: String(sub[1] || sub[2] || '').trim() };
+      }
+    }
+    return null;
+  }
+
+  function extractIncomingInline(parts, mimePrefix) {
+    const found = [];
+    if (!Array.isArray(parts)) return found;
+    for (const rawPart of parts) {
+      const p = unwrapVal(rawPart);
+      if (!Array.isArray(p)) continue;
+      const inline = unwrapVal(p[2]);
+      if (Array.isArray(inline) && typeof inline[0] === 'string' && typeof inline[1] === 'string' && inline[0].startsWith(mimePrefix)) {
+        found.push({ mimeType: inline[0], base64: inline[1] });
+      }
+    }
+    return found;
+  }
+
+  function extractIncomingImages(parts) {
+    return extractIncomingInline(parts, 'image/');
+  }
+
+  function parseChunkParts(resp) {
+    const out = {
+      text: '',
+      thought: '',
+      images: [],
+      audios: [],
+      usage: null,
+      finishReason: 0,
+      finishMessage: '',
+      ratings: [],
+      promptBlockReason: 0,
+      toolCalls: [],
+      urlContextMetadata: [],
+      searchSuggestions: [],
+      grounding: null,
+    };
+    const top = unwrapVal(resp);
+    if (!top) return out;
+    const cands = unwrapVal(top[0]);
+    if (Array.isArray(cands)) {
+      for (const c of cands) {
+        const cand = unwrapVal(c);
+        if (!cand) continue;
+        const content = unwrapVal(cand[0]);
+        const parts = content && unwrapVal(content[0]);
+        if (Array.isArray(parts)) {
+          out.images.push(...extractIncomingInline(parts, 'image/'));
+          out.audios.push(...extractIncomingInline(parts, 'audio/'));
+          for (const rawPart of parts) {
+            const p = unwrapVal(rawPart);
+            if (!Array.isArray(p)) continue;
+            if (p[25] !== undefined && p[25] !== null) {
+              const tc = unwrapVal(p[25]);
+              if (Array.isArray(tc)) {
+                const args = tc[2] ? readProtoStruct(tc[2]) : {};
+                const queries = Array.isArray(args.queries) ? args.queries.filter(q => typeof q === 'string' && q.trim()) : [];
+                const urls = Array.isArray(args.urls) ? args.urls.filter(u => typeof u === 'string' && u.trim()) : [];
+                out.toolCalls.push({ toolType: Number(tc[0] || 0), queries, urls });
+              }
+            }
+            if (p[26] !== undefined && p[26] !== null) {
+              const tr = unwrapVal(p[26]);
+              if (Array.isArray(tr) && tr[2]) {
+                const res = readProtoStruct(tr[2]);
+                if (Array.isArray(res.url_metadata)) {
+                  for (const item of res.url_metadata) {
+                    const url = typeof item?.retrieved_url === 'string' ? item.retrieved_url.trim() : '';
+                    const status = typeof item?.url_retrieval_status === 'string' ? item.url_retrieval_status.trim() : '';
+                    if (url) out.urlContextMetadata.push({ url, status: status || 'URL_RETRIEVAL_STATUS_UNSPECIFIED' });
+                  }
+                }
+                if (typeof res.search_suggestions === 'string') {
+                  out.searchSuggestions.push(...parseSearchSuggestionHtml(res.search_suggestions));
+                }
+              }
+            }
+            if (p[7] !== undefined && p[7] !== null) {
+              const ec = unwrapVal(p[7]);
+              if (Array.isArray(ec) && typeof ec[1] === 'string' && ec[1].trim()) {
+                const lang = Number(ec[0]) === 1 ? 'python' : '';
+                const codeBody = ec[1].trimEnd();
+                const ticks = codeBody.match(/`+/g);
+                const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
+                const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+                out.text += `\n${fence}${lang}\n${codeBody}\n${fence}\n`;
+              }
+            }
+            if (p[8] !== undefined && p[8] !== null) {
+              const cr = unwrapVal(p[8]);
+              if (Array.isArray(cr)) {
+                const outcome = Number(cr[0] || 0);
+                const body = typeof cr[1] === 'string' ? cr[1].trimEnd() : '';
+                const isOk = outcome === 0 || outcome === 1;
+                const fenceLang = outcome === 3 ? 'output-timeout' : (!isOk ? 'output-error' : 'output');
+                if (body.trim() || !isOk) {
+                  const displayBody = body.trim()
+                    ? body
+                    : (outcome === 3
+                        ? 'Execution timed out (OUTCOME_DEADLINE_EXCEEDED).'
+                        : 'Execution failed (OUTCOME_FAILED).');
+                  const ticks = displayBody.match(/`+/g);
+                  const maxTicks = ticks ? ticks.reduce((m, s) => Math.max(m, s.length), 0) : 0;
+                  const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+                  out.text += `\n${fence}${fenceLang}\n${displayBody}\n${fence}\n`;
+                }
+              }
+            }
+            if (p[0] !== null || typeof p[1] !== 'string') continue;
+            if (p[12]) out.thought += p[1];
+            else if (p[1]) out.text += p[1];
+          }
+        }
+        const gm = unwrapVal(cand[7]);
+        if (Array.isArray(gm)) {
+          const gChunksRaw = unwrapVal(gm[1]);
+          const chunks = Array.isArray(gChunksRaw) ? gChunksRaw.map(extractGroundingChunk) : [];
+          const gSuppRaw = unwrapVal(gm[2]);
+          const supports = [];
+          if (Array.isArray(gSuppRaw)) {
+            for (const rawS of gSuppRaw) {
+              const s = unwrapVal(rawS);
+              if (!Array.isArray(s)) continue;
+              const seg = unwrapVal(s[0]);
+              const idxs = unwrapVal(s[1]);
+              const endByte = Number(seg?.[2]);
+              const startByte = Number(seg?.[1] ?? 0);
+              const segText = typeof seg?.[3] === 'string' ? seg[3] : '';
+              if (Number.isFinite(endByte) && endByte > 0 && Array.isArray(idxs) && idxs.length) {
+                supports.push({
+                  startByte: Number.isFinite(startByte) ? startByte : 0,
+                  endByte,
+                  text: segText,
+                  chunkIndices: idxs.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 0),
+                });
+              }
+            }
+          }
+          const queries = [];
+          for (const qIdx of [4, 5]) {
+            const qList = unwrapVal(gm[qIdx]);
+            if (Array.isArray(qList)) {
+              for (const q of qList) if (typeof q === 'string' && q.trim()) queries.push(q.trim());
+            }
+          }
+          const sep = unwrapVal(gm[0]);
+          const sepHtml = typeof sep?.[0] === 'string' ? sep[0] : (typeof sep === 'string' ? sep : '');
+          const sepSuggestions = sepHtml ? parseSearchSuggestionHtml(sepHtml) : [];
+          if (chunks.some(Boolean) || supports.length || queries.length || sepSuggestions.length) {
+            out.grounding = { chunks, supports, queries, searchSuggestions: sepSuggestions };
+          }
+        }
+        const fr = Number(cand[1] ?? 0);
+        if (Number.isFinite(fr) && fr > 0) out.finishReason = fr;
+        if (typeof cand[3] === 'string' && cand[3].trim()) out.finishMessage = cand[3].trim();
+        for (const srIdx of [4, 5, 6]) {
+          const sr = unwrapVal(cand[srIdx]);
+          if (Array.isArray(sr)) mergeSafetyRatings(out.ratings, extractSafetyRatingsFromContainer(sr));
+        }
+      }
+    }
+    const pf = unwrapVal(top[1]);
+    if (Array.isArray(pf)) {
+      const br = Number(pf[0] ?? 0);
+      if (Number.isFinite(br) && br > 0) {
+        out.promptBlockReason = br;
+        if (!out.finishReason) out.finishReason = PROMPT_FEEDBACK_BLOCK_MAP.get(br) || 8;
+      }
+      const pfRatings = unwrapVal(pf[1]);
+      if (Array.isArray(pfRatings)) mergeSafetyRatings(out.ratings, extractSafetyRatingsFromContainer(pfRatings));
+      if (typeof pf[2] === 'string' && pf[2].trim() && !out.finishMessage) {
+        out.finishMessage = pf[2].trim();
+      }
+    }
+    const usageArr = unwrapVal(top[2]);
+    if (Array.isArray(usageArr)) {
+      const promptTok = Number(usageArr[0]);
+      const candTok = Number(usageArr[1]);
+      const totTok = Number(usageArr[2]);
+      const thoughtTok = Number(usageArr[9]);
+      out.usage = {
+        promptTokens: Number.isFinite(promptTok) ? promptTok : null,
+        candidatesTokens: Number.isFinite(candTok) ? candTok : null,
+        totalTokens: Number.isFinite(totTok) ? totTok : null,
+        thoughtTokens: Number.isFinite(thoughtTok) ? thoughtTok : null,
+      };
+    }
+    return out;
+  }
+
+  let bgActiveNotification = null;
+  let bgLastNotifyAt = 0;
+  function clearBgNotification() {
+    if (!bgActiveNotification) return;
+    try { bgActiveNotification.close(); } catch (_) {}
+    bgActiveNotification = null;
+  }
+  function notifyBgGenerationDone(chat, isOk) {
+    if (typeof Notification !== 'function') return;
+    if ((!document.hidden && document.hasFocus()) || Notification.permission !== 'granted') return;
+    const now = Date.now();
+    if (now - bgLastNotifyAt < 1800) return;
+    bgLastNotifyAt = now;
+
+    const chatTitle = String(chat?.title || '').trim() || 'AI Studio';
+    const title = isOk ? `Response ready · ${chatTitle}` : `Error · ${chatTitle}`;
+    const body = isOk ? 'Click to return to this chat' : 'Generation stopped with an error';
+    clearBgNotification();
+    try {
+      const n = new Notification(title, { body, tag: 'ais_zero_' + (chat?.id || 'chat') });
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        if (chat?.id && Z.db?.store?.prefs?.activeChatId !== chat.id) {
+          Z.db.selectChat(chat.id);
+        }
+        try { n.close(); } catch (_) {}
+      };
+      n.onclose = () => { if (bgActiveNotification === n) bgActiveNotification = null; };
+      bgActiveNotification = n;
+    } catch (_) {}
+  }
+
+  function isChatGenerating(chatId) {
+    const id = chatId || Z.db?.getActiveChat?.()?.id;
+    return Boolean(id && state.activeStreams.has(id));
+  }
+
+  function isAnyGenerating() {
+    return state.activeStreams.size > 0;
+  }
+
+  function hasUnreadReady(chatId) {
+    return Boolean(chatId && state.unreadReadyChats.has(chatId));
+  }
+
+  function clearUnreadReady(chatId) {
+    if (!chatId || !state.unreadReadyChats.has(chatId)) return false;
+    state.unreadReadyChats.delete(chatId);
+    return true;
+  }
+
+  function syncGlobalGeneratingFlag() {
+    state.isGenerating = state.activeStreams.size > 0;
+  }
+
+  function base64ToBlob(b64, mimeType = 'image/png') {
+    const bin = atob(String(b64 || ''));
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return new Blob([u8], { type: mimeType });
+  }
+
   function formatTextAttachmentForModel(att, forceFull = false) {
     const nm = String(att?.name || 'file.txt').trim();
     let body = String(att?.text ?? '');
@@ -8996,32 +9798,6 @@
       body = Z.tokens.formatOmittedBody(body, 'text');
     }
     return body ? `Attachment: ${nm}\n\n${body}` : `Attachment: ${nm} (empty file)`;
-  }
-
-  function modelProtoHasCap(mProto, capId) {
-    try {
-      let found = false;
-      const walk = (x) => {
-        if (found || !Array.isArray(x)) return;
-        if (x.includes(capId) && x.includes(1)) { found = true; return; }
-        for (const item of x) if (Array.isArray(item)) walk(item);
-      };
-      const arr = unwrapVal(mProto);
-      walk(arr || Object.values(mProto || {}));
-      return found;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function getDefaultMediaResolutionForModel(modelId) {
-    const meta = getModelMeta(modelId);
-    if (meta && typeof meta.supportsMediaRes === 'boolean') {
-      return meta.supportsMediaRes ? 3 : null;
-    }
-    const mProto = state.modelProtos?.get?.(modelId);
-    if (mProto) return modelProtoHasCap(mProto, 43) ? 3 : null;
-    return null;
   }
 
   function isThinkingOffError(err) {
@@ -10472,731 +11248,50 @@
     return out;
   }
 
-  function parseRpcErrorPayload(rawText, httpStatus = 0) {
-    const st = Number(httpStatus) || 0;
-    const prefix = st >= 400 ? `HTTP ${st}` : 'RPC error';
-    const raw = String(rawText || '').trim();
-    if (!raw) return { summary: prefix, violations: [], formatted: prefix, grpcCode: null };
-    const clean = raw.replace(/^\)\]\}'\s*/, '').trim();
-    const violations = [];
-    const seenV = new Set();
-    const addViolation = (field, desc) => {
-      const f = field != null && String(field).trim() ? String(field).trim() : '';
-      const d = desc != null && String(desc).trim() ? String(desc).trim() : '';
-      if (!d && !f) return;
-      const line = (f && d && !d.includes(f)) ? `${f}: ${d}` : (d || f);
-      if (seenV.has(line)) return;
-      seenV.add(line);
-      violations.push(line);
-    };
-    const GRPC_NAMES = {
-      3: 'INVALID_ARGUMENT',
-      4: 'DEADLINE_EXCEEDED',
-      5: 'NOT_FOUND',
-      7: 'PERMISSION_DENIED',
-      8: 'RESOURCE_EXHAUSTED',
-      9: 'FAILED_PRECONDITION',
-      13: 'INTERNAL',
-      14: 'UNAVAILABLE',
-      16: 'UNAUTHENTICATED',
-    };
-    const parseJspbJson = (src) => {
-      try {
-        return JSON.parse(src);
-      } catch (origErr) {
-        if (!src || (src[0] !== '[' && src[0] !== '{')) throw origErr;
-        let out = '';
-        let inStr = false;
-        let esc = false;
-        let prevSig = '';
-        for (let i = 0; i < src.length; i++) {
-          const ch = src[i];
-          if (inStr) {
-            out += ch;
-            if (esc) esc = false;
-            else if (ch === '\\') esc = true;
-            else if (ch === '"') { inStr = false; prevSig = '"'; }
-            continue;
-          }
-          if (ch === '"') {
-            inStr = true;
-            out += ch;
-            continue;
-          }
-          if (ch === ',' && (prevSig === '[' || prevSig === ',')) {
-            out += 'null,';
-            prevSig = ',';
-            continue;
-          }
-          if (ch === ']' && prevSig === ',') {
-            out += 'null]';
-            prevSig = ']';
-            continue;
-          }
-          out += ch;
-          if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') prevSig = ch;
-        }
-        return JSON.parse(out);
+    Object.assign(rpc, {
+      BLOCK_FINISH_REASONS,
+      BLOCK_REASON_LABELS,
+      parseChunkParts,
+      getEffectiveMediaResolution,
+      buildSafetySettings,
+      normalizeStopSequences,
+      buildGenerationConfig,
+      isChatGenerating,
+      isAnyGenerating,
+      hasUnreadReady,
+      clearUnreadReady,
+      formatTextAttachmentForModel,
+      validateSliceForGeneration,
+      runGeneration,
+      runGenerationCore,
+      stopGeneration,
+      rerunTurn,
+      continueMaxTokensTurn,
+      deepCloneJson,
+      normalizeSysPart,
+      streamRawGenerateContent,
+      base64ToBlob,
+      classifyWaa403,
+      isThinkingOffError,
+    });
+
+    if (typeof Notification === 'function') {
+      if (Notification.permission === 'default') {
+        window.addEventListener('pointerdown', () => {
+          try { Notification.requestPermission().catch(() => {}); } catch (_) {}
+        }, { once: true, capture: true });
       }
-    };
-    try {
-      const parsed = parseJspbJson(clean);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const eo = (parsed.error && typeof parsed.error === 'object') ? parsed.error : parsed;
-        const eStatus = eo.status ? String(eo.status) : '';
-        const eMsg = eo.message ? String(eo.message).trim() : '';
-        const details = Array.isArray(eo.details) ? eo.details : [];
-        let quotaMetric = '';
-        for (const d of details) {
-          if (!d || typeof d !== 'object') continue;
-          if (Array.isArray(d.fieldViolations)) {
-            for (const fv of d.fieldViolations) addViolation(fv?.field, fv?.description);
-          }
-          if (Array.isArray(d.violations)) {
-            for (const v of d.violations) {
-              if (!quotaMetric && v?.quotaMetric) quotaMetric = String(v.quotaMetric).trim();
-              addViolation(v?.subject || v?.quotaMetric || v?.type, v?.description);
-            }
-          }
-          if (d.reason) addViolation(d.domain || '', `${d.reason}${d.metadata ? ' ' + JSON.stringify(d.metadata) : ''}`);
-        }
-        const head = `${prefix}${eStatus ? ` (${eStatus})` : ''}${eMsg ? `: ${eMsg}` : ''}`;
-        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
-        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
-        const resObj = {
-          summary: head,
-          violations,
-          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
-          grpcCode: Number.isFinite(Number(eo.code)) ? Number(eo.code) : null,
-        };
-        if (quotaMetric) resObj.quotaMetric = quotaMetric;
-        return resObj;
-      }
-      if (Array.isArray(parsed)) {
-        let grpcCode = null;
-        let topMsg = '';
-        let resetAtMs = 0;
-        let quotaMetric = '';
-        const innerEnv = (parsed[0] == null && Array.isArray(parsed[1]) && typeof parsed[1][0] === 'number' && parsed[1][0] > 0 && parsed[1][0] < 20)
-          ? parsed[1]
-          : null;
-        const rootEnv = innerEnv || parsed;
-        if (typeof rootEnv[0] === 'number' && rootEnv[0] > 0 && rootEnv[0] < 20) grpcCode = rootEnv[0];
-        if (typeof rootEnv[1] === 'string' && rootEnv[1].trim()) topMsg = rootEnv[1].trim();
-        if (innerEnv && typeof innerEnv[2] === 'string' && innerEnv[2].trim()) {
-          const reasonOrMetric = innerEnv[2].trim();
-          if (reasonOrMetric !== topMsg && !reasonOrMetric.startsWith('type.googleapis.com/')) {
-            const isMetric = /TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|quota|token_count|request_count/i.test(reasonOrMetric);
-            if (isMetric) quotaMetric = reasonOrMetric;
-            addViolation(isMetric ? 'quotaMetric' : 'reason', reasonOrMetric);
-          }
-        }
-        const walkJspb = (node, depth = 0) => {
-          if (!Array.isArray(node) || depth > 10 || violations.length >= 40) return;
-          if (grpcCode === 8 && !resetAtMs && node.length === 1 && typeof node[0] === 'string' && /^1[7-9]\d{8}$/.test(node[0])) {
-            const sec = Number(node[0]);
-            if (sec >= 1700000000 && sec <= 2200000000) {
-              resetAtMs = sec * 1000;
-              addViolation('resetAt', new Date(resetAtMs).toISOString());
-              return;
-            }
-          }
-          if (
-            node.length === 2
-            && (node[0] === null || (typeof node[0] === 'string' && !node[0].startsWith('type.googleapis.com/')))
-            && typeof node[1] === 'string'
-          ) {
-            const left = node[0];
-            const right = node[1].trim();
-            if (!quotaMetric && typeof left === 'string' && /^quota[_]?metric$/i.test(left.trim()) && right) {
-              quotaMetric = right;
-            }
-            const rightOk = right.length >= 4 || (typeof left === 'string' && left.trim().length >= 1 && right.length >= 1);
-            if (rightOk && right !== topMsg && !right.startsWith('type.googleapis.com/')) {
-              addViolation(left, right);
-              return;
-            }
-          }
-          for (const child of node) {
-            if (Array.isArray(child)) walkJspb(child, depth + 1);
-          }
-        };
-        walkJspb(parsed, 0);
-        const codeTag = grpcCode && GRPC_NAMES[grpcCode] ? GRPC_NAMES[grpcCode] : (grpcCode != null ? `code ${grpcCode}` : '');
-        const head = `${prefix}${codeTag ? ` (${codeTag})` : ''}${topMsg ? `: ${topMsg}` : ''}`;
-        const shown = violations.slice(0, 10).map(v => `\u2022 ${v}`);
-        if (violations.length > 10) shown.push(`\u2022 ... (+${violations.length - 10} more)`);
-        const resObj = {
-          summary: head,
-          violations,
-          formatted: shown.length ? `${head}\n${shown.join('\n')}` : head,
-          grpcCode,
-        };
-        if (quotaMetric) resObj.quotaMetric = quotaMetric;
-        if (resetAtMs > 0) resObj.resetAtMs = resetAtMs;
-        return resObj;
-      }
-    } catch (_) {}
-    const stripped = /<html|<!doctype/i.test(clean)
-      ? clean.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-      : clean.replace(/\s+/g, ' ').trim();
-    const snippet = stripped.slice(0, 500);
-    const head = snippet ? `${prefix}: ${snippet}` : prefix;
-    return { summary: head, violations: [], formatted: head, grpcCode: null };
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) clearBgNotification(); });
+      window.addEventListener('focus', clearBgNotification);
+    }
+
+    startEngine();
+  } finally {
+    delete Z.__rpcBoot;
   }
-
-  function getRecentRpcHttpErrorDetail(err, maxAgeMs = 15000) {
-    try {
-      const rec = state._lastRpcHttpError;
-      if (!rec || !rec.parsed || !rec.parsed.formatted) return '';
-      if ((Date.now() - (Number(rec.ts) || 0)) > maxAgeMs) return '';
-      let errSt = Number(err?.status || 0);
-      if (!(errSt >= 400)) {
-        const rawErrStr = String(err?.message || err?.details || '');
-        const mSt = rawErrStr.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
-        if (mSt) errSt = Number(mSt[1]) || 0;
-      }
-      if (errSt >= 400 && rec.status && errSt !== rec.status) return '';
-      return rec.parsed.formatted;
-    } catch (_) {
-      return '';
-    }
-  }
-
-  function extractErrBlob(err) {
-    if (!err) return '';
-    if (typeof err === 'string') return err;
-    const parts = [];
-    if (err.details != null) parts.push(typeof err.details === 'string' ? err.details : JSON.stringify(err.details));
-    if (err.message != null) {
-      const msgStr = String(err.message);
-      if (!parts.includes(msgStr)) parts.push(msgStr);
-    }
-    if (!parts.length) {
-      try { parts.push(JSON.stringify(err)); } catch (_) { parts.push(String(err)); }
-    }
-    const base = parts.join(' ').trim();
-    const explicitGeneric = !base
-      || /Http response at 400 or 500 level|RPC stream error|Service unavailable|^RPC error \d+:?\s*$/i.test(base);
-    let errSt = Number(err?.status || 0);
-    if (!(errSt >= 400)) {
-      const mSt = base.match(/(?:http status code:\s*|\bHTTP\s+)([45]\d{2})\b/i);
-      if (mSt) errSt = Number(mSt[1]) || 0;
-    }
-    const shortHttpErr = errSt >= 400
-      && base.length < 48
-      && !/TokensPer|RequestsPer|ImagesPer|PerDay|PerMinute|INVALID_ARGUMENT|NOT_FOUND/i.test(base);
-    if (explicitGeneric || shortHttpErr) {
-      const rich = getRecentRpcHttpErrorDetail(err);
-      if (rich && !base.includes(rich.slice(0, 40))) {
-        return base ? `${rich}\n(${base})` : rich;
-      }
-    }
-    return base;
-  }
-
-  function classifyRateLimitErr(err) {
-    if (!err) return null;
-    const msg = extractErrBlob(err);
-    const isRl = Boolean(
-      err.isRateLimit || err.status === 429 || err.code === 8
-      || /\b429\b|RESOURCE_EXHAUSTED|resource has been exhausted|quota|rate.?limit|too many/i.test(msg)
-    );
-    if (!isRl) return null;
-    if (
-      /TokensPer.*PerDay|TokensPerDay|tokens?\s+per\s+(?:user\s+per\s+)?day|per_day.*token|token.*per_day|\bTPD\b/i.test(msg)
-      || (/(?:usage|daily)\s+limit\s+for\s+this\s+model|reached\s+your\s+usage\s+limit/i.test(msg) && /resets?\s+in\s+(?:[1-9]\d*)\s*hour/i.test(msg))
-    ) {
-      return {
-        kind: 'TPD',
-        retryable: false,
-        title: 'Daily Token Limit Exceeded (TPD)',
-        detail: 'Daily token quota per user/project/model exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
-      };
-    }
-    if (/RequestsPer.*PerDay|RequestsPerDay|requests?\s+per\s+(?:user\s+per\s+)?day|PerDay|\bRPD\b/i.test(msg)) {
-      return {
-        kind: 'RPD',
-        retryable: false,
-        title: 'Daily Request Limit Exceeded (RPD)',
-        detail: 'Daily request quota exceeded. Auto-retry is disabled for daily limits (resets at midnight Pacific Time).',
-      };
-    }
-    if (/spend.*(?:limit|rate|quota)|10[- ]minute/i.test(msg)) {
-      return {
-        kind: 'SPEND',
-        retryable: true,
-        title: 'Spend-Based Rate Limit (429)',
-        detail: 'Rolling 10-minute spend-based rate limit reached. Wait briefly or reduce context/output size.',
-      };
-    }
-    if (/ImagesPerMinute|images?\s+per\s+minute|\bIPM\b/i.test(msg)) {
-      return {
-        kind: 'IPM',
-        retryable: true,
-        title: 'Images Per Minute Limit (IPM)',
-        detail: 'Image generation per-minute rate limit exceeded (rolling 60s window).',
-      };
-    }
-    if (/TokensPer.*Minute|TokensPerMinute|tokens?\s+per\s+minute|input_token_count|\bTPM\b/i.test(msg)) {
-      return {
-        kind: 'TPM',
-        retryable: true,
-        title: 'Tokens Per Minute Limit (TPM)',
-        detail: 'Input tokens per-minute rate limit exceeded (rolling 60s window). Wait briefly or shorten prompt/context.',
-      };
-    }
-    if (/RequestsPer.*Minute|RequestsPerMinute|requests?\s+per\s+minute|\bRPM\b/i.test(msg)) {
-      return {
-        kind: 'RPM',
-        retryable: true,
-        title: 'Requests Per Minute Limit (RPM)',
-        detail: 'Requests per-minute rate limit exceeded (rolling 60s window). Wait briefly before retrying.',
-      };
-    }
-    return {
-      kind: 'RATE_LIMIT',
-      retryable: true,
-      title: 'Rate Limit / Quota Exceeded (429)',
-      detail: 'API rate limit or quota exceeded (429 RESOURCE_EXHAUSTED).',
-    };
-  }
-
-  function isRateLimitErr(err) {
-    return Boolean(classifyRateLimitErr(err));
-  }
-
-  function parseSapisidCookies(cookieStr) {
-    const raw = typeof cookieStr === 'string'
-      ? cookieStr
-      : (typeof document !== 'undefined' ? String(document.cookie || '') : '');
-    const map = Object.create(null);
-    for (const part of raw.split(';')) {
-      const idx = part.indexOf('=');
-      if (idx <= 0) continue;
-      const k = part.slice(0, idx).trim();
-      const v = part.slice(idx + 1).trim();
-      if (k && v) map[k] = v;
-    }
-    return map;
-  }
-
-  async function sha1Hex(text) {
-    if (!globalThis.crypto?.subtle?.digest) return '';
-    const buf = new TextEncoder().encode(String(text));
-    const digest = await globalThis.crypto.subtle.digest('SHA-1', buf);
-    const bytes = new Uint8Array(digest);
-    let hex = '';
-    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
-    return hex;
-  }
-
-  // Fallback-only exact token counter: used strictly when minified internal countTokensFn
-  // symbols are unavailable or fail. Targets only same-origin MakerSuiteService/CountTokens.
-  async function computeSapisidHash(cookieStr = null, origin = null, tsSec = Math.floor(Date.now() / 1000)) {
-    const cookies = parseSapisidCookies(cookieStr);
-    const targetOrigin = origin || (typeof window !== 'undefined' && window.location?.origin) || 'https://aistudio.google.com';
-    const primary = cookies.SAPISID || cookies['__Secure-3PAPISID'] || cookies['__Secure-1PAPISID'] || '';
-    if (!primary) return null;
-    const primaryHex = await sha1Hex(`${tsSec} ${primary} ${targetOrigin}`);
-    if (!primaryHex) return null;
-    const parts = [`SAPISIDHASH ${tsSec}_${primaryHex}`];
-    if (cookies['__Secure-1PAPISID']) {
-      const h1 = await sha1Hex(`${tsSec} ${cookies['__Secure-1PAPISID']} ${targetOrigin}`);
-      if (h1) parts.push(`SAPISID1PHASH ${tsSec}_${h1}`);
-    }
-    if (cookies['__Secure-3PAPISID']) {
-      const h3 = await sha1Hex(`${tsSec} ${cookies['__Secure-3PAPISID']} ${targetOrigin}`);
-      if (h3) parts.push(`SAPISID3PHASH ${tsSec}_${h3}`);
-    }
-    return parts.join(' ');
-  }
-
-  function getApiKeyCandidates() {
-    const out = [];
-    const pushKey = (k) => {
-      const s = typeof k === 'string' ? k.trim() : '';
-      if (s && !out.includes(s)) out.push(s);
-    };
-    try { pushKey(globalThis.WIZ_global_data?.WIu0Nc); } catch (_) {}
-    try { pushKey(typeof window !== 'undefined' ? window.WIZ_global_data?.WIu0Nc : ''); } catch (_) {}
-    for (const k of state.sniffedApiKeys || []) pushKey(k);
-    try {
-      const md = state.aa?.getMetadata?.();
-      if (md && typeof md === 'object') {
-        pushKey(md['X-Goog-Api-Key'] || md['x-goog-api-key']);
-      }
-    } catch (_) {}
-    return out;
-  }
-
-  async function countTokensDirectRest(chunkStr, role, modelId) {
-    if (state.directCountTokensDisabled) return null;
-    if (!directCountTokensProbedOk && directCountTokensProbeP) {
-      const probeRes = await directCountTokensProbeP;
-      if (probeRes?.err) throw probeRes.err;
-      if (state.directCountTokensDisabled) return null;
-      if (!probeRes?.ok) return null;
-    }
-
-    const runOnce = async () => {
-      if (state.directCountTokensDisabled) return null;
-      const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
-        ? window.fetch
-        : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
-      if (!fetchFn) return null;
-      const authHeader = await computeSapisidHash();
-      const allApiKeys = getApiKeyCandidates();
-      if (!authHeader || !allApiKeys.length) return null;
-      const apiKeys = allApiKeys.filter((k) => !state.directCountTokensBadKeys.has(k));
-      if (!apiKeys.length) {
-        state.directCountTokensDisabled = true;
-        return null;
-      }
-
-      const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
-      const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
-      let attempted = 0;
-      let authFailures = 0;
-
-      for (const apiKey of apiKeys) {
-        attempted++;
-        let res;
-        try {
-          res = await fetchFn(url, {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json+protobuf',
-              'X-Goog-Api-Key': apiKey,
-              'Authorization': authHeader,
-            },
-            body,
-          });
-        } catch (_) {
-          continue;
-        }
-        if (!res) continue;
-        if (res.status === 401 || res.status === 403) {
-          authFailures++;
-          state.directCountTokensBadKeys.add(apiKey);
-          continue;
-        }
-        if (res.status === 429) {
-          const e = new Error('RATE_LIMIT_429');
-          e.isRateLimit = true;
-          throw e;
-        }
-        if (!res.ok) continue;
-        try {
-          const rawText = await res.text();
-          const parsed = parseJsonWireRaw(rawText);
-          const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
-          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
-            const num = Number(val);
-            if (Number.isFinite(num) && num > 0) return Math.round(num);
-          }
-        } catch (_) {}
-      }
-      if (attempted > 0 && authFailures === attempted) {
-        const remaining = getApiKeyCandidates().filter((k) => !state.directCountTokensBadKeys.has(k));
-        if (!remaining.length) state.directCountTokensDisabled = true;
-      }
-      return null;
-    };
-
-    if (!directCountTokensProbedOk && !directCountTokensProbeP) {
-      const p = runOnce().then(
-        (val) => ({ ok: val !== null, val, err: null }),
-        (err) => ({ ok: false, val: null, err })
-      );
-      directCountTokensProbeP = p;
-      let probeRes;
-      try {
-        probeRes = await p;
-      } finally {
-        if (directCountTokensProbeP === p) directCountTokensProbeP = null;
-      }
-      if (probeRes.err) throw probeRes.err;
-      if (probeRes.val !== null) directCountTokensProbedOk = true;
-      return probeRes.val;
-    }
-    const res = await runOnce();
-    if (res !== null) directCountTokensProbedOk = true;
-    return res;
-  }
-
-  async function countTokensExact(text, role = 'user', modelId = null) {
-    const ns = state.ns || window.default_MakerSuite;
-    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey)) scanNs(ns);
-    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
-      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
-      hydrateModelProtos();
-    }
-    const str = String(text ?? '');
-    if (!str.trim()) return 0;
-    const mid = modelId || Z.db?.store?.prefs?.modelId || 'models/gemini-2.5-flash';
-    let mProto = state.modelProtos.get(mid);
-    if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
-
-    const countChunk = async (chunkStr) => {
-      if (state.liveFy && state.countTokensFn && state.ctClientProp && state.ctTypeKey && mProto) {
-        const chunk = {
-          id: 'ct_' + Math.random().toString(36).slice(2, 8),
-          role: role === 'model' ? 'model' : 'user',
-          text: chunkStr,
-          thought: false,
-          [state.ctTypeKey || 'Bb']: 'text',
-        };
-        const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
-        try {
-          const val = await state.countTokensFn(caller, chunk, mProto, {});
-          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
-            const num = Number(val);
-            if (Number.isFinite(num) && num > 0) return Math.round(num);
-          }
-        } catch (err) {
-          if (isRateLimitErr(err)) {
-            const e = new Error('RATE_LIMIT_429');
-            e.isRateLimit = true;
-            throw e;
-          }
-        }
-      }
-
-      // Fallback to same-origin Direct REST CountTokens only if internal countTokensFn is unavailable or returns null.
-      return await countTokensDirectRest(chunkStr, role, mid);
-    };
-
-    const MAX_CT_CHUNK = 2900000;
-    if (str.length <= MAX_CT_CHUNK) {
-      return await countChunk(str);
-    }
-    let sum = 0;
-    for (let pos = 0; pos < str.length; pos += MAX_CT_CHUNK) {
-      const part = str.slice(pos, pos + MAX_CT_CHUNK);
-      if (!part.trim()) continue;
-      const c = await countChunk(part);
-      if (c === null) return null;
-      sum += c;
-    }
-    return sum;
-  }
-
-  function shouldUploadAttachmentToDrive(att) {
-    const prefs = Z.db?.store?.prefs;
-    if (!prefs?.uploadMediaToDrive || !att) return false;
-    const k = String(att.kind || '');
-    if (k === 'pdf') return prefs.driveUploadPdf !== false;
-    if (k === 'video') return prefs.driveUploadVideo === true;
-    if (k === 'image') return prefs.driveUploadImage === true;
-    if (k === 'audio') return prefs.driveUploadAudio === true;
-    return false;
-  }
-
-  async function countMediaTokensExact(att, modelId = null) {
-    const ns = state.ns || window.default_MakerSuite;
-    if (ns && (!state.countTokensFn || !state.qmFn || !state.modelProtoCls || !state.ctClientProp || !state.ctTypeKey || !state.ctDriveKeySet)) scanNs(ns);
-    if (state.modelProtos.size === 0 && state.lastRawModelsPayload) {
-      if (!state.qmFn || !state.modelProtoCls) ensureListModelsFallback();
-      hydrateModelProtos();
-    }
-    if (!state.liveFy || !state.countTokensFn || !state.ctClientProp || !state.ctTypeKey) return null;
-    const k = String(att?.kind || '');
-    if (!att || (k !== 'image' && k !== 'pdf' && k !== 'video' && k !== 'audio')) return null;
-    const mid = modelId || Z.db?.store?.prefs?.modelId;
-    let mProto = state.modelProtos.get(mid);
-    if (!mProto && state.modelProtos.size > 0) mProto = state.modelProtos.values().next().value;
-    if (!mProto) return null;
-
-    const typeKey = state.ctTypeKey || 'Bb';
-    const chunk = {
-      id: 'ct_m_' + Math.random().toString(36).slice(2, 8),
-      role: 'user',
-    };
-    if (att.driveId && !isDriveForeignToAccount(att)) {
-      chunk[typeKey] = k === 'image' ? 'image' : (k === 'video' ? 'video' : (k === 'audio' ? 'audio' : 'file'));
-      chunk[state.ctDriveKey || 'xb'] = { id: att.driveId };
-    } else {
-      if (Number(att.size) > 25 * 1024 * 1024) {
-        att._countErr = isDriveForeignToAccount(att)
-          ? 'File >25 MB is linked to another account Drive; click Re-upload to current Drive'
-          : 'File >25 MB inline limit; upload to Drive or enable in Drive Settings';
-        return null;
-      }
-      const b64 = att.base64 || (att.mediaId ? await Z.db.getMediaBase64(att.mediaId) : '');
-      if (!b64) return null;
-      chunk[typeKey] = k === 'image' ? 'image' : (k === 'audio' ? 'audio' : 'file');
-      const inlineKey = k === 'image'
-        ? (state.ctImgInlineKey || 'Xe')
-        : (k === 'audio' ? (state.ctAudInlineKey || 'Jk') : (state.ctFileInlineKey || 'Ed'));
-      const defMime = k === 'image' ? 'image/png' : (k === 'video' ? 'video/mp4' : (k === 'audio' ? 'audio/mpeg' : 'application/pdf'));
-      chunk[inlineKey] = { [state.ctBytesKey || 'rc']: b64, mimeType: att.mimeType || defMime };
-    }
-    try {
-      const caller = { [state.ctClientProp || 'Ra']: state.liveFy };
-      const prefMr = Number(Z.db?.store?.prefs?.mediaResolution);
-      const resolvedMr = (prefMr === 1 || prefMr === 2 || prefMr === 3)
-        ? prefMr
-        : (getDefaultMediaResolutionForModel(mid) || 3);
-      const val = await state.countTokensFn(caller, chunk, mProto, { mediaResolution: () => resolvedMr });
-      delete att._countErr;
-      if (val === null || val === undefined || val === '' || typeof val === 'boolean' || Array.isArray(val)) return null;
-      const num = Number(val);
-      if (!Number.isFinite(num) || num <= 0) return null;
-      return Math.round(num);
-    } catch (err) {
-      if (isRateLimitErr(err)) {
-        const e = new Error('RATE_LIMIT_429');
-        e.isRateLimit = true;
-        throw e;
-      }
-      const msg = String(err?.details || err?.message || err || '');
-      if (msg) att._countErr = msg;
-      return null;
-    }
-  }
-
-  function diagnoseGoogleDeps() {
-    const requiredFns = [
-      ['ns', state.ns],
-      ['ey', state.ey],
-      ['aa', state.aa],
-      ['fyCls', state.fyCls],
-      ['liveFy', state.liveFy],
-      ['reqCls', state.reqCls],
-      ['waaTokenFn', state.waaTokenFn],
-      ['zaFn', state.zaFn],
-      ['listModelsFn', state.listModelsFn],
-      ['lmReqCls', state.lmReqCls],
-      ['qmFn', state.qmFn],
-      ['modelProtoCls', state.modelProtoCls],
-      ['countTokensFn', state.countTokensFn],
-      ['genAccessTokenFn', state.genAccessTokenFn],
-      ['genAccessTokenReqFn', state.genAccessTokenReqFn],
-    ];
-    const requiredProps = [
-      ['eyProp', state.eyProp],
-      ['urlProp', state.urlProp],
-      ['ctClientProp', state.ctClientProp],
-      ['ctTypeKey', state.ctTypeKey],
-      ['ctDriveKey', state.ctDriveKey],
-      ['ctImgInlineKey', state.ctImgInlineKey],
-      ['ctFileInlineKey', state.ctFileInlineKey],
-      ['ctAudInlineKey', state.ctAudInlineKey],
-      ['ctBytesKey', state.ctBytesKey],
-    ];
-    const missing = [];
-    const resolved = {};
-    for (const [k, v] of requiredFns) {
-      resolved[k] = Boolean(v);
-      if (!v) missing.push(k);
-    }
-    for (const [k, v] of requiredProps) {
-      resolved[k] = v || null;
-      if (!v) missing.push(k);
-    }
-    const rpcEndpoints = {};
-    for (const ep of ['GenerateContent', 'ListModels', 'CountTokens']) {
-      const m = findFyRpcMethod(ep);
-      rpcEndpoints[ep] = m ? m.name : null;
-    }
-    return {
-      ok: missing.length === 0,
-      missing,
-      resolved,
-      rpcEndpoints,
-      modelsCount: state.models.length,
-      modelProtosCount: state.modelProtos.size,
-      fastHashInfo: state.fastHashInfo || null,
-    };
-  }
-
-  Z.on('rpc:error', (msg) => {
-    state.errorText = String(msg || '');
-    Z.emit('rpc:status');
-  });
-
-  Z.rpc = {
-    state,
-    THINKING_LEVEL_LABELS,
-    BLOCK_FINISH_REASONS,
-    BLOCK_REASON_LABELS,
-    parseChunkParts,
-    getModelMeta,
-    getModelDisplayName,
-    getEffectiveThinkingLevel,
-    setThinkingLevelForModel,
-    normalizeThinkingLevelForModel,
-    parseRpcErrorPayload,
-    getRecentRpcHttpErrorDetail,
-    extractErrBlob,
-    classifyRateLimitErr,
-    startWaaWarmupMonitor,
-    getDefaultMediaResolutionForModel,
-    getEffectiveMediaResolution,
-    buildSafetySettings,
-    normalizeStopSequences,
-    buildGenerationConfig,
-    isChatGenerating,
-    isAnyGenerating,
-    hasUnreadReady,
-    clearUnreadReady,
-    computeFastSha256Hex,
-    installFastChecksumWrappers,
-    countTokensExact,
-    countMediaTokensExact,
-    shouldUploadAttachmentToDrive,
-    isDriveForeignToAccount,
-    formatTextAttachmentForModel,
-    getDriveBearerToken,
-    uploadBlobToDrive,
-    downloadDriveBlob,
-    deleteDriveFile,
-    listDrivePromptFiles,
-    getDriveFileMeta,
-    findAiStudioDriveTemplateMeta,
-    findAiStudioDriveFolderId,
-    saveDrivePromptFile,
-    validateSliceForGeneration,
-    runGeneration,
-    runGenerationCore,
-    stopGeneration,
-    rerunTurn,
-    continueMaxTokensTurn,
-    deepCloneJson,
-    normalizeSysPart,
-    probeSessionReady,
-    streamRawGenerateContent,
-    base64ToBlob,
-    wipeOriginalSite,
-    getAccountInfo,
-    fetchModels,
-    ensureListModelsFallback,
-    resolveGmDescCodec,
-    decodeGrpcWebBase64Frames,
-    decodeModelsNetworkPayload,
-    filterParsedModels,
-    hydrateModelProtos,
-    ingestModelsPayload,
-    computeSapisidHash,
-    getApiKeyCandidates,
-    countTokensDirectRest,
-    classifyWaa403,
-    isThinkingOffError,
-    scanNs,
-    stopHookScanTimer,
-    findFyRpcMethod,
-    diagnoseGoogleDeps,
-  };
-  installPassiveNetworkSniffer();
-  installTrustedInputTracker();
-  installNsTrap();
 })();
 
-// <<<<<<<<<<<<<<<<<<<< END MODULE: 03_rpc_engine.js <<<<<<<<<<<<<<<<<<<<
-
-
+// <<<<<<<<<<<<<<<<<<<< END MODULE: 03c_rpc_generation.js <<<<<<<<<<<<<<<<<<<<
 // >>>>>>>>>>>>>>>>>>>> MODULE: 04_markdown.js >>>>>>>>>>>>>>>>>>>>
 
 /* === MODULE 04: MARKDOWN, SYNTAX-HIGHLIGHTED CODE BLOCKS & THOUGHTS (TrustedHTML-safe DOM) === */

@@ -6,14 +6,19 @@ import vm from 'node:vm';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import { CORE_MODULES } from '../core/build.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CORE_00_PATH = path.join(ROOT_DIR, 'core', 'modules', '00_core.js');
-const RPC_03_PATH = path.join(ROOT_DIR, 'core', 'modules', '03_rpc_engine.js');
+const RPC_MODULES = CORE_MODULES.filter((f) => /^03[a-z]?_/.test(f));
 
 const CORE_00_SRC = fs.readFileSync(CORE_00_PATH, 'utf8');
-const RPC_03_SRC = fs.readFileSync(RPC_03_PATH, 'utf8');
+const RPC_MODULE_SRCS = RPC_MODULES.map((name) => ({
+  name,
+  src: fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', name), 'utf8'),
+}));
 
 function createRpcHarness({
   cookie = '',
@@ -182,7 +187,9 @@ function createRpcHarness({
   Z.uiRefs = {};
   Z.uiState = {};
 
-  vm.runInContext(RPC_03_SRC, ctx, { filename: '03_rpc_engine.js' });
+  for (const mod of RPC_MODULE_SRCS) {
+    vm.runInContext(mod.src, ctx, { filename: mod.name });
+  }
 
   const cleanup = () => {
     Z.rpc.stopHookScanTimer();
@@ -2489,6 +2496,35 @@ test('v0.4.0-personal.3: countTokensDirectRest single-flights concurrent initial
     } finally {
       cleanup429();
     }
+  } finally {
+    cleanup();
+  }
+});
+
+test('CP 1 split: 03a/03b/03c load cleanly with zero __rpcBoot or internal helper leaks', () => {
+  const { Z, rpc, cleanup } = createRpcHarness();
+  try {
+    assert.deepEqual(RPC_MODULES, [
+      '03a_rpc_hooks_waa.js',
+      '03b_rpc_drive_tokens.js',
+      '03c_rpc_generation.js',
+    ]);
+    assert.equal(Object.prototype.hasOwnProperty.call(Z, '__rpcBoot'), false);
+    assert.equal(Object.getOwnPropertySymbols(Z).length, 0);
+    for (const leaked of [
+      'unwrapVal',
+      'getAaReadyPromise',
+      'cleanupWaaWarmupMonitor',
+      'normalizeBaseUrl',
+      'parseJsonWireRaw',
+      'isRateLimitErr',
+      'directCountTokensProbe',
+      'startEngine',
+    ]) {
+      assert.equal(Object.prototype.hasOwnProperty.call(rpc, leaked), false, `Z.rpc must not expose internal helper ${leaked}`);
+    }
+    assert.equal(Object.isExtensible(rpc), true);
+    assert.equal(Object.keys(rpc).length, 70);
   } finally {
     cleanup();
   }
