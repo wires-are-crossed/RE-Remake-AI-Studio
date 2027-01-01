@@ -2182,7 +2182,6 @@
     toggleTurnBookmark,
     reapplyActiveFindOnNode,
     clearActiveFind,
-    syncFindBarUi,
     stepToActiveFindHit,
     openSearchResult,
     buildNeofetchBootNode,

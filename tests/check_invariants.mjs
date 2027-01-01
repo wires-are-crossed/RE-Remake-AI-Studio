@@ -159,7 +159,7 @@ function main() {
     }
   }
 
-  // 3. Version parity across core/header.js, 00_core.js, and 07a_workspace_controller.js
+  // 3. Version parity across core/header.js, 00_core.js, 07a_workspace_controller.js, and dist bundle
   const CORE_07A_PATH = path.join(CORE_DIR, 'modules', '07a_workspace_controller.js');
   if (fs.existsSync(HEADER_PATH) && fs.existsSync(CORE_00_PATH)) {
     const hdrVer = (fs.readFileSync(HEADER_PATH, 'utf8').match(/^\/\/\s+@version\s+(\S+)\s*$/m) || [])[1] || '';
@@ -169,8 +169,16 @@ function main() {
     }
     if (fs.existsSync(CORE_07A_PATH)) {
       const neoMatch = fs.readFileSync(CORE_07A_PATH, 'utf8').match(/Z\.version\s*\|\|\s*'([^']+)'/);
-      if (neoMatch && neoMatch[1] !== hdrVer) {
-        violations.push(`core/modules/07a_workspace_controller.js:1: Neofetch fallback version ("${neoMatch[1]}") does not match core/header.js @version ("${hdrVer}")`);
+      if (!neoMatch || neoMatch[1] !== hdrVer) {
+        violations.push(`core/modules/07a_workspace_controller.js:1: Neofetch fallback version ("${neoMatch ? neoMatch[1] : ''}") does not match core/header.js @version ("${hdrVer}")`);
+      }
+    }
+    if (fs.existsSync(DIST_PATH)) {
+      const distText = fs.readFileSync(DIST_PATH, 'utf8');
+      const distHdrVer = (distText.match(/^\/\/\s+@version\s+(\S+)\s*$/m) || [])[1] || '';
+      const distCoreVer = (distText.match(/\bversion\s*:\s*'([^']+)'/) || [])[1] || '';
+      if (distHdrVer !== hdrVer || distCoreVer !== hdrVer) {
+        violations.push(`${relPath(DIST_PATH)}:1: Built bundle version (@version="${distHdrVer}", Z.version="${distCoreVer}") does not match core/header.js @version ("${hdrVer}") — run node core/build.mjs`);
       }
     }
   }

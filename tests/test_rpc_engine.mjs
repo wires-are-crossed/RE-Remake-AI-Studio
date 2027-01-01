@@ -2529,37 +2529,48 @@ test('CP 1 split: 03a/03b/03c load cleanly with zero __rpcBoot or internal helpe
     cleanup();
   }
 
-  // Early-return cleanup guard: if 03c fails registerModule (disabled), Z.__rpcBoot must still be deleted
-  const localStore = new Map([['ais_reremake_v1_toggles', JSON.stringify({ '03c_rpc_generation': false })]]);
-  const stubWin = {
-    location: { origin: 'https://aistudio.google.com', pathname: '/prompts/new_chat', href: 'https://aistudio.google.com/prompts/new_chat' },
-    document: { hidden: false, visibilityState: 'visible', cookie: '', addEventListener() {}, removeEventListener() {} },
-    localStorage: {
-      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
-      setItem: (k, v) => localStore.set(k, String(v)),
-    },
-    addEventListener() {},
-    removeEventListener() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
-    setInterval: () => 1,
-    clearInterval() {},
-    fetch: async () => ({ ok: false, status: 403, text: async () => '' }),
-    XMLHttpRequest: function Xhr() {},
-    console: { log() {}, warn() {}, error() {}, debug() {} },
-    Math, Date, Object, Array, Map, Set, Promise, Error, Number, String, Boolean, RegExp, JSON, URL, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer,
+  const bootPartialRpc = (toggles) => {
+    const localStore = new Map([['ais_reremake_v1_toggles', JSON.stringify(toggles)]]);
+    const stubWin = {
+      location: { origin: 'https://aistudio.google.com', pathname: '/prompts/new_chat', href: 'https://aistudio.google.com/prompts/new_chat' },
+      document: { hidden: false, visibilityState: 'visible', cookie: '', addEventListener() {}, removeEventListener() {} },
+      localStorage: {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      fetch: async () => ({ ok: false, status: 403, text: async () => '' }),
+      XMLHttpRequest: function Xhr() {},
+      console: { log() {}, warn() {}, error() {}, debug() {} },
+      Math, Date, Object, Array, Map, Set, Promise, Error, Number, String, Boolean, RegExp, JSON, URL, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer,
+    };
+    stubWin.XMLHttpRequest.prototype = { open() {}, send() {}, setRequestHeader() {}, addEventListener() {} };
+    stubWin.window = stubWin;
+    stubWin.self = stubWin;
+    stubWin.top = stubWin;
+    stubWin.globalThis = stubWin;
+    const ctx = vm.createContext(stubWin);
+    vm.runInContext(CORE_00_SRC, ctx, { filename: '00_core.js' });
+    for (const mod of RPC_MODULE_SRCS) {
+      vm.runInContext(mod.src, ctx, { filename: mod.name });
+    }
+    return stubWin.__aisZero;
   };
-  stubWin.XMLHttpRequest.prototype = { open() {}, send() {}, setRequestHeader() {}, addEventListener() {} };
-  stubWin.window = stubWin;
-  stubWin.self = stubWin;
-  stubWin.top = stubWin;
-  stubWin.globalThis = stubWin;
-  const earlyCtx = vm.createContext(stubWin);
-  vm.runInContext(CORE_00_SRC, earlyCtx, { filename: '00_core.js' });
-  for (const mod of RPC_MODULE_SRCS) {
-    vm.runInContext(mod.src, earlyCtx, { filename: mod.name });
-  }
-  assert.equal(Object.prototype.hasOwnProperty.call(stubWin.__aisZero, '__rpcBoot'), false, 'Z.__rpcBoot must be cleaned up even when 03c returns early');
+
+  // Early-return cleanup guard: if 03c fails registerModule (disabled), Z.__rpcBoot must still be deleted
+  const earlyZ = bootPartialRpc({ '03c_rpc_generation': false });
+  assert.equal(Object.prototype.hasOwnProperty.call(earlyZ, '__rpcBoot'), false, 'Z.__rpcBoot must be cleaned up even when 03c returns early');
+
+  // Prerequisite guard: if 03b is disabled while 03a & 03c are enabled, 03c must NOT register with undefined Drive helpers, and Z.__rpcBoot must still be deleted
+  const no03bZ = bootPartialRpc({ '03b_rpc_drive_tokens': false });
+  assert.equal(Object.prototype.hasOwnProperty.call(no03bZ, '__rpcBoot'), false, 'Z.__rpcBoot must be cleaned up when 03b is missing');
+  assert.equal(no03bZ.list().some((m) => m.id === '03c_rpc_generation'), false, '03c must not register when prerequisite 03b Drive helpers are missing');
+  assert.equal(no03bZ.rpc.runGenerationCore, undefined, '03c must not export broken runGenerationCore without 03b');
 
   // Cross-module 03a -> 03b shared directCountTokensProbe reset when passive sniffer records a fresh API key
   const fetchKeys = [];

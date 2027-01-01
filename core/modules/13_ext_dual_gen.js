@@ -1,7 +1,7 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 13_ext_dual_gen.js >>>>>>>>>>>>>>>>>>>>
 
 /* === EXTENSION MODULE 13: A|B DUAL GENERATION ===
- * Personal-branch standalone extension. Registers via core extension hooks
+ * Default-OFF opt-in standalone extension. Registers via core extension hooks
  * and Z.turnPairAdapter without modifying core/modules/00..11 or core/build.mjs.
  */
 (() => {

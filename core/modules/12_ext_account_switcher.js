@@ -1,7 +1,7 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 12_ext_account_switcher.js >>>>>>>>>>>>>>>>>>>>
 
 /* === EXTENSION MODULE 12: GOOGLE MULTI-ACCOUNT SWITCHER (/u/N/) ===
- * Personal-branch standalone extension. Registers via core extension hooks
+ * Default-OFF opt-in standalone extension. Registers via core extension hooks
  * without modifying core/modules/00..11 or core/build.mjs.
  */
 (() => {

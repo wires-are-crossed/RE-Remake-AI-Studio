@@ -11,7 +11,13 @@
   const B = Z.__rpcBoot;
 
   try {
-    if (!rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
+    const hasDriveHelpers = Boolean(
+      rpc &&
+      typeof rpc.uploadBlobToDrive === 'function' &&
+      typeof rpc.isDriveForeignToAccount === 'function' &&
+      typeof rpc.shouldUploadAttachmentToDrive === 'function'
+    );
+    if (!hasDriveHelpers || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
     const { uid } = Z.dom;
     const {
       state,

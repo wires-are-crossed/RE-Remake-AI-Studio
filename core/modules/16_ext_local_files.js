@@ -1,7 +1,7 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 16_ext_local_files.js >>>>>>>>>>>>>>>>>>>>
 
 /* === EXTENSION MODULE 16: READ-ONLY LOCAL FILES (@file) ===
- * Default-OFF opt-in Layer 2 extension (personal branch) providing:
+ * Default-OFF opt-in Layer 2 extension providing:
  *   1. Read-only local folder mounting via File System Access API (tab memory-only)
  *   2. @file autocomplete popup in the composer (mutual exclusion with /commands)
  *   3. Live fresh-disk re-read on send (512 KB cap, binary/media pre-check & 8 KB null sniff)
@@ -768,16 +768,21 @@
       try { activeModalClose(); } catch (_) {}
     }
     const host = getPortalHost();
-    if (!host) return () => {};
+    if (!host) {
+      if (typeof onDismiss === 'function') onDismiss();
+      return () => {};
+    }
     let closed = false;
+    let closeActive = null;
     const finish = (invokeDismiss = false) => {
       if (closed) return;
       closed = true;
       document.removeEventListener('keydown', onKeyDown, true);
       backdrop.remove();
-      if (activeModalClose === finish) activeModalClose = null;
+      if (activeModalClose === closeActive) activeModalClose = null;
       if (invokeDismiss && typeof onDismiss === 'function') onDismiss();
     };
+    closeActive = () => finish(true);
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
       if (document.querySelector('.zs-confirm-backdrop, .cli-picker-backdrop, .zs-prompt-modal-backdrop, .zs-ctx-backdrop, .zs-lightbox-backdrop, .zs-opdf-backdrop')) {
@@ -820,7 +825,7 @@
     }, modal);
     document.addEventListener('keydown', onKeyDown, true);
     host.appendChild(backdrop);
-    activeModalClose = () => finish(true);
+    activeModalClose = closeActive;
     const firstPrimary = modal.querySelector('.zs-lf-btn.primary') || modal.querySelector('.zs-lf-btn');
     try { firstPrimary?.focus?.(); } catch (_) {}
     return () => finish(false);

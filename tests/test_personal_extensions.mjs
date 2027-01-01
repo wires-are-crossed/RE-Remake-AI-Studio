@@ -896,4 +896,25 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   assert.ok(skipModal);
   skipModal.querySelectorAll('.zs-lf-btn').find((b) => /Send Without/.test(b.textContent)).click();
   assert.equal(await allSkipP, null);
+  assert.equal(h.html.querySelector('.zs-lf-modal'), null);
+
+  // 9. openModal null-host guard: resolves cleanly with { abort: true } instead of hanging forever
+  const savedPortal = h.Z.uiRefs.portalEl;
+  const savedBody = h.ctx.document.body;
+  const savedGetById = h.ctx.document.getElementById;
+  lf.unmountFolder();
+  h.Z.uiRefs.portalEl = null;
+  h.ctx.document.body = null;
+  h.ctx.document.getElementById = () => null;
+  try {
+    const nullHostRes = await Promise.race([
+      lf.onBeforeSend({ draft: 'Check @missing_host.js', attachments: [], signal: null, setStatus() {} }),
+      new Promise((r) => setTimeout(() => r('HUNG'), 150)),
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(nullHostRes)), { abort: true });
+  } finally {
+    h.Z.uiRefs.portalEl = savedPortal;
+    h.ctx.document.body = savedBody;
+    h.ctx.document.getElementById = savedGetById;
+  }
 });

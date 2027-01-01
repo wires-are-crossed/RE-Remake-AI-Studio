@@ -32,7 +32,7 @@ Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm works
   - **Thought Step Strip** (`14_ext_thought_strip.js`) — compact 1-line jump trail inside model thoughts.
   - **Conversation Compaction (`/compact`)** (`15_ext_compact.js`) — non-destructive `Apply & Hide Above` / `Open in New Clean Chat` with serialization-only leading `user` anchor.
   - **Read-Only Local Files (`@file`)** (`16_ext_local_files.js`) — tab memory-only Chromium `showDirectoryPicker({ mode: 'read' })` folder mount with 1-click `×` unmount, `@file` autocomplete, fresh-disk re-read on send (`512 KB`/file, `2 MB`/send, zero disk writes), and `/files` command.
-- **De-Bloated & TrustedHTML-Safe**: Removes wallpaper/image/TTS/STT studios (`1,712,568 B`, **`-15.7%`** vs upstream `2,031,941 B`). Zero `innerHTML` / `eval` / `new Function`, `@grant none`, zero `@downloadURL`/`@updateURL`.
+- **De-Bloated & TrustedHTML-Safe**: Removes wallpaper/image/TTS/STT studios (`1,712,914 B`, **`-15.7%`** vs upstream `2,031,941 B`). Zero `innerHTML` / `eval` / `new Function`, `@grant none`, zero `@downloadURL`/`@updateURL`.
 
 ## Install
 
