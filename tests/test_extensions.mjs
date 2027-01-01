@@ -405,6 +405,12 @@ test('Extension 14 (Thought Step Strip): step extraction, default OFF, live togg
 });
 
 test('Extension 15 (Conversation Compaction /compact): default OFF, plan bounds, live findIndex, modal stream/abort/MAX_TOKENS, Hide Above, Restore, New Clean Chat', async () => {
+  // Zero direct coupling to Extensions 14 / 15 across all CORE_MODULES (including letter-suffixed splits)
+  for (const mod of CORE_MODULES) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', mod), 'utf8');
+    assert.equal(/14_ext_thought_strip|enableThoughtStrip|extThoughtStrip|15_ext_compact|enableCompact|extCompact/.test(src), false, `Core module ${mod} must stay decoupled from Extensions 14/15`);
+  }
+
   const h = createExtHarness({ mountNativeShell: true });
   assert.equal(h.Z.isExtensionRegistered('enableCompact'), true);
   assert.equal(h.Z.isFeatureEnabled('enableCompact'), false);

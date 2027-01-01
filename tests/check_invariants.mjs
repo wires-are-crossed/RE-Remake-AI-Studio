@@ -159,6 +159,22 @@ function main() {
     }
   }
 
+  // 3. Version parity across core/header.js, 00_core.js, and 07a_workspace_controller.js
+  const CORE_07A_PATH = path.join(CORE_DIR, 'modules', '07a_workspace_controller.js');
+  if (fs.existsSync(HEADER_PATH) && fs.existsSync(CORE_00_PATH)) {
+    const hdrVer = (fs.readFileSync(HEADER_PATH, 'utf8').match(/^\/\/\s+@version\s+(\S+)\s*$/m) || [])[1] || '';
+    const core00Ver = (fs.readFileSync(CORE_00_PATH, 'utf8').match(/\bversion\s*:\s*'([^']+)'/) || [])[1] || '';
+    if (!hdrVer || !core00Ver || hdrVer !== core00Ver) {
+      violations.push(`core/modules/00_core.js:1: Z.version ("${core00Ver}") does not match core/header.js @version ("${hdrVer}")`);
+    }
+    if (fs.existsSync(CORE_07A_PATH)) {
+      const neoMatch = fs.readFileSync(CORE_07A_PATH, 'utf8').match(/Z\.version\s*\|\|\s*'([^']+)'/);
+      if (neoMatch && neoMatch[1] !== hdrVer) {
+        violations.push(`core/modules/07a_workspace_controller.js:1: Neofetch fallback version ("${neoMatch[1]}") does not match core/header.js @version ("${hdrVer}")`);
+      }
+    }
+  }
+
   if (violations.length > 0) {
     console.error(`INVARIANTS FAILED (${violations.length} violation(s)):`);
     for (const v of violations) {

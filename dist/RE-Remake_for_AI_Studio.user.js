@@ -6325,15 +6325,6 @@
     return Object.values(aa).find(v => v && typeof v.then === 'function') || null;
   }
 
-  function findNsKey(ns, target) {
-    if (!ns || !target) return '';
-    const keys = Object.keys(ns);
-    for (let i = 0; i < keys.length; i++) {
-      if (ns[keys[i]] === target) return keys[i];
-    }
-    return '';
-  }
-
   function scanNs(ns) {
     if (!ns || typeof ns !== 'object') return;
     state.ns = ns;
@@ -9332,11 +9323,12 @@
   try { if (window.top !== window.self) return; } catch (_) { return; }
 
   const Z = window.__aisZero;
-  const rpc = Z?.rpc;
-  const B = Z?.__rpcBoot;
-  if (!Z || !rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
+  if (!Z) return;
+  const rpc = Z.rpc;
+  const B = Z.__rpcBoot;
 
   try {
+    if (!rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
     const { uid } = Z.dom;
     const {
       state,
@@ -9554,10 +9546,6 @@
       }
     }
     return found;
-  }
-
-  function extractIncomingImages(parts) {
-    return extractIncomingInline(parts, 'image/');
   }
 
   function parseChunkParts(resp) {
@@ -22705,7 +22693,15 @@
     };
   }
 
-  (C._cliTabs = C._cliTabs || {}).sessions = {
+  if (!C._cliTabs) {
+    Object.defineProperty(C, '_cliTabs', {
+      value: Object.create(null),
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
+  }
+  C._cliTabs.sessions = {
     build: buildSessionsTab,
     startFreshSession,
     ensureFreshSessionOnEnter,
@@ -23157,7 +23153,15 @@
     };
   }
 
-  (C._cliTabs = C._cliTabs || {}).prompts = {
+  if (!C._cliTabs) {
+    Object.defineProperty(C, '_cliTabs', {
+      value: Object.create(null),
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
+  }
+  C._cliTabs.prompts = {
     build: buildPromptsTab,
     syncPromptFromLocalFile,
     unlinkPromptLocalFile,
@@ -23741,7 +23745,15 @@
     };
   }
 
-  (C._cliTabs = C._cliTabs || {}).settings = {
+  if (!C._cliTabs) {
+    Object.defineProperty(C, '_cliTabs', {
+      value: Object.create(null),
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
+  }
+  C._cliTabs.settings = {
     build: buildSettingsTab,
   };
 })();
@@ -23764,11 +23776,11 @@
   } finally {
     delete C._cliTabs;
   }
-  if (!Z.registerModule('07g_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
   const sessionsMod = cliTabMods.sessions;
   const promptsMod = cliTabMods.prompts;
   const settingsMod = cliTabMods.settings;
   if (!sessionsMod || !promptsMod || !settingsMod) return;
+  if (!Z.registerModule('07g_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
   const { startFreshSession, ensureFreshSessionOnEnter } = sessionsMod;
   const { syncPromptFromLocalFile, unlinkPromptLocalFile } = promptsMod;
 
@@ -25819,7 +25831,6 @@
   function closeTransientPopovers() {
     closeActivePicker();
     closeMoveMenu();
-    uiRefs?.closeLeftOverflowMenu?.();
     uiRefs?.closeDriveSyncMenu?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();

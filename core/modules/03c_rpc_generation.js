@@ -6,11 +6,12 @@
   try { if (window.top !== window.self) return; } catch (_) { return; }
 
   const Z = window.__aisZero;
-  const rpc = Z?.rpc;
-  const B = Z?.__rpcBoot;
-  if (!Z || !rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
+  if (!Z) return;
+  const rpc = Z.rpc;
+  const B = Z.__rpcBoot;
 
   try {
+    if (!rpc || !B || !Z.registerModule('03c_rpc_generation', { name: 'RPC Generation & Streaming Engine' })) return;
     const { uid } = Z.dom;
     const {
       state,
@@ -228,10 +229,6 @@
       }
     }
     return found;
-  }
-
-  function extractIncomingImages(parts) {
-    return extractIncomingInline(parts, 'image/');
   }
 
   function parseChunkParts(resp) {

@@ -2800,7 +2800,8 @@ test('v0.4.0-personal.3: Copy Diagnostics button and getDiagnostics() 5-block ze
 
     const snap = JSON.parse(JSON.stringify(h.Z.getDiagnostics()));
     assert.deepEqual(Object.keys(snap).sort(), ['meta', 'rpcHooks', 'rpcState', 'runConfig', 'sessionStats']);
-    assert.equal(snap.meta.version, '0.4.0-personal.3');
+    assert.equal(snap.meta.version, h.Z.version);
+    assert.match(snap.meta.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
     assert.equal(snap.meta.accountSlot, '/u/2/');
     assert.equal(snap.meta.chromeMajor, 159);
     assert.deepEqual(snap.meta.viewport, { width: 1440, height: 900 });
@@ -2879,7 +2880,52 @@ test('CP 2 split: 07d-07g load cleanly with zero _cliTabs leak and exact uiRefs/
     assert.equal(h.Z.uiRefs.dualSendBtn, undefined);
     assert.ok(h.Z.uiRefs.studioWidthRange);
     assert.ok(h.Z.uiRefs.studioWidthLabel);
+
+    // 07e fmtTime path & 07f renderPromptsList path + 07a CP 3 prompt folder tree / openTreeActionMenu
+    await h.Z.db.initDb();
+    h.Z.ui.openWorkspace();
+    const pr = { id: 'pr_sync_fmt', title: 'Synced Prompt', text: 'Body', syncFileName: 'sys.md', syncUpdatedAt: Date.now() - 60000 };
+    h.Z.db.store.prompts.push(pr);
+    h.Z.db.setChatSystemPrompt(pr.id);
+    h.ctx.showOpenFilePicker = async () => [];
+    h.Z.uiRefs.syncPromptsEditor();
+    assert.ok(h.Z.uiRefs.prSyncBtn.title.includes('synced'));
+
+    const fld = h.Z.db.addFolder('prompt', 'Review Folder');
+    h.Z.db.moveItemToFolder('prompt', pr.id, fld.id);
+    h.Z.ui.renderPromptsList();
+    assert.ok(h.Z.uiRefs.promptsListBox.querySelector(`.zs-folder-wrap[data-folder-id="${fld.id}"]`));
+    h.Z.uiCtrl.openTreeActionMenu({ kind: 'prompt', folder: fld, x: 40, y: 40, isContext: true });
+    assert.ok(h.ctx.document.querySelector('.zs-move-menu'));
+    h.Z.uiCtrl.openTreeActionMenu({ kind: 'prompt', item: pr, x: 60, y: 60, isContext: true });
+    assert.ok(h.ctx.document.querySelector('.zs-move-menu'));
+    h.Z.uiCtrl.closeMoveMenu();
+
+    h.Z.ui.switchTab('settings');
+    const importLegacyBtn = Array.from(h.ctx.document.querySelectorAll('.cli-set-card[data-section="data-storage"] button'))
+      .find((b) => b.textContent === 'Import Legacy Prompts');
+    assert.ok(importLegacyBtn);
+    importLegacyBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
   } finally {
     h.cleanupTimers();
+  }
+
+  // Partial boot guard: non-enumerable _cliTabs mid-boot, deleted on 07g early return, and 07g not falsely registered
+  const hPartial = createIdbHarness({ withUi: false });
+  try {
+    vm.runInContext(SRC_05, hPartial.ctx, { filename: '05_minimap.js' });
+    vm.runInContext(SRC_06, hPartial.ctx, { filename: '06_turn_cards.js' });
+    for (const m of UI_07_SRCS.filter((x) => x.name !== '07f_cli_settings_tab.js' && x.name !== '07g_cli_shell_ui.js')) {
+      vm.runInContext(m.src, hPartial.ctx, { filename: m.name });
+    }
+    assert.equal(Object.keys(hPartial.Z.uiCtrl).includes('_cliTabs'), false, '_cliTabs must stay non-enumerable mid-boot');
+    assert.ok(hPartial.Z.uiCtrl._cliTabs?.sessions && hPartial.Z.uiCtrl._cliTabs?.prompts);
+    const mod07g = UI_07_SRCS.find((x) => x.name === '07g_cli_shell_ui.js');
+    vm.runInContext(mod07g.src, hPartial.ctx, { filename: mod07g.name });
+    assert.equal(Object.prototype.hasOwnProperty.call(hPartial.Z.uiCtrl, '_cliTabs'), false, '_cliTabs must be deleted even on partial boot');
+    assert.equal(hPartial.Z.list().some((m) => m.id === '07g_cli_shell_ui'), false, '07g must not register when prerequisite tab module is missing');
+  } finally {
+    hPartial.cleanupTimers();
   }
 });

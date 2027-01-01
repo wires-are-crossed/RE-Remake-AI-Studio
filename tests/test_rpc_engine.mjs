@@ -2501,7 +2501,7 @@ test('v0.4.0-personal.3: countTokensDirectRest single-flights concurrent initial
   }
 });
 
-test('CP 1 split: 03a/03b/03c load cleanly with zero __rpcBoot or internal helper leaks', () => {
+test('CP 1 split: 03a/03b/03c load cleanly with zero __rpcBoot or internal helper leaks', async () => {
   const { Z, rpc, cleanup } = createRpcHarness();
   try {
     assert.deepEqual(RPC_MODULES, [
@@ -2527,5 +2527,63 @@ test('CP 1 split: 03a/03b/03c load cleanly with zero __rpcBoot or internal helpe
     assert.equal(Object.keys(rpc).length, 70);
   } finally {
     cleanup();
+  }
+
+  // Early-return cleanup guard: if 03c fails registerModule (disabled), Z.__rpcBoot must still be deleted
+  const localStore = new Map([['ais_reremake_v1_toggles', JSON.stringify({ '03c_rpc_generation': false })]]);
+  const stubWin = {
+    location: { origin: 'https://aistudio.google.com', pathname: '/prompts/new_chat', href: 'https://aistudio.google.com/prompts/new_chat' },
+    document: { hidden: false, visibilityState: 'visible', cookie: '', addEventListener() {}, removeEventListener() {} },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => localStore.set(k, String(v)),
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    fetch: async () => ({ ok: false, status: 403, text: async () => '' }),
+    XMLHttpRequest: function Xhr() {},
+    console: { log() {}, warn() {}, error() {}, debug() {} },
+    Math, Date, Object, Array, Map, Set, Promise, Error, Number, String, Boolean, RegExp, JSON, URL, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer,
+  };
+  stubWin.XMLHttpRequest.prototype = { open() {}, send() {}, setRequestHeader() {}, addEventListener() {} };
+  stubWin.window = stubWin;
+  stubWin.self = stubWin;
+  stubWin.top = stubWin;
+  stubWin.globalThis = stubWin;
+  const earlyCtx = vm.createContext(stubWin);
+  vm.runInContext(CORE_00_SRC, earlyCtx, { filename: '00_core.js' });
+  for (const mod of RPC_MODULE_SRCS) {
+    vm.runInContext(mod.src, earlyCtx, { filename: mod.name });
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(stubWin.__aisZero, '__rpcBoot'), false, 'Z.__rpcBoot must be cleaned up even when 03c returns early');
+
+  // Cross-module 03a -> 03b shared directCountTokensProbe reset when passive sniffer records a fresh API key
+  const fetchKeys = [];
+  const h2 = createRpcHarness({
+    cookie: 'SAPISID=secretSapi',
+    wizGlobalData: { WIu0Nc: 'key_old' },
+    fetchImpl: async (_url, opts) => {
+      const k = opts?.headers?.['X-Goog-Api-Key'] || '';
+      fetchKeys.push(k);
+      if (k === 'key_fresh') return { ok: true, status: 200, text: async () => '[77]' };
+      return { ok: false, status: 403, text: async () => '' };
+    },
+  });
+  try {
+    assert.equal(await h2.rpc.countTokensDirectRest('hello', 'user', 'models/gemini-2.5-flash'), null);
+    assert.equal(h2.rpc.state.directCountTokensDisabled, true);
+    // Trigger 03a passive fetch sniffer with a new API key header
+    await h2.sandbox.fetch('https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetModel', {
+      headers: { 'X-Goog-Api-Key': 'key_fresh' },
+    });
+    assert.equal(h2.rpc.state.directCountTokensDisabled, false);
+    assert.equal(await h2.rpc.countTokensDirectRest('hello', 'user', 'models/gemini-2.5-flash'), 77);
+    assert.ok(fetchKeys.includes('key_fresh'));
+  } finally {
+    h2.cleanup();
   }
 });

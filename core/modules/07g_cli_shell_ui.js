@@ -15,11 +15,11 @@
   } finally {
     delete C._cliTabs;
   }
-  if (!Z.registerModule('07g_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
   const sessionsMod = cliTabMods.sessions;
   const promptsMod = cliTabMods.prompts;
   const settingsMod = cliTabMods.settings;
   if (!sessionsMod || !promptsMod || !settingsMod) return;
+  if (!Z.registerModule('07g_cli_shell_ui', { name: 'CLI 4-Tab Shell UI & Mode Switcher' })) return;
   const { startFreshSession, ensureFreshSessionOnEnter } = sessionsMod;
   const { syncPromptFromLocalFile, unlinkPromptLocalFile } = promptsMod;
 
@@ -2070,7 +2070,6 @@
   function closeTransientPopovers() {
     closeActivePicker();
     closeMoveMenu();
-    uiRefs?.closeLeftOverflowMenu?.();
     uiRefs?.closeDriveSyncMenu?.();
     uiRefs?.closeBookmarksPop?.();
     uiRefs?.closeSnippetsPop?.();

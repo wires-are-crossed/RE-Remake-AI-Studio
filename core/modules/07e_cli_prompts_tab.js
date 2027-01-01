@@ -442,7 +442,15 @@
     };
   }
 
-  (C._cliTabs = C._cliTabs || {}).prompts = {
+  if (!C._cliTabs) {
+    Object.defineProperty(C, '_cliTabs', {
+      value: Object.create(null),
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
+  }
+  C._cliTabs.prompts = {
     build: buildPromptsTab,
     syncPromptFromLocalFile,
     unlinkPromptLocalFile,

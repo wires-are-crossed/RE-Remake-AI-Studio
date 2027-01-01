@@ -131,15 +131,6 @@
     return Object.values(aa).find(v => v && typeof v.then === 'function') || null;
   }
 
-  function findNsKey(ns, target) {
-    if (!ns || !target) return '';
-    const keys = Object.keys(ns);
-    for (let i = 0; i < keys.length; i++) {
-      if (ns[keys[i]] === target) return keys[i];
-    }
-    return '';
-  }
-
   function scanNs(ns) {
     if (!ns || typeof ns !== 'object') return;
     state.ns = ns;

@@ -574,7 +574,15 @@
     };
   }
 
-  (C._cliTabs = C._cliTabs || {}).settings = {
+  if (!C._cliTabs) {
+    Object.defineProperty(C, '_cliTabs', {
+      value: Object.create(null),
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
+  }
+  C._cliTabs.settings = {
     build: buildSettingsTab,
   };
 })();

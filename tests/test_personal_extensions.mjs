@@ -556,10 +556,10 @@ test('Extension 16 (Local Files): default OFF, zero write APIs, zero Handoff, co
   assert.equal(/\b(createWritable|removeEntry|showSaveFilePicker)\b|readwrite|\bcreate\s*:\s*true\b/.test(SRC_16), false);
   // Zero Handoff / IDB persistence remnants
   assert.equal(/AGY Handoff|copy-agy-handoff|local_files:root_v1|saveKvImmediate|getKvImmediate|deleteKvImmediate/.test(SRC_16), false);
-  // Zero coupling inside all CORE_MODULES (including letter-suffixed splits)
+  // Zero coupling inside all CORE_MODULES (including letter-suffixed splits) for Extensions 12, 13, 16
   for (const mod of CORE_MODULES) {
     const src = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', mod), 'utf8');
-    assert.equal(/16_ext_local_files|enableLocalFiles|extLocalFiles|registerCodeCardAction|AGY Handoff|local_files:/.test(src), false, `Core module ${mod} must stay decoupled from Extension 16`);
+    assert.equal(/12_ext_account_switcher|enableAccountSwitcher|13_ext_dual_gen|enableDualGen|16_ext_local_files|enableLocalFiles|extLocalFiles|registerCodeCardAction|AGY Handoff|local_files:/.test(src), false, `Core module ${mod} must stay decoupled from Extensions 12/13/16`);
   }
 
   const h = createExtHarness();
