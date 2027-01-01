@@ -1250,6 +1250,24 @@ test('Option 4: 4-Tab CLI shell, Tokyo Night Storm, Neofetch ASCII boot, fixed h
   h.Z.rpc.state.errorText = 'Mock failure';
   h.Z.emit('rpc:status');
   assert.equal(readyBtn.dataset.readyState, 'err');
+  // Track 1B: Streaming & Max tok labels distinguished from Warming
+  h.Z.rpc.state.errorText = '';
+  h.Z.rpc.state.statusTone = 'wait';
+  h.Z.rpc.state.statusText = 'Warming up WAA...';
+  h.Z.rpc.state.isGenerating = false;
+  h.Z.emit('rpc:status');
+  assert.equal(readyBtn.textContent.includes('Warming'), true);
+  h.Z.rpc.state.isGenerating = true;
+  h.Z.rpc.state.statusText = 'Preparing request...';
+  h.Z.emit('rpc:status');
+  assert.equal(readyBtn.textContent.includes('Preparing'), true);
+  h.Z.rpc.state.statusText = 'Streaming...';
+  h.Z.emit('rpc:status');
+  assert.equal(readyBtn.textContent.includes('Streaming'), true);
+  h.Z.rpc.state.isGenerating = false;
+  h.Z.rpc.state.statusText = 'Max tokens (12.34s)';
+  h.Z.emit('rpc:status');
+  assert.equal(readyBtn.textContent.includes('Max tok'), true);
   h.Z.rpc.state.errorText = '';
   h.Z.rpc.state.statusTone = 'ok';
   h.Z.emit('rpc:status');
@@ -2184,11 +2202,8 @@ test('CP 2-3: Local prompt file resync, KV helpers, storage overview skip, prDel
     const ovBefore = await h.Z.db.getStorageOverview();
     assert.equal(await h.Z.db.saveKvImmediate(`prompt_sync:${prompt.id}`, mockHandle), true);
     assert.equal(await h.Z.db.getKvImmediate(`prompt_sync:${prompt.id}`), mockHandle);
-    assert.equal(await h.Z.db.saveKvImmediate('local_files:root_v1', mockHandle), true);
-    assert.equal(await h.Z.db.getKvImmediate('local_files:root_v1'), mockHandle);
     const ovAfter = await h.Z.db.getStorageOverview();
     assert.equal(ovAfter.otherKvBytes, ovBefore.otherKvBytes);
-    assert.equal(await h.Z.db.deleteKvImmediate('local_files:root_v1'), true);
 
     // 2. Chromium showOpenFilePicker: link -> 1-click resync -> NotFoundError -> AbortError -> Unlink
     let pickerBehavior = 'return';

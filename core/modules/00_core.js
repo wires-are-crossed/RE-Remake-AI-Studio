@@ -45,7 +45,6 @@
   const settingsExtensions = [];
   const slashCommands = [];
   const thoughtDecorators = [];
-  const codeCardActionProviders = [];
   const beforeSendHooks = [];
   const composerKeydownHooks = [];
   const composerInputHooks = [];
@@ -614,14 +613,6 @@
     },
     getThoughtDecorators() {
       return thoughtDecorators;
-    },
-    registerCodeCardAction(provider) {
-      if (typeof provider !== 'function') return false;
-      if (!codeCardActionProviders.includes(provider)) codeCardActionProviders.push(provider);
-      return true;
-    },
-    getCodeCardActionProviders() {
-      return codeCardActionProviders;
     },
     registerBeforeSendHook(hook) {
       if (typeof hook !== 'function') return false;

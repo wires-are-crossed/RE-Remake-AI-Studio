@@ -4,6 +4,23 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.4.0-personal.2] - 2027-01-01 *(personal branch)*
+
+### Changed
+- **Simplified Read-Only Local Files Extension (`core/modules/16_ext_local_files.js`, default OFF `enableLocalFiles`)**:
+  - Removed `Copy AGY Handoff` (redundant with code card `Copy` and `/export md`) and removed unused core hook `registerCodeCardAction` (`00_core.js`, `04_markdown.js`) and `LOCAL_FILES_KEY_PREFIX` (`02_idb_store.js`, returning `02` and `04` to zero diff vs `main`).
+  - Switched folder mounts to **tab memory-only** (removed IDB handle persistence so reloads reset cleanly) and added a 1-click unmount button (`×`) inside `.zs-lf-chip-wrap` alongside the folder chip.
+  - Raised per-file text limit to `512 KB` (`2 MB`/send), added `BINARY_MEDIA_EXTS` pre-check **before** the size cap (`binary/media file (use + or drag-drop)`), and excluded binary/media extensions from `@file` autocomplete indexing.
+  - Hardened async unmount/remount guards (`mountGen` across `onBeforeSend` / `continueResolveAfterPermission` / send-gate pickers), closed active modals on `/files unmount`, re-checked `isEnabled()` during file reads, and reparented `.zs-lf-chip-wrap` via `parentNode !== bar`.
+- **Version Bump (`core/header.js`, `07a_workspace_controller.js`)**: Bumped `@version` and Neofetch `App:` label to `0.4.0-personal.2`.
+
+### Fixed
+- **`CountTokens` Direct REST `401`/`403` Circuit Breaker (`core/modules/03_rpc_engine.js`)**: Cached rejected keys in `directCountTokensBadKeys` and tripped `directCountTokensDisabled` when all candidate keys return `401`/`403` (stopping repeated `403` console storms and falling back silently to local `~tok` estimates; automatically re-arms once if a previously unseen API key is sniffed later).
+- **Footer Status Chip Label During Generation (`core/modules/07d_cli_shell_ui.js`)**: Distinguished `Preparing`, `Streaming`, and `Max tok` from `Warming` when `statusTone === 'wait'`.
+- **Missing `@file` Chip After Reload (`core/modules/16_ext_local_files.js`)**: Re-ran `syncExtensionState()` on `db:ready` (since `ui:mounted` can fire before IDB prefs finish loading) and resumed indexing when re-enabled with an empty index.
+
+---
+
 ## [0.4.0-personal.1] - 2027-01-01 *(personal branch)*
 
 ### Added

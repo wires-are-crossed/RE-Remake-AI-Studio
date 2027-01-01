@@ -65,6 +65,8 @@
     gmDesc: null,
     capturedRpcMeta: Object.create(null),
     sniffedApiKeys: [],
+    directCountTokensDisabled: false,
+    directCountTokensBadKeys: new Set(),
     modelsInFlight: false,
     modelsRetryCount: 0,
     modelsNextRetryTs: 0,
@@ -1297,6 +1299,9 @@
     const val = typeof key === 'string' ? key.trim() : '';
     if (!val || state.sniffedApiKeys.includes(val)) return;
     state.sniffedApiKeys.push(val);
+    if (!state.directCountTokensBadKeys.has(val)) {
+      state.directCountTokensDisabled = false;
+    }
   }
 
   function extractApiKeyFromHeaders(headers) {
@@ -4628,18 +4633,27 @@
   }
 
   async function countTokensDirectRest(chunkStr, role, modelId) {
+    if (state.directCountTokensDisabled) return null;
     const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
       ? window.fetch
       : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
     if (!fetchFn) return null;
     const authHeader = await computeSapisidHash();
-    const apiKeys = getApiKeyCandidates();
-    if (!authHeader || !apiKeys.length) return null;
+    const allApiKeys = getApiKeyCandidates();
+    if (!authHeader || !allApiKeys.length) return null;
+    const apiKeys = allApiKeys.filter((k) => !state.directCountTokensBadKeys.has(k));
+    if (!apiKeys.length) {
+      state.directCountTokensDisabled = true;
+      return null;
+    }
 
     const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
     const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
+    let attempted = 0;
+    let authFailures = 0;
 
     for (const apiKey of apiKeys) {
+      attempted++;
       let res;
       try {
         res = await fetchFn(url, {
@@ -4656,7 +4670,11 @@
         continue;
       }
       if (!res) continue;
-      if (res.status === 401 || res.status === 403) continue;
+      if (res.status === 401 || res.status === 403) {
+        authFailures++;
+        state.directCountTokensBadKeys.add(apiKey);
+        continue;
+      }
       if (res.status === 429) {
         const e = new Error('RATE_LIMIT_429');
         e.isRateLimit = true;
@@ -4672,6 +4690,9 @@
           if (Number.isFinite(num) && num > 0) return Math.round(num);
         }
       } catch (_) {}
+    }
+    if (attempted > 0 && authFailures === attempted) {
+      state.directCountTokensDisabled = true;
     }
     return null;
   }

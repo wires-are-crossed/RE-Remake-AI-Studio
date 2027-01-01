@@ -552,24 +552,35 @@ function createMockDirHandle(name, tree, opts = {}) {
   return makeDir(name, tree);
 }
 
-test('Extension 16 (Local Files): default OFF, zero write APIs, core decoupling, @file parsing, ignore set & depth/count caps', async () => {
+test('Extension 16 (Local Files): default OFF, zero write APIs, zero Handoff, core decoupling, db:ready chip fix, tab memory-only, @file parsing, ignore set & binary exclusion', async () => {
   // Static read-only guard on 16_ext_local_files.js
   assert.equal(/\b(createWritable|removeEntry|showSaveFilePicker)\b|readwrite|\bcreate\s*:\s*true\b/.test(SRC_16), false);
+  // Zero Handoff / IDB persistence remnants
+  assert.equal(/AGY Handoff|copy-agy-handoff|local_files:root_v1|saveKvImmediate|getKvImmediate|deleteKvImmediate/.test(SRC_16), false);
   // Zero coupling inside core/modules/00..11
   const coreModules = fs.readdirSync(path.join(ROOT_DIR, 'core', 'modules'))
     .filter((f) => /^(0[0-9]|1[01])_/.test(f) && f.endsWith('.js'));
   for (const mod of coreModules) {
     const src = fs.readFileSync(path.join(ROOT_DIR, 'core', 'modules', mod), 'utf8');
-    assert.equal(/16_ext_local_files|enableLocalFiles|extLocalFiles|AGY Handoff/.test(src), false, `Core module ${mod} must stay decoupled from Extension 16`);
+    assert.equal(/16_ext_local_files|enableLocalFiles|extLocalFiles|registerCodeCardAction|AGY Handoff|local_files:/.test(src), false, `Core module ${mod} must stay decoupled from Extension 16`);
   }
 
   const h = createExtHarness();
   const lf = h.Z.extLocalFiles;
   assert.ok(lf);
+  assert.equal(typeof h.Z.registerCodeCardAction, 'undefined');
   assert.equal(h.Z.isExtensionRegistered('enableLocalFiles'), true);
   assert.equal(h.Z.isFeatureEnabled('enableLocalFiles'), false);
-  assert.equal(h.html.querySelector('.zs-lf-chip'), null);
+  assert.equal(h.html.querySelector('.zs-lf-chip-wrap'), null);
   assert.equal(h.html.querySelector('.zs-lf-at-pop'), null);
+
+  // Regression test (Pre-check #4): if prefs already enabled when db:ready fires after ui:mounted, chip mounts!
+  h.Z.db.store.prefs.enableLocalFiles = true;
+  h.Z.emit('db:ready');
+  assert.ok(h.html.querySelector('.zs-lf-chip-wrap'));
+  assert.ok(h.html.querySelector('.zs-lf-chip'));
+  h.Z.setFeatureEnabled('enableLocalFiles', false);
+  assert.equal(h.html.querySelector('.zs-lf-chip-wrap'), null);
 
   // @file boundary & extraction edge cases
   assert.equal(lf.isValidAtBoundary(''), true);
@@ -577,6 +588,10 @@ test('Extension 16 (Local Files): default OFF, zero write APIs, core decoupling,
   assert.equal(lf.isValidAtBoundary('('), true);
   assert.equal(lf.isValidAtBoundary('a'), false);
   assert.equal(lf.isValidAtBoundary('/'), false);
+  assert.equal(lf.isBinaryMediaPath('19597.jpg'), true);
+  assert.equal(lf.isBinaryMediaPath('assets/logo.PNG'), true);
+  assert.equal(lf.isBinaryMediaPath('archive.zip'), true);
+  assert.equal(lf.isBinaryMediaPath('core/modules/00_core.js'), false);
   assert.equal(lf.isSafeRelativePath('core/modules/00_core.js'), true);
   assert.equal(lf.isSafeRelativePath('../secret.txt'), false);
   assert.equal(lf.isSafeRelativePath('/etc/passwd'), false);
@@ -601,13 +616,15 @@ test('Extension 16 (Local Files): default OFF, zero write APIs, core decoupling,
   assert.deepEqual(JSON.parse(JSON.stringify(lf.findActiveAtTrigger('Read @"docs/my no', 17))), { start: 5, end: 17, query: 'docs/my no', quoted: true });
   assert.equal(lf.findActiveAtTrigger('email foo@bar', 13), null);
 
-  // Mount + ignore set (all 8 dirs incl. mixed case) + depth > 12 cap
+  // Mount + ignore set (all 8 dirs incl. mixed case) + binary/media exclusion + depth > 12 cap + zero IDB writes
   h.Z.setFeatureEnabled('enableLocalFiles', true);
-  assert.ok(h.html.querySelector('.zs-lf-chip'));
   let deepObj = { 'too_deep.txt': 'x' };
   for (let d = 0; d < 14; d++) deepObj = { [`d${d}`]: deepObj };
   const tree = {
     'README.md': 'hello',
+    '19597.jpg': 'fake-image',
+    'logo.png': 'fake-png',
+    'bundle.zip': 'fake-zip',
     '.GIT': { config: 'secret' },
     'Node_Modules': { pkg: { 'index.js': 'skip' } },
     dist: { 'out.js': 'skip' },
@@ -626,27 +643,27 @@ test('Extension 16 (Local Files): default OFF, zero write APIs, core decoupling,
   const st = lf.getState();
   assert.equal(st.rootName, 'demo-repo');
   assert.deepEqual(JSON.parse(JSON.stringify(st.files.sort())), ['README.md', 'docs/my notes.md', 'src/app.js', 'src/utils.js']);
-  assert.ok(h.mockKv.has('local_files:root_v1'));
+  assert.equal(h.mockKv.size, 0, 'Tab memory-only mount must never persist handles in IDB');
 
-  // Unsupported browser & AbortError cancel keep state intact
+  // AbortError cancel keeps state intact
   h.ctx.showDirectoryPicker = async () => { throw Object.assign(new Error('cancel'), { name: 'AbortError' }); };
   const aborted = await lf.mountFolderInteractive();
   assert.equal(aborted.cancelled, true);
   assert.equal(lf.getState().mounted, true);
 
-  // Toggle OFF cleans up chip/pop
-  h.Z.setFeatureEnabled('enableLocalFiles', false);
-  assert.equal(h.html.querySelector('.zs-lf-chip'), null);
-  assert.equal(h.html.querySelector('.zs-lf-at-pop'), null);
-
-  // Unmount removes persisted KV handle
-  h.Z.setFeatureEnabled('enableLocalFiles', true);
-  await lf.unmountFolder();
-  assert.equal(h.mockKv.has('local_files:root_v1'), false);
+  // 1-click × unmount button clears mount state cleanly
+  const xBtn = h.html.querySelector('.zs-lf-unmount-btn');
+  assert.ok(xBtn);
+  xBtn.click();
   assert.equal(lf.getState().mounted, false);
+
+  // Toggle OFF cleans up chip wrap & pop
+  h.Z.setFeatureEnabled('enableLocalFiles', false);
+  assert.equal(h.html.querySelector('.zs-lf-chip-wrap'), null);
+  assert.equal(h.html.querySelector('.zs-lf-at-pop'), null);
 });
 
-test('Extension 16: keyboard/IME coordination, live re-read boundaries (256 KB, 8 KB null), permission gate & Copy AGY Handoff', async () => {
+test('Extension 16: keyboard/IME coordination, live re-read boundaries (512 KB, binary pre-check, 8 KB null), permission gate & zero Handoff buttons', async () => {
   const h = createExtHarness();
   const lf = h.Z.extLocalFiles;
   h.Z.setFeatureEnabled('enableLocalFiles', true);
@@ -654,13 +671,15 @@ test('Extension 16: keyboard/IME coordination, live re-read boundaries (256 KB, 
   let liveText = '\uFEFFline1\r\nline2';
   const binAt8191 = new Uint8Array(8200).fill(65);
   binAt8191[8191] = 0;
-  const exact256k = 'x'.repeat(256 * 1024);
-  const over256k = 'x'.repeat(256 * 1024 + 1);
+  const exact512k = 'x'.repeat(512 * 1024);
+  const over512k = 'x'.repeat(512 * 1024 + 1);
+  const bigJpg = 'J'.repeat(600 * 1024);
   const perm = { current: 'granted', nextRequest: 'granted', throwSync: false };
   const dirHandle = createMockDirHandle('ws', {
     'live.js': () => liveText,
-    'exact.txt': exact256k,
-    'over.txt': over256k,
+    'exact.txt': exact512k,
+    'over.txt': over512k,
+    '19597.jpg': bigJpg,
     'bin.dat': binAt8191,
     sub1: { 'dup.js': 'one' },
     sub2: { 'dup.js': 'two' },
@@ -676,22 +695,20 @@ test('Extension 16: keyboard/IME coordination, live re-read boundaries (256 KB, 
   ta.dispatchEvent({ type: 'input' });
   const pop = h.html.querySelector('.zs-lf-at-pop');
   assert.equal(pop.classList.contains('open'), true);
-  // IME composing must NOT be intercepted
-  const imeRes = ta.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true });
-  assert.equal(imeRes, true);
-  // Tab inserts selection & closes popup explicitly (even without input event)
-  const tabAllowed = ta.dispatchEvent({ type: 'keydown', key: 'Tab' });
-  assert.equal(tabAllowed, false);
+  assert.equal(ta.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true }), true);
+  assert.equal(ta.dispatchEvent({ type: 'keydown', key: 'Tab' }), false);
   assert.equal(ta.value, 'Open @live.js ');
   assert.equal(pop.classList.contains('open'), false);
 
-  // Live disk mutation reflected on send; exact 256 KB accepted; 256 KB+1 & byte 8191 null skipped; ambiguous basename skipped
+  // Live disk mutation reflected; exact 512 KB accepted; 512 KB+1 skipped; >512 KB .jpg reports binary/media BEFORE size; byte 8191 null skipped
   liveText = 'MUTATED_FROM_DISK';
-  const rExact = await lf.readFreshFileAttachment(dirHandle, 'exact.txt');
-  assert.equal(rExact.ok, true);
+  assert.equal((await lf.readFreshFileAttachment(dirHandle, 'exact.txt')).ok, true);
   const rOver = await lf.readFreshFileAttachment(dirHandle, 'over.txt');
   assert.equal(rOver.ok, false);
-  assert.ok(rOver.reason.includes('256 KB'));
+  assert.equal(rOver.reason, 'exceeds 512 KB');
+  const rJpg = await lf.readFreshFileAttachment(dirHandle, '19597.jpg');
+  assert.equal(rJpg.ok, false);
+  assert.equal(rJpg.reason, 'binary/media file (use + or drag-drop)');
   const rBin = await lf.readFreshFileAttachment(dirHandle, 'bin.dat');
   assert.equal(rBin.ok, false);
   assert.equal(rBin.reason, 'binary file');
@@ -716,56 +733,19 @@ test('Extension 16: keyboard/IME coordination, live re-read boundaries (256 KB, 
   await new Promise((r) => setTimeout(r, 15));
   const modal = h.html.querySelector('.zs-lf-modal[role="dialog"][aria-modal="true"]');
   assert.ok(modal);
-  const cancelBtn = modal.querySelectorAll('.zs-lf-btn').find((b) => b.textContent === 'Cancel');
-  cancelBtn.click();
+  modal.querySelectorAll('.zs-lf-btn').find((b) => b.textContent === 'Cancel').click();
   assert.deepEqual(JSON.parse(JSON.stringify(await expiredPromise)), { abort: true });
 
-  // Copy AGY Handoff: code card + dynamic fence + context files + thought/streaming suppression + clipboard failure
-  const srCode = '<<<<<<< SEARCH\nconst x = 1;\n=======\nconst x = 2;\n>>>>>>> REPLACE\n```js\nfoo\n```';
-  const cardText = lf.buildCodeCardHandoff({
-    code: srCode,
-    lang: 'js',
-    suggestedFileName: 'src/app.js',
-    msg: { id: 'm1', role: 'model', text: 'patch' },
-    messages: [
-      { id: 'u1', role: 'user', text: 'Fix @src/app.js', attachments: [{ kind: 'text', name: 'live.js', text: 'a' }] },
-      { id: 'm1', role: 'model', text: 'patch' },
-    ],
-    rootName: 'ws',
-  });
-  assert.ok(cardText.includes('SEARCH/REPLACE patch'));
-  assert.ok(cardText.includes('````js'));
-  assert.ok(cardText.includes('`live.js`'));
-  assert.ok(cardText.includes('`src/app.js`'));
-
-  // Code card button hidden during streaming/thought, shown when settled
-  const streamingCard = h.Z.md.buildCodeBlockCard('js', 'console.log(1)', null, { isBody: true, isStreaming: true });
-  assert.equal(streamingCard.querySelector('.zs-lf-handoff-btn'), null);
-  const thoughtCard = h.Z.md.buildCodeBlockCard('js', 'console.log(1)', null, { isThought: true, isStreaming: false });
-  assert.equal(thoughtCard.querySelector('.zs-lf-handoff-btn'), null);
+  // Zero Handoff buttons on settled code cards & model turns
   const settledCard = h.Z.md.buildCodeBlockCard('js', 'console.log(1)', 'm1:0', { isBody: true, isStreaming: false, msg: { id: 'm1', role: 'model', text: 'hi' }, cbIdx: 0 });
-  const handoffBtn = settledCard.querySelector('.zs-lf-handoff-btn');
-  assert.ok(handoffBtn);
-  h.mockClipboard.failNext = true;
-  handoffBtn.click();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(h.mockToasts.some((t) => t.includes('Clipboard copy failed')));
-  handoffBtn.click();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(h.mockClipboard.lastText.includes('# AGY Handoff'));
-
-  // Turn ··· action present for model turn & absent when disabled
+  assert.equal(settledCard.querySelector('.zs-lf-handoff-btn'), null);
   const turnActions = h.Z.getTurnActionProviders()
     .map((fn) => fn({ msg: { id: 'm1', role: 'model', text: 'Guidance here' }, messages: [] }))
     .filter(Boolean);
-  assert.ok(turnActions.some((b) => b.getAttribute('data-act') === 'copy-agy-handoff'));
-
-  h.Z.setFeatureEnabled('enableLocalFiles', false);
-  const offCard = h.Z.md.buildCodeBlockCard('js', 'console.log(1)', 'm1:0', { isBody: true, isStreaming: false });
-  assert.equal(offCard.querySelector('.zs-lf-handoff-btn'), null);
+  assert.equal(turnActions.some((b) => b.getAttribute('data-act') === 'copy-agy-handoff'), false);
 });
 
-test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, denied modal, sync mount throw, caps, dedup, abort, unmount race, hydrate & inline backticks', async () => {
+test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, denied modal, sync mount throw, caps, dedup, abort & unmount race', async () => {
   const h = createExtHarness();
   const lf = h.Z.extLocalFiles;
   h.Z.setFeatureEnabled('enableLocalFiles', true);
@@ -803,7 +783,6 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   ta.dispatchEvent({ type: 'input' });
   const pop = h.html.querySelector('.zs-lf-at-pop');
   assert.equal(pop.classList.contains('open'), true);
-  // Enter passes through to composer's normal send handler (07d calls preventDefault + runGeneration) and closes pop
   let rpcRuns = 0;
   h.Z.rpc = { runGeneration: () => { rpcRuns++; } };
   const enterAllowed = ta.dispatchEvent({ type: 'keydown', key: 'Enter' });
@@ -811,12 +790,10 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   assert.equal(mountPicked, 0);
   assert.equal(rpcRuns, 1);
   assert.equal(pop.classList.contains('open'), false);
-  // Tab triggers mount picker
   ta.value = 'Open @';
   ta.setSelectionRange(6, 6);
   ta.dispatchEvent({ type: 'input' });
-  const tabAllowed = ta.dispatchEvent({ type: 'keydown', key: 'Tab' });
-  assert.equal(tabAllowed, false);
+  assert.equal(ta.dispatchEvent({ type: 'keydown', key: 'Tab' }), false);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(mountPicked, 1);
 
@@ -833,8 +810,7 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   await new Promise((r) => setTimeout(r, 15));
   const mountModal = h.html.querySelector('.zs-lf-modal[role="dialog"][aria-modal="true"]');
   assert.ok(mountModal);
-  const mountBtn = mountModal.querySelectorAll('.zs-lf-btn').find((b) => /Mount Folder/.test(b.textContent));
-  mountBtn.click();
+  mountModal.querySelectorAll('.zs-lf-btn').find((b) => /Mount Folder/.test(b.textContent)).click();
   assert.deepEqual(JSON.parse(JSON.stringify(await mountGateP)), { abort: true });
   assert.ok(h.mockToasts.some((t) => t.includes('Policy blocked')));
 
@@ -854,8 +830,7 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   assert.ok(deniedModal);
   const deniedBtns = deniedModal.querySelectorAll('.zs-lf-btn');
   assert.equal(deniedBtns.some((b) => /Grant Read Access/.test(b.textContent)), false);
-  const pickBtn = deniedBtns.find((b) => /Pick Folder Again/.test(b.textContent));
-  assert.ok(pickBtn?.classList.contains('primary'));
+  assert.ok(deniedBtns.find((b) => /Pick Folder Again/.test(b.textContent))?.classList.contains('primary'));
   deniedBtns.find((b) => b.textContent === 'Cancel').click();
   assert.deepEqual(JSON.parse(JSON.stringify(await deniedP)), { abort: true });
 
@@ -885,17 +860,16 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   h.ctx.showDirectoryPicker = async () => slowHandle;
   await lf.mountFolderInteractive();
   const permRaceP = lf.requestRootPermissionAndIndex();
-  await lf.unmountFolder();
+  lf.unmountFolder();
   resolveSlowPerm('granted');
-  const raceRes = await permRaceP;
-  assert.equal(raceRes.cancelled, true);
+  assert.equal((await permRaceP).cancelled, true);
   assert.equal(lf.getState().mounted, false);
   assert.equal(lf.getState().permState, 'none');
 
-  // 8. Dedup against existing ctx.attachments + MAX_FILES_PER_SEND (12) + MAX_TOTAL_BYTES_PER_SEND (1 MB) + all-skipped modal
+  // 8. Dedup against existing ctx.attachments + MAX_FILES_PER_SEND (12) + MAX_TOTAL_BYTES_PER_SEND (2 MB) + all-skipped modal
   const manyTree = {};
   for (let i = 0; i < 14; i++) manyTree[`f${i}.txt`] = `content-${i}`;
-  for (let i = 0; i < 5; i++) manyTree[`big${i}.txt`] = 'Z'.repeat(240 * 1024);
+  for (let i = 0; i < 6; i++) manyTree[`big${i}.txt`] = 'Z'.repeat(450 * 1024);
   const manyHandle = createMockDirHandle('cap-repo', manyTree);
   h.ctx.showDirectoryPicker = async () => manyHandle;
   await lf.mountFolderInteractive();
@@ -909,12 +883,10 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   assert.equal(dedupRes.extraAttachments[0].name, 'f1.txt');
 
   const cap12Draft = Array.from({ length: 14 }, (_, i) => `@f${i}.txt`).join(' ');
-  const cap12Res = await lf.onBeforeSend({ draft: cap12Draft, attachments: [], setStatus() {} });
-  assert.equal(cap12Res.extraAttachments.length, 12);
+  assert.equal((await lf.onBeforeSend({ draft: cap12Draft, attachments: [], setStatus() {} })).extraAttachments.length, 12);
 
-  const cap1MbDraft = Array.from({ length: 5 }, (_, i) => `@big${i}.txt`).join(' ');
-  const cap1MbRes = await lf.onBeforeSend({ draft: cap1MbDraft, attachments: [], setStatus() {} });
-  assert.equal(cap1MbRes.extraAttachments.length, 4);
+  const cap2MbDraft = Array.from({ length: 6 }, (_, i) => `@big${i}.txt`).join(' ');
+  assert.equal((await lf.onBeforeSend({ draft: cap2MbDraft, attachments: [], setStatus() {} })).extraAttachments.length, 4);
 
   const allSkipP = lf.onBeforeSend({
     draft: 'Check @missing1.js',
@@ -927,36 +899,4 @@ test('Extension 16 review fixes: CJK punctuation, unmounted Enter pass-through, 
   assert.ok(skipModal);
   skipModal.querySelectorAll('.zs-lf-btn').find((b) => /Send Without/.test(b.textContent)).click();
   assert.equal(await allSkipP, null);
-
-  // 9. hydrateSavedRoot passively reads queryPermission ('prompt') without calling requestPermission
-  let reqCalled = 0;
-  const h2 = createExtHarness();
-  h2.mockKv.set('local_files:root_v1', {
-    kind: 'directory',
-    name: 'saved-repo',
-    queryPermission: async () => 'prompt',
-    requestPermission: () => { reqCalled++; return Promise.resolve('granted'); },
-  });
-  h2.Z.setFeatureEnabled('enableLocalFiles', true);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(reqCalled, 0);
-  assert.equal(h2.Z.extLocalFiles.getState().rootName, 'saved-repo');
-  assert.equal(h2.Z.extLocalFiles.getState().permState, 'prompt');
-
-  // 10. buildTurnHandoff, detectPatchKind & formatInlineCode with backticks
-  assert.equal(lf.detectPatchKind('--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-a\n+b', 'txt'), 'Unified diff');
-  assert.equal(lf.detectPatchKind('const a = 1;', 'js'), 'Code / implementation snippet');
-  assert.equal(lf.formatInlineCode('weird`name'), '``weird`name``');
-  const turnText = lf.buildTurnHandoff({
-    msg: { id: 'm2', role: 'model', text: 'Do the refactor cleanly.' },
-    messages: [
-      { id: 'u2', role: 'user', text: 'Look at @core/a.js', attachments: [] },
-      { id: 'm2', role: 'model', text: 'Do the refactor cleanly.' },
-    ],
-    rootName: 'my`repo',
-  });
-  assert.ok(turnText.includes('# AGY Handoff'));
-  assert.ok(turnText.includes('``my`repo``'));
-  assert.ok(turnText.includes('`core/a.js`'));
-  assert.ok(turnText.includes('Do the refactor cleanly.'));
 });

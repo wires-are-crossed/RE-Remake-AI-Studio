@@ -1,23 +1,21 @@
 // >>>>>>>>>>>>>>>>>>>> MODULE: 16_ext_local_files.js >>>>>>>>>>>>>>>>>>>>
 
-/* === EXTENSION MODULE 16: READ-ONLY LOCAL FILES (@file) & COPY AGY HANDOFF ===
+/* === EXTENSION MODULE 16: READ-ONLY LOCAL FILES (@file) ===
  * Default-OFF opt-in Layer 2 extension (personal branch) providing:
- *   1. Read-only local folder mounting via File System Access API
+ *   1. Read-only local folder mounting via File System Access API (tab memory-only)
  *   2. @file autocomplete popup in the composer (mutual exclusion with /commands)
- *   3. Live fresh-disk re-read on send (256 KB cap, 8 KB null-byte binary skip)
- *   4. 1-click permission re-grant gate modal in #__zero_portal
- *   5. 1-click "Copy AGY Handoff" on settled code cards and model turns
- * Zero disk writes, zero external daemon, zero Native FC schema overhead.
+ *   3. Live fresh-disk re-read on send (512 KB cap, binary/media pre-check & 8 KB null sniff)
+ *   4. Compact composer chip with 1-click unmount (x) button
+ * Zero disk writes, zero IDB handle persistence, zero external daemon.
  */
 (() => {
   'use strict';
 
   const Z = window.__aisZero;
-  if (!Z || !Z.registerModule('16_ext_local_files', { name: 'Local Workspace Files (@file) & AGY Handoff' })) return;
+  if (!Z || !Z.registerModule('16_ext_local_files', { name: 'Local Workspace Files (@file)' })) return;
 
   const { h, makeSvg, ICONS, uid } = Z.dom;
   const EXT_KEY = 'enableLocalFiles';
-  const ROOT_HANDLE_KV_KEY = 'local_files:root_v1';
 
   const IGNORED_DIRS = new Set([
     '.git',
@@ -28,6 +26,16 @@
     '.local',
     '__pycache__',
     'target',
+  ]);
+  const BINARY_MEDIA_EXTS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif', '.heic',
+    '.mp3', '.wav', '.ogg', '.m4a', '.flac',
+    '.mp4', '.webm', '.mov', '.mkv', '.avi',
+    '.pdf', '.zip', '.tar', '.gz', '.7z', '.rar',
+    '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm',
+    '.ttf', '.otf', '.woff', '.woff2',
+    '.pyc', '.class', '.o', '.obj', '.sqlite', '.db',
+    '.psd', '.ai', '.xlsx', '.docx', '.pptx',
   ]);
   const EXTENSIONLESS_FILE_NAMES = new Set([
     'makefile',
@@ -40,13 +48,13 @@
     '.gitattributes',
     '.editorconfig',
   ]);
-  const MAX_FILE_BYTES = 256 * 1024;
+  const MAX_FILE_BYTES = 512 * 1024;
   const BINARY_SNIFF_BYTES = 8 * 1024;
   const MAX_INDEX_FILES = 4000;
   const MAX_INDEX_DEPTH = 12;
   const MAX_VISITED_ENTRIES = 20000;
   const MAX_FILES_PER_SEND = 12;
-  const MAX_TOTAL_BYTES_PER_SEND = 1024 * 1024;
+  const MAX_TOTAL_BYTES_PER_SEND = 2 * 1024 * 1024;
   const INDEX_YIELD_EVERY = 80;
   const MAX_RECENT_PATHS = 24;
   const MAX_SUGGEST_ITEMS = 12;
@@ -62,11 +70,11 @@
     scanGen: 0,
     mountGen: 0,
     recentPaths: [],
-    hydratedForSession: false,
-    hydrating: false,
   };
 
+  let chipWrap = null;
   let chipBtn = null;
+  let unmountBtn = null;
   let atPopEl = null;
   let atMatches = [];
   let atIdx = 0;
@@ -84,16 +92,31 @@
     const st = document.createElement('style');
     st.id = '__zero_ext_local_files_css';
     st.textContent = `
+      #__zero_root .zs-lf-chip-wrap {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        height: 26px;
+        border: 1px solid var(--cli-border, #414868);
+        border-radius: 2px;
+        background: var(--cli-bg-deep, #16161e);
+        overflow: hidden;
+      }
+      #__zero_root .zs-lf-chip-wrap.is-mounted {
+        border-color: rgba(125, 207, 255, 0.45);
+      }
+      #__zero_root .zs-lf-chip-wrap.is-needs-perm {
+        border-color: rgba(224, 175, 104, 0.55);
+      }
       #__zero_root .zs-lf-chip {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        height: 26px;
+        height: 100%;
         max-width: 150px;
         padding: 0 8px;
-        border: 1px solid var(--cli-border, #414868);
-        border-radius: 2px;
-        background: var(--cli-bg-deep, #16161e);
+        border: 0;
+        background: transparent;
         color: var(--cli-fg, #a9b1d6);
         font-family: var(--cli-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
         font-size: 11.5px;
@@ -105,15 +128,12 @@
       }
       #__zero_root .zs-lf-chip:hover {
         background: var(--cli-row-sel, #292e42);
-        border-color: var(--cli-border-strong, #565f89);
         color: #fff;
       }
-      #__zero_root .zs-lf-chip.is-mounted {
-        border-color: rgba(125, 207, 255, 0.45);
+      #__zero_root .zs-lf-chip-wrap.is-mounted .zs-lf-chip {
         color: var(--cli-cyan, #7dcfff);
       }
-      #__zero_root .zs-lf-chip.is-needs-perm {
-        border-color: rgba(224, 175, 104, 0.55);
+      #__zero_root .zs-lf-chip-wrap.is-needs-perm .zs-lf-chip {
         color: var(--cli-yellow, #e0af68);
       }
       #__zero_root .zs-lf-chip-lbl {
@@ -121,6 +141,31 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         min-width: 0;
+      }
+      #__zero_root .zs-lf-unmount-btn {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 100%;
+        padding: 0;
+        border: 0;
+        border-left: 1px solid rgba(125, 207, 255, 0.25);
+        background: transparent;
+        color: var(--cli-muted, #565f89);
+        font-family: var(--cli-mono, monospace);
+        font-size: 13px;
+        line-height: 1;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      #__zero_root .zs-lf-chip-wrap.is-mounted .zs-lf-unmount-btn,
+      #__zero_root .zs-lf-chip-wrap.is-needs-perm .zs-lf-unmount-btn {
+        display: inline-flex;
+      }
+      #__zero_root .zs-lf-unmount-btn:hover {
+        background: rgba(247, 118, 142, 0.16);
+        color: var(--cli-red, #f7768e);
       }
       #__zero_root .zs-lf-at-pop {
         position: absolute;
@@ -209,15 +254,6 @@
       }
       #__zero_root .zs-lf-at-action.is-warn {
         color: var(--cli-yellow, #e0af68);
-      }
-      #__zero_root .zs-lf-handoff-btn {
-        color: var(--cli-cyan, #7dcfff);
-        border-color: rgba(125, 207, 255, 0.35);
-      }
-      #__zero_root .zs-lf-handoff-btn:hover {
-        border-color: var(--cli-cyan, #7dcfff);
-        color: #fff;
-        background: rgba(125, 207, 255, 0.12);
       }
       .zs-lf-modal-backdrop {
         position: fixed;
@@ -419,6 +455,15 @@
     return String(raw || '').replace(/\\/g, '/').trim();
   }
 
+  function isBinaryMediaPath(raw) {
+    const clean = normalizeRelPath(raw);
+    const slash = clean.lastIndexOf('/');
+    const base = slash >= 0 ? clean.slice(slash + 1) : clean;
+    const dot = base.lastIndexOf('.');
+    if (dot <= 0) return false;
+    return BINARY_MEDIA_EXTS.has(base.slice(dot).toLowerCase());
+  }
+
   function isSafeRelativePath(raw) {
     const p = normalizeRelPath(raw);
     if (!p) return false;
@@ -480,7 +525,6 @@
     const before = src.slice(0, caret);
     const lineStart = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1;
 
-    // Scan backward on the active line to handle quoted @"path with spaces" and unquoted @path
     let atPos = -1;
     let quoted = false;
     for (let i = caret - 1; i >= lineStart; i--) {
@@ -623,7 +667,6 @@
     if (namePos >= 0) return 520 - Math.min(100, namePos);
     const pathPos = pathLow.indexOf(qLow);
     if (pathPos >= 0) return 420 - Math.min(120, pathPos);
-    // Linear fuzzy subsequence check
     let qi = 0;
     let gapPenalty = 0;
     let lastMatch = -1;
@@ -681,19 +724,22 @@
   }
 
   function syncChipUi() {
-    if (!chipBtn) return;
+    if (!chipWrap || !chipBtn) return;
     const lbl = chipBtn.querySelector('.zs-lf-chip-lbl');
-    chipBtn.classList.toggle('is-mounted', Boolean(state.dirHandle && state.permState === 'granted'));
-    chipBtn.classList.toggle('is-needs-perm', Boolean(state.dirHandle && state.permState !== 'granted'));
-    if (!state.dirHandle) {
+    const mounted = Boolean(state.dirHandle);
+    const granted = Boolean(mounted && state.permState === 'granted');
+    const needsPerm = Boolean(mounted && state.permState !== 'granted');
+    chipWrap.classList.toggle('is-mounted', granted);
+    chipWrap.classList.toggle('is-needs-perm', needsPerm);
+    if (!mounted) {
       if (lbl) lbl.textContent = '@file';
       chipBtn.title = hasDirectoryPicker()
-        ? 'Mount a read-only local folder for @file context (/files)'
+        ? 'Mount a read-only local folder for this tab (/files)'
         : 'Local folder picker requires a Chromium browser (HTTPS or localhost)';
       return;
     }
     const name = state.rootName || state.dirHandle.name || 'folder';
-    if (state.permState !== 'granted') {
+    if (needsPerm) {
       if (lbl) lbl.textContent = `${name} !`;
       chipBtn.title = `Click to grant read access to "${name}" (/files)`;
       return;
@@ -704,7 +750,7 @@
       return;
     }
     if (lbl) lbl.textContent = name;
-    chipBtn.title = `Mounted read-only: ${name} (${state.files.length}${state.truncated ? '+' : ''} files). Click to manage (/files)`;
+    chipBtn.title = `Mounted read-only (this tab): ${name} (${state.files.length}${state.truncated ? '+' : ''} text files). Click to manage (/files)`;
   }
 
   function closeAtPop() {
@@ -824,6 +870,7 @@
             if (IGNORED_DIRS.has(entryName.toLowerCase())) continue;
             await walk(entry, prefix ? `${prefix}/${entryName}` : entryName, depth + 1);
           } else if (entry.kind === 'file') {
+            if (isBinaryMediaPath(entryName)) continue;
             const rel = prefix ? `${prefix}/${entryName}` : entryName;
             if (!isSafeRelativePath(rel)) continue;
             collected.push(makeIndexEntry(rel));
@@ -859,18 +906,6 @@
     return { count: collected.length, truncated, aborted: false };
   }
 
-  async function saveRootHandle(handle) {
-    try {
-      await Z.db?.saveKvImmediate?.(ROOT_HANDLE_KV_KEY, handle);
-    } catch (_) {}
-  }
-
-  async function clearRootHandle() {
-    try {
-      await Z.db?.deleteKvImmediate?.(ROOT_HANDLE_KV_KEY);
-    } catch (_) {}
-  }
-
   function applyMountedHandle(handle) {
     state.mountGen++;
     state.dirHandle = handle;
@@ -903,15 +938,10 @@
     }
     if (!handle || !isEnabled() || state.mountGen !== genBefore) return { ok: false, cancelled: true };
     applyMountedHandle(handle);
-    const curMountGen = state.mountGen;
-    await saveRootHandle(handle);
-    if (!isEnabled() || state.mountGen !== curMountGen || state.dirHandle !== handle) {
-      return { ok: false, cancelled: true };
-    }
     const idxRes = await indexDirectory(handle);
     if (!idxRes.aborted) {
-      const cap = idxRes.truncated ? ` (capped)` : '';
-      Z.io?.showToast?.(`Mounted "${state.rootName}" (${idxRes.count} files${cap})`);
+      const cap = idxRes.truncated ? ' (capped)' : '';
+      Z.io?.showToast?.(`Mounted "${state.rootName}" (${idxRes.count} text files${cap})`);
     }
     return { ok: true, rootName: state.rootName, count: idxRes.count, truncated: idxRes.truncated };
   }
@@ -922,11 +952,10 @@
     if (!handle) return { ok: false, reason: 'unmounted' };
     let perm = 'prompt';
     try {
-      // Synchronous call inside click gesture
       perm = typeof handle.requestPermission === 'function'
         ? await handle.requestPermission({ mode: 'read' })
         : 'granted';
-    } catch (err) {
+    } catch (_) {
       perm = 'prompt';
     }
     if (state.dirHandle !== handle || state.mountGen !== gen || !isEnabled()) {
@@ -940,12 +969,12 @@
     }
     const idxRes = await indexDirectory(handle);
     if (!idxRes.aborted) {
-      Z.io?.showToast?.(`Read access granted: "${state.rootName}" (${idxRes.count} files)`);
+      Z.io?.showToast?.(`Read access granted: "${state.rootName}" (${idxRes.count} text files)`);
     }
     return { ok: true, permState: 'granted', count: idxRes.count };
   }
 
-  async function unmountFolder() {
+  function unmountFolder() {
     state.mountGen++;
     state.scanGen++;
     state.dirHandle = null;
@@ -956,42 +985,12 @@
     state.scanning = false;
     state.truncated = false;
     closeAtPop();
+    if (activeModalClose) {
+      try { activeModalClose(); } catch (_) {}
+    }
     syncChipUi();
-    await clearRootHandle();
     Z.io?.showToast?.('Local workspace unmounted');
     return true;
-  }
-
-  async function hydrateSavedRoot() {
-    if (!isEnabled() || !Z.db?.getKvImmediate || state.hydratedForSession || state.hydrating) return;
-    if (!Z.db?.store?.ready) return;
-    state.hydrating = true;
-    try {
-      const saved = await Z.db.getKvImmediate(ROOT_HANDLE_KV_KEY);
-      state.hydratedForSession = true;
-      if (!saved || typeof saved !== 'object' || !isEnabled()) return;
-      state.dirHandle = saved;
-      state.rootName = String(saved.name || 'workspace');
-      let perm = 'prompt';
-      if (typeof saved.queryPermission === 'function') {
-        try {
-          perm = await saved.queryPermission({ mode: 'read' });
-        } catch (_) {
-          perm = 'prompt';
-        }
-      } else {
-        perm = 'granted';
-      }
-      state.permState = perm || 'prompt';
-      syncChipUi();
-      if (state.permState === 'granted' && isEnabled()) {
-        await indexDirectory(saved);
-      }
-    } catch (_) {
-      state.hydratedForSession = true;
-    } finally {
-      state.hydrating = false;
-    }
   }
 
   function openFolderManagerModal() {
@@ -1000,7 +999,7 @@
       return;
     }
     const statusText = state.permState === 'granted'
-      ? (state.scanning ? 'Indexing...' : `Read-only (${state.files.length}${state.truncated ? `+ (cap ${MAX_INDEX_FILES})` : ''} files)`)
+      ? (state.scanning ? 'Indexing...' : `Read-only, this tab (${state.files.length}${state.truncated ? `+ (cap ${MAX_INDEX_FILES})` : ''} text files)`)
       : `Permission required (${state.permState})`;
     const statusCls = state.permState === 'granted' ? 'is-ok' : 'is-warn';
     const metaBox = h('div', { className: 'zs-lf-meta-box' },
@@ -1014,7 +1013,7 @@
       ),
       h('div', { className: 'zs-lf-meta-row' },
         h('span', { className: 'zs-lf-meta-k', textContent: 'Limits' }),
-        h('span', { className: 'zs-lf-meta-v', textContent: '256 KB/file \u00b7 8 KB binary sniff \u00b7 12 files/send' })
+        h('span', { className: 'zs-lf-meta-v', textContent: '512 KB/file \u00b7 2 MB/send \u00b7 12 files/send \u00b7 resets on reload' })
       ),
       h('div', { className: 'zs-lf-meta-row' },
         h('span', { className: 'zs-lf-meta-k', textContent: 'Ignored' }),
@@ -1040,7 +1039,7 @@
           close();
           const res = await indexDirectory(state.dirHandle);
           if (!res.aborted) {
-            Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} files)`);
+            Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
           }
         },
       });
@@ -1057,9 +1056,9 @@
       {
         label: 'Unmount',
         variant: 'danger',
-        onClick: async (close) => {
+        onClick: (close) => {
           close();
-          await unmountFolder();
+          unmountFolder();
         },
       },
       {
@@ -1070,7 +1069,7 @@
     openModal({
       title: 'Local Workspace Files (Read-Only)',
       bodyNodes: [
-        h('div', { textContent: 'Type @ in the composer to reference files. Referenced files are always re-read fresh from disk on send (zero writes).' }),
+        h('div', { textContent: 'Type @ in the composer to reference text/code files. Referenced files are re-read fresh from disk on send (zero writes; automatically unmounts on reload).' }),
         metaBox,
       ],
       actions,
@@ -1096,7 +1095,6 @@
       Z.tokens?.scheduleDraftTokenRefresh?.();
     }
     recordRecentPath(entry.path);
-    // Explicitly close because Z.perf.insertTextareaText does not emit a DOM input event in attached mode
     closeAtPop();
   }
 
@@ -1185,7 +1183,7 @@
       h('span', {
         textContent: state.scanning
           ? 'indexing...'
-          : `${state.files.length}${state.truncated ? '+' : ''} files`,
+          : `${state.files.length}${state.truncated ? '+' : ''} text files`,
       })
     );
 
@@ -1301,6 +1299,10 @@
   async function readFreshFileAttachment(dirHandle, relPath) {
     const resolved = await resolveFileHandle(dirHandle, relPath);
     if (!resolved.ok) return { ok: false, path: relPath, reason: resolved.reason };
+    // Check binary/media extensions BEFORE size cap so images/archives report accurately
+    if (isBinaryMediaPath(resolved.path)) {
+      return { ok: false, path: resolved.path, reason: 'binary/media file (use + or drag-drop)' };
+    }
     let file;
     try {
       file = await resolved.handle.getFile();
@@ -1380,10 +1382,10 @@
           ? `Read Access Denied for "${state.rootName}"`
           : `Grant Read Access to "${state.rootName}"`);
       const desc = isMount
-        ? 'This message references local @file paths, but no folder is mounted yet. Mount a read-only folder to attach live contents.'
+        ? 'This message references local @file paths, but no folder is mounted in this tab. Mount a read-only folder to attach live contents.'
         : (isDenied
           ? 'Browser read permission is denied for this folder. Re-select the folder (or allow it in browser site settings) to attach live contents.'
-          : 'Browser read permission expired (e.g. after reload). Click once below to re-grant read-only access and send with fresh disk contents.');
+          : 'Browser read permission expired. Click once below to re-grant read-only access and send with fresh disk contents.');
 
       const actions = [];
       if (isMount) {
@@ -1391,6 +1393,7 @@
           label: 'Mount Folder & Send',
           variant: 'primary',
           onClick: (close) => {
+            const genBefore = state.mountGen;
             let p;
             try {
               p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
@@ -1401,10 +1404,9 @@
               return;
             }
             close();
-            p.then(async (handle) => {
-              if (!handle) { done('cancel'); return; }
+            p.then((handle) => {
+              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
               applyMountedHandle(handle);
-              await saveRootHandle(handle);
               done('proceed');
             }).catch((err) => {
               if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
@@ -1427,7 +1429,6 @@
               }
               let p;
               try {
-                // Must invoke synchronously inside the click gesture
                 p = handle.requestPermission({ mode: 'read' });
               } catch (_) {
                 close();
@@ -1454,6 +1455,7 @@
           label: 'Pick Folder Again',
           variant: isDenied ? 'primary' : undefined,
           onClick: (close) => {
+            const genBefore = state.mountGen;
             let p;
             try {
               p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
@@ -1464,10 +1466,9 @@
               return;
             }
             close();
-            p.then(async (handle) => {
-              if (!handle) { done('cancel'); return; }
+            p.then((handle) => {
+              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
               applyMountedHandle(handle);
-              await saveRootHandle(handle);
               done('proceed');
             }).catch((err) => {
               if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
@@ -1551,8 +1552,8 @@
     });
   }
 
-  async function continueResolveAfterPermission(ctx, refs, permPromise, initialPermError) {
-    if (ctx.signal?.aborted || ctx.masterJob?.cancelled) return { abort: true };
+  async function continueResolveAfterPermission(ctx, refs, permPromise, initialPermError, expectedHandle = null, expectedGen = null) {
+    if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled()) return { abort: true };
     let perm = initialPermError ? 'prompt' : 'granted';
     if (permPromise) {
       try {
@@ -1561,25 +1562,29 @@
         perm = 'prompt';
       }
     }
-    if (ctx.signal?.aborted || ctx.masterJob?.cancelled) return { abort: true };
+    if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled()) return { abort: true };
+    if (expectedHandle && (state.dirHandle !== expectedHandle || state.mountGen !== expectedGen)) {
+      return { abort: true };
+    }
     state.permState = perm || 'prompt';
     syncChipUi();
 
     if (perm !== 'granted') {
-      // Wait for user to click 1-click re-grant, skip, or cancel
       ctx.setStatus?.('Waiting for folder access...');
       const choice = await promptPermissionOrMountGate({ mode: 'perm', refs, signal: ctx.signal });
-      if (ctx.signal?.aborted || ctx.masterJob?.cancelled || choice === 'cancel') return { abort: true };
+      if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled() || choice === 'cancel') return { abort: true };
       if (choice === 'skip') return null;
     }
 
     if (!state.dirHandle) return { abort: true };
+    const activeHandle = state.dirHandle;
+    const activeGen = state.mountGen;
     if (!state.files.length && !state.scanning) {
       if (refs.some((r) => !r.includes('/'))) {
-        await indexDirectory(state.dirHandle);
-        if (ctx.signal?.aborted || ctx.masterJob?.cancelled) return { abort: true };
+        await indexDirectory(activeHandle);
+        if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled() || state.mountGen !== activeGen) return { abort: true };
       } else {
-        indexDirectory(state.dirHandle);
+        indexDirectory(activeHandle);
       }
     }
 
@@ -1590,20 +1595,20 @@
     let totalBytes = 0;
 
     for (let i = 0; i < refs.length; i++) {
-      if (ctx.signal?.aborted || ctx.masterJob?.cancelled) return { abort: true };
+      if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled() || state.mountGen !== activeGen) return { abort: true };
       const rel = refs[i];
       if (resolvedAtts.length >= MAX_FILES_PER_SEND) {
         skipped.push({ path: rel, reason: `send limit (${MAX_FILES_PER_SEND} files)` });
         continue;
       }
-      const res = await readFreshFileAttachment(state.dirHandle, rel);
-      if (ctx.signal?.aborted || ctx.masterJob?.cancelled) return { abort: true };
+      const res = await readFreshFileAttachment(activeHandle, rel);
+      if (ctx.signal?.aborted || ctx.masterJob?.cancelled || !isEnabled() || state.mountGen !== activeGen) return { abort: true };
       if (!res.ok) {
         skipped.push({ path: res.path || rel, reason: res.reason });
         continue;
       }
       if (totalBytes + res.size > MAX_TOTAL_BYTES_PER_SEND) {
-        skipped.push({ path: res.path, reason: 'total 1 MB cap' });
+        skipped.push({ path: res.path, reason: 'total 2 MB cap' });
         continue;
       }
       const isDup = [...existingAtts, ...resolvedAtts].some((a) => (
@@ -1629,7 +1634,7 @@
     return null;
   }
 
-  // Must stay synchronous at entry (no async keyword!) so requestPermission runs before the first await
+  // Must stay synchronous at entry so requestPermission runs before the first await
   function onBeforeSend(ctx) {
     if (!isEnabled()) return null;
     const refs = extractFileRefsFromPrompt(ctx?.draft, state.files);
@@ -1648,185 +1653,41 @@
       });
     }
 
-    if (state.permState === 'prompt') {
-      // Trigger permission prompt synchronously while transient user activation is alive
+    const handle = state.dirHandle;
+    const gen = state.mountGen;
+    if (state.permState === 'prompt' || state.permState === 'denied') {
       let permPromise = null;
       let permErr = false;
-      if (typeof state.dirHandle.requestPermission === 'function') {
+      if (typeof handle.requestPermission === 'function') {
         try {
-          permPromise = Promise.resolve(state.dirHandle.requestPermission({ mode: 'read' }));
+          permPromise = Promise.resolve(handle.requestPermission({ mode: 'read' }));
         } catch (_) {
           permErr = true;
         }
       }
-      return continueResolveAfterPermission(ctx, refs, permPromise, permErr);
-    }
-
-    if (state.permState === 'denied') {
-      let permPromise = null;
-      let permErr = false;
-      if (typeof state.dirHandle.requestPermission === 'function') {
-        try {
-          permPromise = Promise.resolve(state.dirHandle.requestPermission({ mode: 'read' }));
-        } catch (_) {
-          permErr = true;
-        }
-      }
-      return continueResolveAfterPermission(ctx, refs, permPromise, permErr);
+      return continueResolveAfterPermission(ctx, refs, permPromise, permErr, handle, gen);
     }
 
     // Verify cached 'granted' permission passively; if silently revoked, fall back to the 1-click re-grant modal
-    if (typeof state.dirHandle.queryPermission === 'function') {
+    if (typeof handle.queryPermission === 'function') {
       let qp;
       try {
-        qp = state.dirHandle.queryPermission({ mode: 'read' });
+        qp = handle.queryPermission({ mode: 'read' });
       } catch (_) {
-        return continueResolveAfterPermission(ctx, refs, null, true);
+        return continueResolveAfterPermission(ctx, refs, null, true, handle, gen);
       }
       return Promise.resolve(qp).then((perm) => {
+        if (state.dirHandle !== handle || state.mountGen !== gen || !isEnabled()) return { abort: true };
         if (perm === 'granted') {
-          return continueResolveAfterPermission(ctx, refs, null, false);
+          return continueResolveAfterPermission(ctx, refs, null, false, handle, gen);
         }
         state.permState = perm || 'prompt';
         syncChipUi();
-        return continueResolveAfterPermission(ctx, refs, Promise.resolve(perm || 'prompt'), false);
+        return continueResolveAfterPermission(ctx, refs, Promise.resolve(perm || 'prompt'), false, handle, gen);
       });
     }
 
-    return continueResolveAfterPermission(ctx, refs, null, false);
-  }
-
-  function computeSafeFence(code) {
-    const src = String(code || '');
-    const runs = src.match(/`+/g);
-    let maxRun = 2;
-    if (runs) {
-      for (const r of runs) {
-        if (r.length > maxRun) maxRun = r.length;
-      }
-    }
-    return '`'.repeat(Math.max(3, maxRun + 1));
-  }
-
-  function detectPatchKind(code, lang) {
-    const src = String(code || '');
-    const cleanLang = String(lang || '').trim().toLowerCase();
-    if (/^<{5,}\s*SEARCH\b/m.test(src) && /^={5,}\s*$/m.test(src) && /^>{5,}\s*REPLACE\b/m.test(src)) {
-      return 'SEARCH/REPLACE patch';
-    }
-    const isDiff = Z.md?.isDiffLang ? Z.md.isDiffLang(cleanLang) : (cleanLang === 'diff' || cleanLang === 'patch');
-    if (isDiff || (/^---\s+/m.test(src) && /^\+\+\+\s+/m.test(src) && /^@@\s+/m.test(src))) {
-      return 'Unified diff';
-    }
-    return 'Code / implementation snippet';
-  }
-
-  function collectTurnContextFiles(msg, messages) {
-    if (!msg || !Array.isArray(messages) || !messages.length) return [];
-    const idx = messages.findIndex((m) => m && m.id === msg.id);
-    if (idx <= 0) return [];
-    let userMsg = null;
-    for (let i = idx - 1; i >= 0; i--) {
-      if (messages[i]?.role === 'user' && !messages[i].hidden) {
-        userMsg = messages[i];
-        break;
-      }
-    }
-    if (!userMsg) return [];
-    const out = [];
-    const seen = new Set();
-    const pushName = (n) => {
-      const clean = normalizeRelPath(n);
-      if (!clean) return;
-      const low = clean.toLowerCase();
-      if (seen.has(low)) return;
-      seen.add(low);
-      out.push(clean);
-    };
-    if (Array.isArray(userMsg.attachments)) {
-      for (const att of userMsg.attachments) {
-        if (att && !att.hidden && att.kind === 'text' && att.name) pushName(att.name);
-      }
-    }
-    for (const ref of extractFileRefsFromPrompt(userMsg.text, state.files)) {
-      pushName(ref);
-    }
-    return out;
-  }
-
-  function formatInlineCode(raw) {
-    const clean = String(raw ?? '').replace(/[\r\n]+/g, ' ');
-    const runs = clean.match(/`+/g);
-    let maxRun = 0;
-    if (runs) {
-      for (const r of runs) {
-        if (r.length > maxRun) maxRun = r.length;
-      }
-    }
-    const delim = '`'.repeat(maxRun + 1);
-    const pad = (clean.startsWith('`') || clean.endsWith('`')) ? ' ' : '';
-    return `${delim}${pad}${clean}${pad}${delim}`;
-  }
-
-  function buildCodeCardHandoff({ code, lang, suggestedFileName, msg, messages, rootName }) {
-    const cleanCode = String(code ?? '').replace(/\r\n?/g, '\n');
-    const cleanLang = String(lang || '').trim();
-    const kind = detectPatchKind(cleanCode, cleanLang);
-    const fence = computeSafeFence(cleanCode);
-    const ctxFiles = collectTurnContextFiles(msg, messages);
-    const lines = ['# AGY Handoff — Apply & Verify', ''];
-    if (rootName) lines.push(`- **Workspace**: ${formatInlineCode(rootName)}`);
-    if (suggestedFileName && !/^ai_studio_code\./i.test(suggestedFileName)) {
-      lines.push(`- **Target file**: ${formatInlineCode(suggestedFileName)}`);
-    }
-    if (ctxFiles.length) {
-      lines.push(`- **Referenced files**: ${ctxFiles.map((f) => formatInlineCode(f)).join(', ')}`);
-    }
-    lines.push(`- **Payload**: ${kind}`);
-    lines.push(
-      '',
-      '## Instructions',
-      '1. Apply the change below cleanly while preserving existing formatting, line endings, and repository conventions.',
-      '2. Run the relevant build/test/verification checks and inspect any failures.',
-      '3. Report exact files modified and verification output (do not skip failing checks).',
-      '',
-      `${fence}${cleanLang}`,
-      cleanCode,
-      fence
-    );
-    return lines.join('\n');
-  }
-
-  function buildTurnHandoff({ msg, messages, rootName }) {
-    const body = String(msg?.text ?? '').replace(/\r\n?/g, '\n').trim();
-    const ctxFiles = collectTurnContextFiles(msg, messages);
-    const lines = ['# AGY Handoff — Implement & Verify', ''];
-    if (rootName) lines.push(`- **Workspace**: ${formatInlineCode(rootName)}`);
-    if (ctxFiles.length) {
-      lines.push(`- **Referenced files**: ${ctxFiles.map((f) => formatInlineCode(f)).join(', ')}`);
-    }
-    lines.push(
-      '',
-      '## Instructions',
-      '1. Review the design/patch guidance below against the live repository files.',
-      '2. Implement the minimal correct changes (keep unrelated files untouched).',
-      '3. Run build and test verification gates, then summarize modified files and results.',
-      '',
-      '## Guidance from AI Studio',
-      '',
-      body
-    );
-    return lines.join('\n');
-  }
-
-  async function copyToClipboard(text) {
-    try {
-      if (!navigator?.clipboard?.writeText) return false;
-      await navigator.clipboard.writeText(String(text || ''));
-      return true;
-    } catch (_) {
-      return false;
-    }
+    return continueResolveAfterPermission(ctx, refs, null, false, handle, gen);
   }
 
   function bindComposerListeners() {
@@ -1868,13 +1729,13 @@
 
   function ensureChipMounted() {
     if (!isEnabled()) {
-      if (chipBtn) { chipBtn.remove(); chipBtn = null; }
+      if (chipWrap) { chipWrap.remove(); chipWrap = null; chipBtn = null; unmountBtn = null; }
       return;
     }
     const bar = Z.uiRefs?.composerBarEl;
     const attachBtn = Z.uiRefs?.attachBtn;
     if (!bar) return;
-    if (!chipBtn) {
+    if (!chipWrap) {
       chipBtn = h('button', {
         type: 'button',
         className: 'zs-lf-chip',
@@ -1888,9 +1749,21 @@
         makeSvg(ICONS.folder || ICONS.file, 13),
         h('span', { className: 'zs-lf-chip-lbl', textContent: '@file' })
       );
+      unmountBtn = h('button', {
+        type: 'button',
+        className: 'zs-lf-unmount-btn',
+        title: 'Unmount local folder',
+        'aria-label': 'Unmount local folder',
+        textContent: '\u00d7',
+        onClick: (e) => {
+          e.stopPropagation();
+          unmountFolder();
+        },
+      });
+      chipWrap = h('div', { className: 'zs-lf-chip-wrap' }, chipBtn, unmountBtn);
     }
-    if (!chipBtn.isConnected) {
-      bar.insertBefore(chipBtn, attachBtn || null);
+    if (chipWrap.parentNode !== bar) {
+      bar.insertBefore(chipWrap, attachBtn || null);
     }
     syncChipUi();
   }
@@ -1918,19 +1791,16 @@
       if (activeModalClose) {
         try { activeModalClose(); } catch (_) {}
       }
-    } else if (Z.db?.store?.ready && !state.hydratedForSession) {
-      hydrateSavedRoot();
-    }
-    if (Z.uiRefs?.chatCol?.isConnected) {
-      Z.ui?.renderChatMessages?.();
+    } else if (state.dirHandle && state.permState === 'granted' && !state.files.length && !state.scanning) {
+      indexDirectory(state.dirHandle);
     }
   }
 
   // ── Register Core Hooks ──
   Z.registerSettingsExtension?.({
     key: EXT_KEY,
-    label: 'Local Workspace Files (@file & AGY Handoff)',
-    desc: 'Mount a read-only local folder for live @file context injection and 1-click Copy AGY Handoff (zero disk writes).',
+    label: 'Local Workspace Files (@file)',
+    desc: 'Mount a read-only local folder for @file context injection in the current tab (512 KB/file, zero disk writes; resets on reload).',
     defaultVal: false,
     onChange: () => syncExtensionState(),
   });
@@ -1938,67 +1808,12 @@
   Z.registerComposerAction?.(() => {
     if (!isEnabled()) return null;
     ensureChipMounted();
-    return null; // managed explicitly so toggle ON/OFF cleanly mounts & unmounts
+    return null;
   }, { slot: 'beforeAttach' });
 
   Z.registerComposerInputHook?.(onComposerInput);
   Z.registerComposerKeydownHook?.(onComposerKeydown);
   Z.registerBeforeSendHook?.(onBeforeSend);
-
-  Z.registerCodeCardAction?.((actionCtx) => {
-    if (!isEnabled() || actionCtx.isStreaming || actionCtx.isThought) return null;
-    const btn = h('button', {
-      type: 'button',
-      className: 'zs-small-btn zs-lf-handoff-btn',
-      textContent: 'AGY Handoff',
-      title: 'Copy AGY Handoff prompt for this code block',
-      onClick: async (e) => {
-        e.stopPropagation();
-        const liveMessages = Z.db?.getActiveMessages?.() || (actionCtx.msg ? [actionCtx.msg] : []);
-        const text = buildCodeCardHandoff({
-          code: actionCtx.code,
-          lang: actionCtx.lang,
-          suggestedFileName: actionCtx.suggestedFileName,
-          msg: actionCtx.msg,
-          messages: liveMessages,
-          rootName: state.rootName,
-        });
-        const ok = await copyToClipboard(text);
-        if (ok) {
-          btn.textContent = 'Copied';
-          Z.io?.showToast?.('Copied AGY Handoff prompt');
-          setTimeout(() => { if (btn.isConnected) btn.textContent = 'AGY Handoff'; }, 1200);
-        } else {
-          Z.io?.showToast?.('Clipboard copy failed');
-        }
-      },
-    });
-    return btn;
-  });
-
-  Z.registerTurnAction?.(({ msg }) => {
-    if (!isEnabled() || !msg || msg.role !== 'model' || msg.isStreaming || msg.isCompactSummary) return null;
-    if (!String(msg.text || '').trim()) return null;
-    return h('button', {
-      type: 'button',
-      className: 'zs-act-btn',
-      'data-act': 'copy-agy-handoff',
-      'data-menu-label': 'Copy AGY Handoff',
-      title: 'Copy AGY Handoff prompt for this turn',
-      onClick: async (e) => {
-        e.stopPropagation();
-        const liveMessages = Z.db?.getActiveMessages?.() || [];
-        const liveMsg = liveMessages.find((m) => m && m.id === msg.id) || msg;
-        const text = buildTurnHandoff({
-          msg: liveMsg,
-          messages: liveMessages,
-          rootName: state.rootName,
-        });
-        const ok = await copyToClipboard(text);
-        Z.io?.showToast?.(ok ? 'Copied AGY Handoff prompt' : 'Clipboard copy failed');
-      },
-    }, makeSvg(ICONS.terminal || ICONS.copy, 15));
-  });
 
   Z.registerSlashCommand?.({
     cmd: '/files',
@@ -2015,7 +1830,7 @@
         return;
       }
       if (argLow === 'unmount' || argLow === 'clear' || argLow === 'remove') {
-        await unmountFolder();
+        unmountFolder();
         return;
       }
       if (argLow === 'refresh' || argLow === 'reindex') {
@@ -2029,7 +1844,7 @@
         }
         const res = await indexDirectory(state.dirHandle);
         if (!res.aborted) {
-          Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} files)`);
+          Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
         }
         return;
       }
@@ -2037,7 +1852,7 @@
         if (!state.dirHandle) {
           Z.io?.showToast?.('No local folder mounted (run /files mount)');
         } else {
-          Z.io?.showToast?.(`Local folder: ${state.rootName} · ${state.permState} · ${state.files.length}${state.truncated ? '+' : ''} files`);
+          Z.io?.showToast?.(`Local folder: ${state.rootName} \u00b7 ${state.permState} \u00b7 ${state.files.length}${state.truncated ? '+' : ''} text files`);
         }
         return;
       }
@@ -2049,28 +1864,19 @@
   Z.on('features:changed', (ev) => {
     if (!ev?.key || ev.key === EXT_KEY) syncExtensionState();
   });
-  Z.on('db:ready', () => {
-    if (isEnabled()) hydrateSavedRoot();
-  });
-  Z.on('ui:mounted', () => {
-    ensureChipMounted();
-    bindComposerListeners();
-    bindGlobalCloseListener();
-    if (isEnabled() && Z.db?.store?.ready) hydrateSavedRoot();
-  });
+  // Always re-sync on db:ready because ui:mounted can fire before IDB prefs finish loading
+  Z.on('db:ready', () => syncExtensionState());
+  Z.on('ui:mounted', () => syncExtensionState());
   Z.on('cli:tabChanged', () => closeAtPop());
 
   if (Z.uiRefs?.composerBarEl) {
-    ensureChipMounted();
-    bindComposerListeners();
-    bindGlobalCloseListener();
-    if (isEnabled() && Z.db?.store?.ready) hydrateSavedRoot();
+    syncExtensionState();
   }
 
   Z.extLocalFiles = {
     EXT_KEY,
-    ROOT_HANDLE_KV_KEY,
     IGNORED_DIRS,
+    BINARY_MEDIA_EXTS,
     MAX_FILE_BYTES,
     BINARY_SNIFF_BYTES,
     MAX_INDEX_FILES,
@@ -2079,6 +1885,7 @@
     MAX_FILES_PER_SEND,
     MAX_TOTAL_BYTES_PER_SEND,
     isEnabled,
+    isBinaryMediaPath,
     isValidAtBoundary,
     isSafeRelativePath,
     stripFencedCodeBlocks,
@@ -2086,17 +1893,10 @@
     formatAtInsertion,
     extractFileRefsFromPrompt,
     matchIndexedFiles,
-    computeSafeFence,
-    formatInlineCode,
-    detectPatchKind,
-    collectTurnContextFiles,
-    buildCodeCardHandoff,
-    buildTurnHandoff,
     mountFolderInteractive,
     requestRootPermissionAndIndex,
     unmountFolder,
     indexDirectory,
-    hydrateSavedRoot,
     readFreshFileAttachment,
     openFolderManagerModal,
     closeAtPop,

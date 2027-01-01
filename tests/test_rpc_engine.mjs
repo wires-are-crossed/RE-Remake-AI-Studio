@@ -2388,3 +2388,57 @@ test('Step 2 beforeSend hook: sync pre-first-await execution, extraAttachments/d
     cleanup();
   }
 });
+
+test('v0.4.0-personal.2: CountTokens Direct REST 401/403 circuit breaker stops repeated 403 storms', async () => {
+  let fetchCalls = 0;
+  const { rpc, cleanup } = createRpcHarness({
+    cookie: 'SAPISID=secretSapi',
+    wizGlobalData: { WIu0Nc: 'key_403_a' },
+    fetchImpl: async () => {
+      fetchCalls++;
+      return { ok: false, status: 403, text: async () => '' };
+    },
+  });
+  try {
+    rpc.state.sniffedApiKeys.push('key_403_b');
+    assert.equal(rpc.state.directCountTokensDisabled, false);
+    const r1 = await rpc.countTokensExact('First chunk', 'user', 'models/gemini-2.5-flash');
+    assert.equal(r1, null);
+    assert.equal(fetchCalls, 2); // tried both candidate keys once
+    assert.equal(rpc.state.directCountTokensDisabled, true);
+
+    // Subsequent calls must short-circuit with zero network requests
+    const r2 = await rpc.countTokensExact('Second chunk', 'user', 'models/gemini-2.5-flash');
+    const r3 = await rpc.countTokensExact('Third chunk', 'model', 'models/gemini-2.5-flash');
+    assert.equal(r2, null);
+    assert.equal(r3, null);
+    assert.equal(fetchCalls, 2);
+
+    // Late-sniffed new key resets circuit breaker cleanly via passive XHR header sniff (old bad keys remain skipped)
+    let lastTriedKey = '';
+    const { rpc: rpcLate, MockXMLHttpRequest: LateXhr, cleanup: cleanupLate } = createRpcHarness({
+      cookie: 'SAPISID=secretSapi',
+      wizGlobalData: { WIu0Nc: 'cold_bad_key' },
+      fetchImpl: async (_url, init) => {
+        lastTriedKey = init.headers['X-Goog-Api-Key'];
+        if (lastTriedKey === 'cold_bad_key') return { ok: false, status: 403, text: async () => '' };
+        return { ok: true, status: 200, text: async () => '[88]' };
+      },
+    });
+    try {
+      assert.equal(await rpcLate.countTokensExact('Cold', 'user', 'models/gemini-2.5-flash'), null);
+      assert.equal(rpcLate.state.directCountTokensDisabled, true);
+      const xhr = new LateXhr();
+      xhr.open('POST', 'https://alkalimakersuite-pa.clients6.google.com/$rpc/MakerSuiteService/ListModels');
+      xhr.setRequestHeader('X-Goog-Api-Key', 'late_good_key');
+      xhr.send();
+      assert.equal(rpcLate.state.directCountTokensDisabled, false);
+      assert.equal(await rpcLate.countTokensExact('Warm', 'user', 'models/gemini-2.5-flash'), 88);
+      assert.equal(lastTriedKey, 'late_good_key');
+    } finally {
+      cleanupLate();
+    }
+  } finally {
+    cleanup();
+  }
+});

@@ -1672,9 +1672,17 @@
     let readyProbeInFlight = false;
     const syncReadyChip = () => {
       const rpc = Z.rpc?.state;
+      const isGen = Boolean(Z.rpc?.isAnyGenerating?.() || rpc?.isGenerating);
       const tone = (rpc?.statusTone === 'err' || Boolean(rpc?.errorText)) ? 'err' : (rpc?.statusTone === 'ok' ? 'ok' : 'wait');
-      const label = tone === 'ok' ? 'Ready' : (tone === 'err' ? 'Error' : 'Warming');
-      const detail = rpc?.errorText || rpc?.statusText || (tone === 'ok' ? 'AI Studio session ready' : 'Warming up AI Studio session');
+      const statusTxt = String(rpc?.statusText || '');
+      const isMaxTok = tone === 'wait' && !isGen && /Max tokens/i.test(statusTxt);
+      const isPreSend = isGen && /Preparing|Waiting|Uploading/i.test(statusTxt);
+      const label = tone === 'ok'
+        ? 'Ready'
+        : (tone === 'err'
+          ? 'Error'
+          : (isGen ? (isPreSend ? 'Preparing' : 'Streaming') : (isMaxTok ? 'Max tok' : 'Warming')));
+      const detail = rpc?.errorText || statusTxt || (tone === 'ok' ? 'AI Studio session ready' : (isGen ? 'Generating response' : 'Warming up AI Studio session'));
       fbReadyBtn.dataset.readyState = tone;
       fbReadyLblEl.textContent = label;
       fbReadyBtn.title = `${detail} — click or type /ready to verify`;
