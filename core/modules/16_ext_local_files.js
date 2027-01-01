@@ -64,7 +64,6 @@
     rootName: '',
     permState: 'none', // 'none' | 'prompt' | 'granted' | 'denied'
     files: [], // [{ path, name, parentDir, pathLow, nameLow }]
-    fileMap: new Map(), // pathLow -> entry
     scanning: false,
     truncated: false,
     scanGen: 0,
@@ -74,12 +73,11 @@
 
   let chipWrap = null;
   let chipBtn = null;
-  let unmountBtn = null;
   let atPopEl = null;
   let atMatches = [];
   let atIdx = 0;
   let atTrigger = null;
-  let atActionMode = null; // null | 'mount' | 'perm'
+  let atActionMode = null; // null | 'mount'
   let boundTa = null;
   let boundTaCleanup = null;
   let activeModalClose = null;
@@ -251,9 +249,6 @@
       }
       #__zero_root .zs-lf-at-action {
         color: var(--cli-cyan, #7dcfff);
-      }
-      #__zero_root .zs-lf-at-action.is-warn {
-        color: var(--cli-yellow, #e0af68);
       }
       .zs-lf-modal-backdrop {
         position: fixed;
@@ -897,10 +892,7 @@
       return { count: state.files.length, truncated: state.truncated, aborted: true };
     }
     collected.sort((a, b) => a.path.localeCompare(b.path, 'en'));
-    const nextMap = new Map();
-    for (const f of collected) nextMap.set(f.pathLow, f);
     state.files = collected;
-    state.fileMap = nextMap;
     state.truncated = truncated;
     syncChipUi();
     return { count: collected.length, truncated, aborted: false };
@@ -912,7 +904,6 @@
     state.rootName = String(handle?.name || 'workspace');
     state.permState = 'granted';
     state.files = [];
-    state.fileMap = new Map();
     state.truncated = false;
     syncChipUi();
   }
@@ -981,7 +972,6 @@
     state.rootName = '';
     state.permState = 'none';
     state.files = [];
-    state.fileMap = new Map();
     state.scanning = false;
     state.truncated = false;
     closeAtPop();
@@ -991,6 +981,13 @@
     syncChipUi();
     Z.io?.showToast?.('Local workspace unmounted');
     return true;
+  }
+
+  async function refreshIndexWithToast() {
+    const res = await indexDirectory(state.dirHandle);
+    if (!res.aborted) {
+      Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
+    }
   }
 
   function openFolderManagerModal() {
@@ -1037,10 +1034,7 @@
         variant: 'primary',
         onClick: async (close) => {
           close();
-          const res = await indexDirectory(state.dirHandle);
-          if (!res.aborted) {
-            Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
-          }
+          await refreshIndexWithToast();
         },
       });
     }
@@ -1147,33 +1141,6 @@
       return;
     }
 
-    if (state.permState !== 'granted') {
-      atMatches = [];
-      atIdx = 0;
-      atActionMode = 'perm';
-      const btn = h('button', {
-        type: 'button',
-        className: 'zs-lf-at-item is-active',
-        onMousedown: (e) => e.preventDefault(),
-        onClick: () => {
-          closeAtPop();
-          requestRootPermissionAndIndex();
-        },
-      },
-        h('span', { className: 'zs-lf-at-action is-warn', textContent: `Grant read access to "${state.rootName}"...` }),
-        h('span', { className: 'zs-lf-at-dir', textContent: 'Tab / click' })
-      );
-      atPopEl.replaceChildren(
-        h('div', { className: 'zs-lf-at-head' },
-          h('span', { className: 'zs-lf-at-head-root', textContent: state.rootName }),
-          h('span', { textContent: `permission: ${state.permState}` })
-        ),
-        btn
-      );
-      atPopEl.classList.add('open');
-      return;
-    }
-
     atActionMode = null;
     atMatches = matchIndexedFiles(state.files, trig.query, MAX_SUGGEST_ITEMS, state.recentPaths);
     if (atIdx >= atMatches.length) atIdx = 0;
@@ -1227,15 +1194,13 @@
       closeAtPop();
       return true;
     }
-    if (atActionMode === 'mount' || atActionMode === 'perm') {
-      // Only Tab (or explicit click) triggers mount/re-grant so Enter still sends normal @mentions
+    if (atActionMode === 'mount') {
+      // Only Tab (or explicit click) triggers mount so Enter still sends normal @mentions
       if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        const mode = atActionMode;
         closeAtPop();
-        if (mode === 'mount') mountFolderInteractive();
-        else requestRootPermissionAndIndex();
+        mountFolderInteractive();
         return true;
       }
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -1349,13 +1314,14 @@
     };
   }
 
-  function promptPermissionOrMountGate({ mode, refs, signal }) {
+  function openAbortableModal(signal, buildOpts) {
     return new Promise((resolve) => {
       if (signal?.aborted) {
         resolve('cancel');
         return;
       }
       let settled = false;
+      let closeFn = null;
       const done = (val) => {
         if (settled) return;
         settled = true;
@@ -1367,7 +1333,16 @@
         done('cancel');
       };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const opts = buildOpts(done);
+      closeFn = openModal({
+        ...opts,
+        onDismiss: () => done('cancel'),
+      });
+    });
+  }
 
+  function promptPermissionOrMountGate({ mode, refs, signal }) {
+    return openAbortableModal(signal, (done) => {
       const previewRefs = refs.slice(0, 8).map((p) => h('div', { className: 'zs-lf-file-row' },
         h('span', { className: 'zs-lf-file-path', textContent: `@${p}` })
       ));
@@ -1387,32 +1362,34 @@
           ? 'Browser read permission is denied for this folder. Re-select the folder (or allow it in browser site settings) to attach live contents.'
           : 'Browser read permission expired. Click once below to re-grant read-only access and send with fresh disk contents.');
 
+      const onPickFolder = (close) => {
+        const genBefore = state.mountGen;
+        let p;
+        try {
+          p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
+        } catch (err) {
+          if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
+          close();
+          done('cancel');
+          return;
+        }
+        close();
+        p.then((handle) => {
+          if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
+          applyMountedHandle(handle);
+          done('proceed');
+        }).catch((err) => {
+          if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
+          done('cancel');
+        });
+      };
+
       const actions = [];
       if (isMount) {
         actions.push({
           label: 'Mount Folder & Send',
           variant: 'primary',
-          onClick: (close) => {
-            const genBefore = state.mountGen;
-            let p;
-            try {
-              p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
-            } catch (err) {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              close();
-              done('cancel');
-              return;
-            }
-            close();
-            p.then((handle) => {
-              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
-              applyMountedHandle(handle);
-              done('proceed');
-            }).catch((err) => {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              done('cancel');
-            });
-          },
+          onClick: onPickFolder,
         });
       } else {
         if (!isDenied) {
@@ -1454,27 +1431,7 @@
         actions.push({
           label: 'Pick Folder Again',
           variant: isDenied ? 'primary' : undefined,
-          onClick: (close) => {
-            const genBefore = state.mountGen;
-            let p;
-            try {
-              p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
-            } catch (err) {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              close();
-              done('cancel');
-              return;
-            }
-            close();
-            p.then((handle) => {
-              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
-              applyMountedHandle(handle);
-              done('proceed');
-            }).catch((err) => {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              done('cancel');
-            });
-          },
+          onClick: onPickFolder,
         });
       }
       actions.push(
@@ -1494,43 +1451,25 @@
         }
       );
 
-      const closeFn = openModal({
+      return {
         title,
         bodyNodes: [
           h('div', { textContent: desc }),
           h('div', { className: 'zs-lf-file-list' }, ...previewRefs),
         ],
         actions,
-        onDismiss: () => done('cancel'),
-      });
+      };
     });
   }
 
   function promptAllSkippedModal({ skipped, signal }) {
-    return new Promise((resolve) => {
-      if (signal?.aborted) {
-        resolve('cancel');
-        return;
-      }
-      let settled = false;
-      const done = (val) => {
-        if (settled) return;
-        settled = true;
-        if (signal) signal.removeEventListener('abort', onAbort);
-        resolve(val);
-      };
-      const onAbort = () => {
-        try { closeFn?.(); } catch (_) {}
-        done('cancel');
-      };
-      if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
+    return openAbortableModal(signal, (done) => {
       const rows = skipped.map((s) => h('div', { className: 'zs-lf-file-row' },
         h('span', { className: 'zs-lf-file-path', textContent: s.path }),
         h('span', { className: 'zs-lf-file-reason', textContent: s.reason })
       ));
 
-      const closeFn = openModal({
+      return {
         title: 'No @file References Attached',
         bodyNodes: [
           h('div', { textContent: 'None of the referenced local files could be attached:' }),
@@ -1547,8 +1486,7 @@
             onClick: (close) => { close(); done('cancel'); },
           },
         ],
-        onDismiss: () => done('cancel'),
-      });
+      };
     });
   }
 
@@ -1729,7 +1667,7 @@
 
   function ensureChipMounted() {
     if (!isEnabled()) {
-      if (chipWrap) { chipWrap.remove(); chipWrap = null; chipBtn = null; unmountBtn = null; }
+      if (chipWrap) { chipWrap.remove(); chipWrap = null; chipBtn = null; }
       return;
     }
     const bar = Z.uiRefs?.composerBarEl;
@@ -1749,7 +1687,7 @@
         makeSvg(ICONS.folder || ICONS.file, 13),
         h('span', { className: 'zs-lf-chip-lbl', textContent: '@file' })
       );
-      unmountBtn = h('button', {
+      const unmountBtn = h('button', {
         type: 'button',
         className: 'zs-lf-unmount-btn',
         title: 'Unmount local folder',
@@ -1842,10 +1780,7 @@
           await requestRootPermissionAndIndex();
           return;
         }
-        const res = await indexDirectory(state.dirHandle);
-        if (!res.aborted) {
-          Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
-        }
+        await refreshIndexWithToast();
         return;
       }
       if (argLow === 'status') {

@@ -16557,7 +16557,7 @@
   const Z = window.__aisZero;
   if (!Z || !Z.registerModule('07a_workspace_controller', { name: 'Workspace Controller & Modals' })) return;
 
-  const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
+  const { h, makeSvg, ICONS, autoResize, uid } = Z.dom;
   let renamingFolderKey = null;
   let confirmingDeletePromptId = null;
   let confirmingDeleteSnippetId = null;
@@ -16626,49 +16626,6 @@
       pos = start + len;
     }
     if (pos < raw.length) frag.appendChild(document.createTextNode(raw.slice(pos)));
-    container.replaceChildren(frag);
-  }
-
-  function appendMarkedMultiline(container, fullText, query) {
-    const raw = String(fullText || '').replace(/\r\n/g, '\n').trim();
-    const q = String(query || '').trim();
-    if (!raw) {
-      container.textContent = '(empty)';
-      return;
-    }
-    if (!q) {
-      container.textContent = raw.length > 2800 ? raw.slice(0, 2800) + '...' : raw;
-      return;
-    }
-    const exact = Z.db?.store?.prefs?.chatSearchExact !== false;
-    const caseSensitive = Boolean(Z.db?.store?.prefs?.chatSearchCase);
-    const rx = Z.db?.buildSearchRegex?.(q, exact, caseSensitive) || null;
-    const allOccs = rx ? (Z.db?.collectRegexHitsInText?.(raw, rx) || []) : [];
-    const first = allOccs.length ? allOccs[0].start : -1;
-    if (first === -1) {
-      container.textContent = raw.length > 2800 ? raw.slice(0, 2800) + '...' : raw;
-      return;
-    }
-    // If match sits deep inside the text (> 220 chars), shift start so the hit line fits in 3 visible lines
-    let startOffset = 0;
-    if (first > 180) {
-      const prevNl = raw.lastIndexOf('\n', first - 1);
-      startOffset = prevNl >= 0 && first - prevNl < 140 ? prevNl + 1 : Math.max(0, first - 60);
-    }
-    const endOffset = Math.min(raw.length, startOffset + 2400);
-    const windowStr = raw.slice(startOffset, endOffset);
-    const winOccs = rx ? (Z.db?.collectRegexHitsInText?.(windowStr, rx) || []) : [];
-    const frag = document.createDocumentFragment();
-    if (startOffset > 0) frag.appendChild(document.createTextNode('...'));
-    let pos = 0;
-    for (let i = 0; i < winOccs.length; i++) {
-      const { start, len } = winOccs[i];
-      if (start < pos) continue;
-      if (start > pos) frag.appendChild(document.createTextNode(windowStr.slice(pos, start)));
-      frag.appendChild(h('mark', { textContent: windowStr.slice(start, start + len) }));
-      pos = start + len;
-    }
-    if (pos < windowStr.length) frag.appendChild(document.createTextNode(windowStr.slice(pos)));
     container.replaceChildren(frag);
   }
 
@@ -17327,10 +17284,6 @@
     }
   }
 
-  function syncRunSettingsUi() {
-    Z.uiRefs?.syncRunSettingsParams?.();
-  }
-
   function renderModelSelect() {
     if (!Z.uiRefs) return;
     const prefs = Z.db.store.prefs;
@@ -17345,17 +17298,9 @@
       title: m.id,
     })));
     sel.value = prefs.modelId;
-    const activeMeta = list.find(m => m.id === prefs.modelId) || list[0];
-    const displayModelName = activeMeta?.name || prefs.modelId.replace(/^models\//, '');
-    if (Z.uiRefs.modelCardTitleEl) Z.uiRefs.modelCardTitleEl.textContent = displayModelName;
-    if (Z.uiRefs.modelCardSubEl) Z.uiRefs.modelCardSubEl.textContent = activeMeta?.id || prefs.modelId;
-    const emptyHeading = Z.uiRefs.chatCol?.querySelector?.('.zs-empty-state h2');
-    if (emptyHeading && emptyHeading.textContent !== displayModelName && emptyHeading.textContent !== 'Loading studio...') {
-      emptyHeading.textContent = displayModelName;
-    }
     renderThinkingLevelSelect();
     syncToolsUi();
-    syncRunSettingsUi();
+    Z.uiRefs?.syncRunSettingsParams?.();
     Z.uiRefs?.syncCliFooter?.();
   }
 
@@ -17503,14 +17448,10 @@
     }
   }
 
-  function setupTreeItemDrag(rowEl, kind, item, getListBox, disableCheck = null) {
-    rowEl.draggable = !(disableCheck && disableCheck());
+  function setupTreeItemDrag(rowEl, kind, item, getListBox) {
+    rowEl.draggable = true;
     rowEl.addEventListener('dragstart', (e) => {
-      if (disableCheck && disableCheck()) {
-        e.preventDefault();
-        return;
-      }
-        closeMoveMenu();
+      closeMoveMenu();
       draggingTreeItem = { kind, id: item.id, fromFolderId: item.folderId || null };
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = 'move';
@@ -17582,7 +17523,7 @@
   }
 
 
-  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, hideRowQuickInMenu = false, onEdit = null }) {
+  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, onEdit = null }) {
     if (anchorEl && moveMenuTriggerEl === anchorEl && activeMoveMenuEl?.isConnected) {
       closeMoveMenu();
       return;
@@ -17946,9 +17887,6 @@
 
     return wrapEl;
   }
-
-  let prevRenderedChatsFilterKey = '';
-  let pendingRevealHitsChatId = null;
 
   function renderChatsList() {
     if (!Z.uiRefs) return;
@@ -18787,7 +18725,6 @@
     hasNativeShellContainer,
     appendMarkedSnippet,
     appendMarkedRegex,
-    appendMarkedMultiline,
     appendMarkedInline,
     findPromptMatch,
     captureSelectionBookmarkMeta,
@@ -18804,7 +18741,6 @@
     updateComposerButtons,
     renderThinkingLevelSelect,
     syncToolsUi,
-    syncRunSettingsUi,
     renderModelSelect,
     closeMoveMenu,
     createNewChatHelper,
@@ -39103,7 +39039,6 @@
     rootName: '',
     permState: 'none', // 'none' | 'prompt' | 'granted' | 'denied'
     files: [], // [{ path, name, parentDir, pathLow, nameLow }]
-    fileMap: new Map(), // pathLow -> entry
     scanning: false,
     truncated: false,
     scanGen: 0,
@@ -39113,12 +39048,11 @@
 
   let chipWrap = null;
   let chipBtn = null;
-  let unmountBtn = null;
   let atPopEl = null;
   let atMatches = [];
   let atIdx = 0;
   let atTrigger = null;
-  let atActionMode = null; // null | 'mount' | 'perm'
+  let atActionMode = null; // null | 'mount'
   let boundTa = null;
   let boundTaCleanup = null;
   let activeModalClose = null;
@@ -39290,9 +39224,6 @@
       }
       #__zero_root .zs-lf-at-action {
         color: var(--cli-cyan, #7dcfff);
-      }
-      #__zero_root .zs-lf-at-action.is-warn {
-        color: var(--cli-yellow, #e0af68);
       }
       .zs-lf-modal-backdrop {
         position: fixed;
@@ -39936,10 +39867,7 @@
       return { count: state.files.length, truncated: state.truncated, aborted: true };
     }
     collected.sort((a, b) => a.path.localeCompare(b.path, 'en'));
-    const nextMap = new Map();
-    for (const f of collected) nextMap.set(f.pathLow, f);
     state.files = collected;
-    state.fileMap = nextMap;
     state.truncated = truncated;
     syncChipUi();
     return { count: collected.length, truncated, aborted: false };
@@ -39951,7 +39879,6 @@
     state.rootName = String(handle?.name || 'workspace');
     state.permState = 'granted';
     state.files = [];
-    state.fileMap = new Map();
     state.truncated = false;
     syncChipUi();
   }
@@ -40020,7 +39947,6 @@
     state.rootName = '';
     state.permState = 'none';
     state.files = [];
-    state.fileMap = new Map();
     state.scanning = false;
     state.truncated = false;
     closeAtPop();
@@ -40030,6 +39956,13 @@
     syncChipUi();
     Z.io?.showToast?.('Local workspace unmounted');
     return true;
+  }
+
+  async function refreshIndexWithToast() {
+    const res = await indexDirectory(state.dirHandle);
+    if (!res.aborted) {
+      Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
+    }
   }
 
   function openFolderManagerModal() {
@@ -40076,10 +40009,7 @@
         variant: 'primary',
         onClick: async (close) => {
           close();
-          const res = await indexDirectory(state.dirHandle);
-          if (!res.aborted) {
-            Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
-          }
+          await refreshIndexWithToast();
         },
       });
     }
@@ -40186,33 +40116,6 @@
       return;
     }
 
-    if (state.permState !== 'granted') {
-      atMatches = [];
-      atIdx = 0;
-      atActionMode = 'perm';
-      const btn = h('button', {
-        type: 'button',
-        className: 'zs-lf-at-item is-active',
-        onMousedown: (e) => e.preventDefault(),
-        onClick: () => {
-          closeAtPop();
-          requestRootPermissionAndIndex();
-        },
-      },
-        h('span', { className: 'zs-lf-at-action is-warn', textContent: `Grant read access to "${state.rootName}"...` }),
-        h('span', { className: 'zs-lf-at-dir', textContent: 'Tab / click' })
-      );
-      atPopEl.replaceChildren(
-        h('div', { className: 'zs-lf-at-head' },
-          h('span', { className: 'zs-lf-at-head-root', textContent: state.rootName }),
-          h('span', { textContent: `permission: ${state.permState}` })
-        ),
-        btn
-      );
-      atPopEl.classList.add('open');
-      return;
-    }
-
     atActionMode = null;
     atMatches = matchIndexedFiles(state.files, trig.query, MAX_SUGGEST_ITEMS, state.recentPaths);
     if (atIdx >= atMatches.length) atIdx = 0;
@@ -40266,15 +40169,13 @@
       closeAtPop();
       return true;
     }
-    if (atActionMode === 'mount' || atActionMode === 'perm') {
-      // Only Tab (or explicit click) triggers mount/re-grant so Enter still sends normal @mentions
+    if (atActionMode === 'mount') {
+      // Only Tab (or explicit click) triggers mount so Enter still sends normal @mentions
       if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        const mode = atActionMode;
         closeAtPop();
-        if (mode === 'mount') mountFolderInteractive();
-        else requestRootPermissionAndIndex();
+        mountFolderInteractive();
         return true;
       }
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -40388,13 +40289,14 @@
     };
   }
 
-  function promptPermissionOrMountGate({ mode, refs, signal }) {
+  function openAbortableModal(signal, buildOpts) {
     return new Promise((resolve) => {
       if (signal?.aborted) {
         resolve('cancel');
         return;
       }
       let settled = false;
+      let closeFn = null;
       const done = (val) => {
         if (settled) return;
         settled = true;
@@ -40406,7 +40308,16 @@
         done('cancel');
       };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const opts = buildOpts(done);
+      closeFn = openModal({
+        ...opts,
+        onDismiss: () => done('cancel'),
+      });
+    });
+  }
 
+  function promptPermissionOrMountGate({ mode, refs, signal }) {
+    return openAbortableModal(signal, (done) => {
       const previewRefs = refs.slice(0, 8).map((p) => h('div', { className: 'zs-lf-file-row' },
         h('span', { className: 'zs-lf-file-path', textContent: `@${p}` })
       ));
@@ -40426,32 +40337,34 @@
           ? 'Browser read permission is denied for this folder. Re-select the folder (or allow it in browser site settings) to attach live contents.'
           : 'Browser read permission expired. Click once below to re-grant read-only access and send with fresh disk contents.');
 
+      const onPickFolder = (close) => {
+        const genBefore = state.mountGen;
+        let p;
+        try {
+          p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
+        } catch (err) {
+          if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
+          close();
+          done('cancel');
+          return;
+        }
+        close();
+        p.then((handle) => {
+          if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
+          applyMountedHandle(handle);
+          done('proceed');
+        }).catch((err) => {
+          if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
+          done('cancel');
+        });
+      };
+
       const actions = [];
       if (isMount) {
         actions.push({
           label: 'Mount Folder & Send',
           variant: 'primary',
-          onClick: (close) => {
-            const genBefore = state.mountGen;
-            let p;
-            try {
-              p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
-            } catch (err) {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              close();
-              done('cancel');
-              return;
-            }
-            close();
-            p.then((handle) => {
-              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
-              applyMountedHandle(handle);
-              done('proceed');
-            }).catch((err) => {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              done('cancel');
-            });
-          },
+          onClick: onPickFolder,
         });
       } else {
         if (!isDenied) {
@@ -40493,27 +40406,7 @@
         actions.push({
           label: 'Pick Folder Again',
           variant: isDenied ? 'primary' : undefined,
-          onClick: (close) => {
-            const genBefore = state.mountGen;
-            let p;
-            try {
-              p = window.showDirectoryPicker({ id: 'reremake-local-files', mode: 'read' });
-            } catch (err) {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              close();
-              done('cancel');
-              return;
-            }
-            close();
-            p.then((handle) => {
-              if (!handle || !isEnabled() || state.mountGen !== genBefore || signal?.aborted) { done('cancel'); return; }
-              applyMountedHandle(handle);
-              done('proceed');
-            }).catch((err) => {
-              if (err?.name !== 'AbortError') Z.io?.showToast?.(`Could not mount folder: ${err?.message || err}`);
-              done('cancel');
-            });
-          },
+          onClick: onPickFolder,
         });
       }
       actions.push(
@@ -40533,43 +40426,25 @@
         }
       );
 
-      const closeFn = openModal({
+      return {
         title,
         bodyNodes: [
           h('div', { textContent: desc }),
           h('div', { className: 'zs-lf-file-list' }, ...previewRefs),
         ],
         actions,
-        onDismiss: () => done('cancel'),
-      });
+      };
     });
   }
 
   function promptAllSkippedModal({ skipped, signal }) {
-    return new Promise((resolve) => {
-      if (signal?.aborted) {
-        resolve('cancel');
-        return;
-      }
-      let settled = false;
-      const done = (val) => {
-        if (settled) return;
-        settled = true;
-        if (signal) signal.removeEventListener('abort', onAbort);
-        resolve(val);
-      };
-      const onAbort = () => {
-        try { closeFn?.(); } catch (_) {}
-        done('cancel');
-      };
-      if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
+    return openAbortableModal(signal, (done) => {
       const rows = skipped.map((s) => h('div', { className: 'zs-lf-file-row' },
         h('span', { className: 'zs-lf-file-path', textContent: s.path }),
         h('span', { className: 'zs-lf-file-reason', textContent: s.reason })
       ));
 
-      const closeFn = openModal({
+      return {
         title: 'No @file References Attached',
         bodyNodes: [
           h('div', { textContent: 'None of the referenced local files could be attached:' }),
@@ -40586,8 +40461,7 @@
             onClick: (close) => { close(); done('cancel'); },
           },
         ],
-        onDismiss: () => done('cancel'),
-      });
+      };
     });
   }
 
@@ -40768,7 +40642,7 @@
 
   function ensureChipMounted() {
     if (!isEnabled()) {
-      if (chipWrap) { chipWrap.remove(); chipWrap = null; chipBtn = null; unmountBtn = null; }
+      if (chipWrap) { chipWrap.remove(); chipWrap = null; chipBtn = null; }
       return;
     }
     const bar = Z.uiRefs?.composerBarEl;
@@ -40788,7 +40662,7 @@
         makeSvg(ICONS.folder || ICONS.file, 13),
         h('span', { className: 'zs-lf-chip-lbl', textContent: '@file' })
       );
-      unmountBtn = h('button', {
+      const unmountBtn = h('button', {
         type: 'button',
         className: 'zs-lf-unmount-btn',
         title: 'Unmount local folder',
@@ -40881,10 +40755,7 @@
           await requestRootPermissionAndIndex();
           return;
         }
-        const res = await indexDirectory(state.dirHandle);
-        if (!res.aborted) {
-          Z.io?.showToast?.(`Refreshed "${state.rootName}" (${res.count} text files)`);
-        }
+        await refreshIndexWithToast();
         return;
       }
       if (argLow === 'status') {

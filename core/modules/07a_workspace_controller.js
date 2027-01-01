@@ -7,7 +7,7 @@
   const Z = window.__aisZero;
   if (!Z || !Z.registerModule('07a_workspace_controller', { name: 'Workspace Controller & Modals' })) return;
 
-  const { h, makeSvg, ICONS, autoResize, uid, fmtTime } = Z.dom;
+  const { h, makeSvg, ICONS, autoResize, uid } = Z.dom;
   let renamingFolderKey = null;
   let confirmingDeletePromptId = null;
   let confirmingDeleteSnippetId = null;
@@ -76,49 +76,6 @@
       pos = start + len;
     }
     if (pos < raw.length) frag.appendChild(document.createTextNode(raw.slice(pos)));
-    container.replaceChildren(frag);
-  }
-
-  function appendMarkedMultiline(container, fullText, query) {
-    const raw = String(fullText || '').replace(/\r\n/g, '\n').trim();
-    const q = String(query || '').trim();
-    if (!raw) {
-      container.textContent = '(empty)';
-      return;
-    }
-    if (!q) {
-      container.textContent = raw.length > 2800 ? raw.slice(0, 2800) + '...' : raw;
-      return;
-    }
-    const exact = Z.db?.store?.prefs?.chatSearchExact !== false;
-    const caseSensitive = Boolean(Z.db?.store?.prefs?.chatSearchCase);
-    const rx = Z.db?.buildSearchRegex?.(q, exact, caseSensitive) || null;
-    const allOccs = rx ? (Z.db?.collectRegexHitsInText?.(raw, rx) || []) : [];
-    const first = allOccs.length ? allOccs[0].start : -1;
-    if (first === -1) {
-      container.textContent = raw.length > 2800 ? raw.slice(0, 2800) + '...' : raw;
-      return;
-    }
-    // If match sits deep inside the text (> 220 chars), shift start so the hit line fits in 3 visible lines
-    let startOffset = 0;
-    if (first > 180) {
-      const prevNl = raw.lastIndexOf('\n', first - 1);
-      startOffset = prevNl >= 0 && first - prevNl < 140 ? prevNl + 1 : Math.max(0, first - 60);
-    }
-    const endOffset = Math.min(raw.length, startOffset + 2400);
-    const windowStr = raw.slice(startOffset, endOffset);
-    const winOccs = rx ? (Z.db?.collectRegexHitsInText?.(windowStr, rx) || []) : [];
-    const frag = document.createDocumentFragment();
-    if (startOffset > 0) frag.appendChild(document.createTextNode('...'));
-    let pos = 0;
-    for (let i = 0; i < winOccs.length; i++) {
-      const { start, len } = winOccs[i];
-      if (start < pos) continue;
-      if (start > pos) frag.appendChild(document.createTextNode(windowStr.slice(pos, start)));
-      frag.appendChild(h('mark', { textContent: windowStr.slice(start, start + len) }));
-      pos = start + len;
-    }
-    if (pos < windowStr.length) frag.appendChild(document.createTextNode(windowStr.slice(pos)));
     container.replaceChildren(frag);
   }
 
@@ -777,10 +734,6 @@
     }
   }
 
-  function syncRunSettingsUi() {
-    Z.uiRefs?.syncRunSettingsParams?.();
-  }
-
   function renderModelSelect() {
     if (!Z.uiRefs) return;
     const prefs = Z.db.store.prefs;
@@ -795,17 +748,9 @@
       title: m.id,
     })));
     sel.value = prefs.modelId;
-    const activeMeta = list.find(m => m.id === prefs.modelId) || list[0];
-    const displayModelName = activeMeta?.name || prefs.modelId.replace(/^models\//, '');
-    if (Z.uiRefs.modelCardTitleEl) Z.uiRefs.modelCardTitleEl.textContent = displayModelName;
-    if (Z.uiRefs.modelCardSubEl) Z.uiRefs.modelCardSubEl.textContent = activeMeta?.id || prefs.modelId;
-    const emptyHeading = Z.uiRefs.chatCol?.querySelector?.('.zs-empty-state h2');
-    if (emptyHeading && emptyHeading.textContent !== displayModelName && emptyHeading.textContent !== 'Loading studio...') {
-      emptyHeading.textContent = displayModelName;
-    }
     renderThinkingLevelSelect();
     syncToolsUi();
-    syncRunSettingsUi();
+    Z.uiRefs?.syncRunSettingsParams?.();
     Z.uiRefs?.syncCliFooter?.();
   }
 
@@ -953,14 +898,10 @@
     }
   }
 
-  function setupTreeItemDrag(rowEl, kind, item, getListBox, disableCheck = null) {
-    rowEl.draggable = !(disableCheck && disableCheck());
+  function setupTreeItemDrag(rowEl, kind, item, getListBox) {
+    rowEl.draggable = true;
     rowEl.addEventListener('dragstart', (e) => {
-      if (disableCheck && disableCheck()) {
-        e.preventDefault();
-        return;
-      }
-        closeMoveMenu();
+      closeMoveMenu();
       draggingTreeItem = { kind, id: item.id, fromFolderId: item.folderId || null };
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = 'move';
@@ -1032,7 +973,7 @@
   }
 
 
-  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, hideRowQuickInMenu = false, onEdit = null }) {
+  function openTreeActionMenu({ kind, item = null, folder = null, anchorEl = null, x = null, y = null, isContext = false, onEdit = null }) {
     if (anchorEl && moveMenuTriggerEl === anchorEl && activeMoveMenuEl?.isConnected) {
       closeMoveMenu();
       return;
@@ -1396,9 +1337,6 @@
 
     return wrapEl;
   }
-
-  let prevRenderedChatsFilterKey = '';
-  let pendingRevealHitsChatId = null;
 
   function renderChatsList() {
     if (!Z.uiRefs) return;
@@ -2237,7 +2175,6 @@
     hasNativeShellContainer,
     appendMarkedSnippet,
     appendMarkedRegex,
-    appendMarkedMultiline,
     appendMarkedInline,
     findPromptMatch,
     captureSelectionBookmarkMeta,
@@ -2254,7 +2191,6 @@
     updateComposerButtons,
     renderThinkingLevelSelect,
     syncToolsUi,
-    syncRunSettingsUi,
     renderModelSelect,
     closeMoveMenu,
     createNewChatHelper,
