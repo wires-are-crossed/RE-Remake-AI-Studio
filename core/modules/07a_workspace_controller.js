@@ -882,9 +882,12 @@
       : ((store.prefs.persistLastSystemPrompt !== false && store.prefs.lastSystemPromptId && store.prompts.some(p => p && p.id === store.prefs.lastSystemPromptId))
         ? store.prefs.lastSystemPromptId
         : null);
+    let chatNum = store.chats.length + 1;
+    const existingTitles = new Set((store.chats || []).map((x) => x?.title));
+    while (existingTitles.has(`Chat ${chatNum}`)) chatNum++;
     const chatObj = {
       id: newId,
-      title: `Chat ${store.chats.length + 1}`,
+      title: `Chat ${chatNum}`,
       sortOrder: now,
       updatedAt: now,
       messageCount: 0,
@@ -1829,7 +1832,7 @@
           h('span', { className: 'cli-neo-dom', textContent: 'google-ai-studio' })
         ),
         h('div', { className: 'cli-neo-rule', textContent: '------------------------' }),
-        specRow('App', 'RE-Remake v0.4.0-personal.2', 'is-cyan'),
+        specRow('App', `RE-Remake v${Z.version || '0.4.0-personal.3'}`, 'is-cyan'),
         specRow('Model', activeModelName),
         specRow('Thinking', thinkLabel, '', { 'data-think-tier': thinkTier }),
         specRow('System', activeSys?.title || 'None', activeSys?.title ? 'is-cyan' : 'is-muted'),

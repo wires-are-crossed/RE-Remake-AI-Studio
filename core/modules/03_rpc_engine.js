@@ -1295,12 +1295,16 @@
     return out;
   }
 
+  let directCountTokensProbeP = null;
+  let directCountTokensProbedOk = false;
+
   function recordApiKeyCandidate(key) {
     const val = typeof key === 'string' ? key.trim() : '';
     if (!val || state.sniffedApiKeys.includes(val)) return;
     state.sniffedApiKeys.push(val);
     if (!state.directCountTokensBadKeys.has(val)) {
       state.directCountTokensDisabled = false;
+      directCountTokensProbedOk = false;
     }
   }
 
@@ -4634,67 +4638,98 @@
 
   async function countTokensDirectRest(chunkStr, role, modelId) {
     if (state.directCountTokensDisabled) return null;
-    const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
-      ? window.fetch
-      : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
-    if (!fetchFn) return null;
-    const authHeader = await computeSapisidHash();
-    const allApiKeys = getApiKeyCandidates();
-    if (!authHeader || !allApiKeys.length) return null;
-    const apiKeys = allApiKeys.filter((k) => !state.directCountTokensBadKeys.has(k));
-    if (!apiKeys.length) {
-      state.directCountTokensDisabled = true;
-      return null;
+    if (!directCountTokensProbedOk && directCountTokensProbeP) {
+      const probeRes = await directCountTokensProbeP;
+      if (probeRes?.err) throw probeRes.err;
+      if (state.directCountTokensDisabled) return null;
+      if (!probeRes?.ok) return null;
     }
 
-    const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
-    const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
-    let attempted = 0;
-    let authFailures = 0;
+    const runOnce = async () => {
+      if (state.directCountTokensDisabled) return null;
+      const fetchFn = (typeof window !== 'undefined' && typeof window.fetch === 'function')
+        ? window.fetch
+        : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+      if (!fetchFn) return null;
+      const authHeader = await computeSapisidHash();
+      const allApiKeys = getApiKeyCandidates();
+      if (!authHeader || !allApiKeys.length) return null;
+      const apiKeys = allApiKeys.filter((k) => !state.directCountTokensBadKeys.has(k));
+      if (!apiKeys.length) {
+        state.directCountTokensDisabled = true;
+        return null;
+      }
 
-    for (const apiKey of apiKeys) {
-      attempted++;
-      let res;
-      try {
-        res = await fetchFn(url, {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json+protobuf',
-            'X-Goog-Api-Key': apiKey,
-            'Authorization': authHeader,
-          },
-          body,
-        });
-      } catch (_) {
-        continue;
-      }
-      if (!res) continue;
-      if (res.status === 401 || res.status === 403) {
-        authFailures++;
-        state.directCountTokensBadKeys.add(apiKey);
-        continue;
-      }
-      if (res.status === 429) {
-        const e = new Error('RATE_LIMIT_429');
-        e.isRateLimit = true;
-        throw e;
-      }
-      if (!res.ok) continue;
-      try {
-        const rawText = await res.text();
-        const parsed = parseJsonWireRaw(rawText);
-        const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
-        if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
-          const num = Number(val);
-          if (Number.isFinite(num) && num > 0) return Math.round(num);
+      const url = normalizeBaseUrl(state.baseUrl) + '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/CountTokens';
+      const body = JSON.stringify([modelId, [[[[null, chunkStr]], role === 'model' ? 'model' : 'user']]]);
+      let attempted = 0;
+      let authFailures = 0;
+
+      for (const apiKey of apiKeys) {
+        attempted++;
+        let res;
+        try {
+          res = await fetchFn(url, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json+protobuf',
+              'X-Goog-Api-Key': apiKey,
+              'Authorization': authHeader,
+            },
+            body,
+          });
+        } catch (_) {
+          continue;
         }
-      } catch (_) {}
+        if (!res) continue;
+        if (res.status === 401 || res.status === 403) {
+          authFailures++;
+          state.directCountTokensBadKeys.add(apiKey);
+          continue;
+        }
+        if (res.status === 429) {
+          const e = new Error('RATE_LIMIT_429');
+          e.isRateLimit = true;
+          throw e;
+        }
+        if (!res.ok) continue;
+        try {
+          const rawText = await res.text();
+          const parsed = parseJsonWireRaw(rawText);
+          const val = Array.isArray(parsed) ? parsed[0] : parsed?.totalTokens;
+          if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && !Array.isArray(val)) {
+            const num = Number(val);
+            if (Number.isFinite(num) && num > 0) return Math.round(num);
+          }
+        } catch (_) {}
+      }
+      if (attempted > 0 && authFailures === attempted) {
+        const remaining = getApiKeyCandidates().filter((k) => !state.directCountTokensBadKeys.has(k));
+        if (!remaining.length) state.directCountTokensDisabled = true;
+      }
+      return null;
+    };
+
+    if (!directCountTokensProbedOk && !directCountTokensProbeP) {
+      const p = runOnce().then(
+        (val) => ({ ok: val !== null, val, err: null }),
+        (err) => ({ ok: false, val: null, err })
+      );
+      directCountTokensProbeP = p;
+      let probeRes;
+      try {
+        probeRes = await p;
+      } finally {
+        if (directCountTokensProbeP === p) directCountTokensProbeP = null;
+      }
+      if (probeRes.err) throw probeRes.err;
+      if (probeRes.val !== null) directCountTokensProbedOk = true;
+      return probeRes.val;
     }
-    if (attempted > 0 && authFailures === attempted) {
-      state.directCountTokensDisabled = true;
-    }
-    return null;
+    const res = await runOnce();
+    if (res !== null) directCountTokensProbedOk = true;
+    return res;
   }
 
   async function countTokensExact(text, role = 'user', modelId = null) {

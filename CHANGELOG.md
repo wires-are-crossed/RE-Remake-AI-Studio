@@ -4,6 +4,22 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
 
 ---
 
+## [0.4.0-personal.3] - 2027-01-01 *(personal branch)*
+
+### Added
+- **`/rename <title>` Slash Command (`core/modules/07d_cli_shell_ui.js`, `docs/COMMANDS.md`)**: Rename the active session directly from the composer while preserving internal multi-word spaces (trims edges, normalizes tabs/newlines, caps at 120 Unicode code points). Empty `/rename` focuses the header title input with a usage toast; clicking `/rename` in slash autocomplete prefills `/rename `; clicking the Send button also executes slash commands.
+- **Lightweight `Copy Diagnostics` (`core/modules/00_core.js`, `core/modules/07d_cli_shell_ui.js`)**: Added `window.__aisZero.getDiagnostics()` (pure read-only 5-block JSON snapshot: `meta`, `rpcHooks`, `rpcState`, `runConfig`, `sessionStats`, with zero ring buffers, zero timers, zero `/diag` command, and strict redaction of secrets, tokens, emails, cookies, Drive URLs, upload filenames, and local paths) plus a single `Copy Diagnostics` button inside `Settings -> Data & Storage` with 1.2s `Copied` feedback.
+
+### Fixed
+- **`Sessions` Tab Active Focus Sync (`core/modules/07d_cli_shell_ui.js`)**: Synced `sessionsSelectedIdx` to the active chat whenever entering `Sessions` or changing the active chat (including after `/new` and page reload), scrolling the selected row into view.
+- **Empty 0-Message Session Accumulation (`core/modules/07d_cli_shell_ui.js`, `core/modules/07a_workspace_controller.js`)**: Routed interactive new-session actions (`/new`, `+ New`, `n`) and `ensureFreshSessionOnEnter()` through a serialized single-flight `startFreshSession()` that reuses an existing clean empty session and prunes duplicate clean empty sessions while preserving named, pinned, foldered, Drive-linked, draft, attachment, and cross-tab-locked chats; prevented colliding `Chat N` titles after deletions.
+- **`CountTokens` Initial Concurrent `403` Probe Storm (`core/modules/03_rpc_engine.js`)**: Added a single-flight probe guard around `countTokensDirectRest()` (with `RATE_LIMIT_429` propagation to concurrent waiters and fresh-key re-check before disabling) to cut the initial concurrent 403 wave down to a single pass.
+
+### Changed
+- **Version Bump (`core/header.js`, `core/modules/00_core.js`, `core/modules/07a_workspace_controller.js`)**: Bumped `@version` and `Z.version` / Neofetch `App:` label to `0.4.0-personal.3`.
+
+---
+
 ## [0.4.0-personal.2] - 2027-01-01 *(personal branch)*
 
 ### Changed

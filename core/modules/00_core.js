@@ -420,6 +420,7 @@
 
   const Z = {
     __coreReady: true,
+    version: '0.4.0-personal.3',
     uiRefs: null,
     uiState: {
       workspaceOpen: false,
@@ -648,6 +649,154 @@
       return turnPairAdapter;
     },
     turnPairAdapter: null,
+
+    getDiagnostics() {
+      const sanitizeDiagError = (raw) => String(raw || '')
+        .replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]')
+        .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+        .replace(/SAPISIDHASH\s+\S+/gi, 'SAPISIDHASH [REDACTED]')
+        .replace(/ya29\.[0-9A-Za-z._-]+/g, '[REDACTED]')
+        .replace(/((?:X-Goog-Api-Key|Authorization|Cookie|Set-Cookie)\s*:\s*)[^\r\n,;]+/gi, '$1[REDACTED]')
+        .replace(/((?:^|[\s?&;,])(?:api_?key|access_token|id_token|refresh_token|key|token|auth|SAPISID|HSID|SSID|SID|APISID|__Secure-\w+)=)[^\s&;,"']+/gi, '$1[REDACTED]')
+        .replace(/https?:\/\/drive\.google\.com\/[^\s"']+/gi, '[DRIVE_URL]')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL]')
+        .replace(/[A-Za-z]:\\[^\s"']+/g, '[PATH]')
+        .replace(/\/(?:Users|home)\/[^\s"']+/g, '[PATH]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240);
+
+      const sanitizeStatusText = (raw) => String(raw || '')
+        .replace(/^Uploading .+ to Drive\.\.\.$/i, 'Uploading attachment to Drive...')
+        .slice(0, 120);
+
+      const rs = Z.rpc?.state || null;
+      const store = Z.db?.store || null;
+      const prefs = store?.prefs || null;
+      let accountSlot = '/u/0/';
+      try {
+        const p = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+        const m = p.match(/^\/u\/(\d+)\b/);
+        if (m) accountSlot = `/u/${m[1]}/`;
+        else {
+          const u = String(rs?.accountInfo?.uIndex || '0').replace(/\D/g, '') || '0';
+          accountSlot = `/u/${u}/`;
+        }
+      } catch (_) {}
+
+      let chromeMajor = null;
+      try {
+        const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+        const m = ua.match(/Chrom(?:e|ium)\/(\d+)/i);
+        if (m) chromeMajor = Number(m[1]);
+      } catch (_) {}
+
+      const extKeySet = new Set([
+        ...Object.keys(FEATURE_TOGGLE_DEFAULTS),
+        ...settingsExtensions.map((e) => e.key),
+      ]);
+      const enabledExtensions = Array.from(extKeySet).filter((k) => {
+        try { return Z.isFeatureEnabled(k) === true; } catch (_) { return false; }
+      });
+
+      const msgs = Z.db?.getActiveMessages?.() || [];
+      let activeTurns = 0;
+      let hiddenTurns = 0;
+      let lockedTurns = 0;
+      let summaryTurns = 0;
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (!m) continue;
+        if (m.hidden) hiddenTurns++;
+        else activeTurns++;
+        if (m.shielded) lockedTurns++;
+        if (m.isCompactSummary) summaryTurns++;
+      }
+
+      let currentTokens = null;
+      let currentTokensExact = false;
+      try {
+        if (typeof Z.tokens?.computeHeaderSummary === 'function') {
+          const hs = Z.tokens.computeHeaderSummary();
+          if (hs && typeof hs.totalSent === 'number') {
+            currentTokens = hs.totalSent;
+            currentTokensExact = Boolean(hs.exactAll);
+          }
+        } else if (typeof Z.tokens?.getChatListTokenInfo === 'function') {
+          const ti = Z.tokens.getChatListTokenInfo(Z.db?.getActiveChat?.());
+          if (ti && typeof ti.tokens === 'number') {
+            currentTokens = ti.tokens;
+            currentTokensExact = Boolean(ti.exact);
+          }
+        }
+      } catch (_) {}
+
+      const lastHttp = rs?._lastRpcHttpError || null;
+      const httpErrSummary = lastHttp
+        ? [lastHttp.status, lastHttp.endpoint, lastHttp.parsed?.message].filter(Boolean).join(' ')
+        : '';
+      const rawErr = rs?.errorText || httpErrSummary || '';
+      return {
+        meta: {
+          version: Z.version,
+          modules: Z.list().map((m) => m.id),
+          enabledExtensions,
+          accountSlot,
+          chromeMajor,
+          viewport: {
+            width: typeof window !== 'undefined' ? (Number(window.innerWidth) || 0) : 0,
+            height: typeof window !== 'undefined' ? (Number(window.innerHeight) || 0) : 0,
+          },
+        },
+        rpcHooks: {
+          ey: Boolean(rs?.ey),
+          aa: Boolean(rs?.aa),
+          fy: Boolean(rs?.fyCls),
+          liveFy: Boolean(rs?.liveFy),
+          reqCls: Boolean(rs?.reqCls),
+          waaTokenFn: Boolean(rs?.waaTokenFn),
+          zaFn: Boolean(rs?.zaFn),
+          listModelsFn: Boolean(rs?.listModelsFn),
+          gmDescFallback: Boolean(rs?.gmDesc),
+          countTokensFn: Boolean(rs?.countTokensFn),
+          genAccessTokenFn: Boolean(rs?.genAccessTokenFn),
+        },
+        rpcState: {
+          modelsCount: Array.isArray(rs?.models) ? rs.models.length : 0,
+          modelsFetched: Boolean(rs?.modelsFetched),
+          waaReady: Boolean(rs?.waaReady),
+          waaConfirmedWarm: Boolean(rs?.waaConfirmedWarm),
+          lastWaaTokenLen: Number(rs?.lastWaaTokenLen) || 0,
+          directCountTokensDisabled: Boolean(rs?.directCountTokensDisabled),
+          statusTone: String(rs?.statusTone || ''),
+          statusText: sanitizeStatusText(rs?.statusText || ''),
+          lastError: sanitizeDiagError(rawErr),
+        },
+        runConfig: {
+          modelId: String(prefs?.modelId || ''),
+          modelMetaFound: Boolean(prefs?.modelId && Z.rpc?.getModelMeta?.(prefs.modelId)),
+          thinkingLevel: prefs?.modelId ? (Z.rpc?.getEffectiveThinkingLevel?.(prefs.modelId) ?? null) : null,
+          temp: prefs?.temperature ?? null,
+          topP: prefs?.topP ?? null,
+          maxOut: prefs?.maxOutputTokens ?? null,
+          tools: {
+            search: Boolean(prefs?.useGoogleSearch),
+            url: Boolean(prefs?.useUrlContext),
+            code: Boolean(prefs?.useCodeExecution),
+          },
+        },
+        sessionStats: {
+          activeTurns,
+          hiddenTurns,
+          lockedTurns,
+          summaryTurns,
+          currentTokens,
+          currentTokensExact,
+          localChatsCount: Array.isArray(store?.chats) ? store.chats.length : 0,
+          promptsCount: Array.isArray(store?.prompts) ? store.prompts.length : 0,
+        },
+      };
+    },
 
     confirm(opts = {}) {
       const {

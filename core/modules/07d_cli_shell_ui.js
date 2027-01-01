@@ -70,6 +70,7 @@
 
   const SLASH_COMMANDS = [
     { cmd: '/new', arg: '', desc: 'Start a new local session' },
+    { cmd: '/rename', arg: '<title>', desc: 'Rename active session' },
     { cmd: '/sessions', arg: '[all|local|linked|drive|pinned]', desc: 'Open Sessions tab with optional source filter' },
     { cmd: '/model', arg: '[query]', desc: 'Open model picker or switch by name/ID substring' },
     { cmd: '/think', arg: '[off|min|low|med|high|xhigh]', desc: 'Set thinking level for the active model' },
@@ -83,6 +84,8 @@
     { cmd: '/exit', arg: '', desc: 'Return to native Google AI Studio', aliases: ['/ais'] },
     { cmd: '/help', arg: '[command]', desc: 'Show commands & shortcuts (filter optional)', aliases: ['/?'] },
   ];
+
+  const NEEDS_ARG_PREFILL_CMDS = new Set(['/temp', '/think', '/rename']);
 
   function getAllSlashCommands() {
     const ext = Z.getSlashCommands?.() || [];
@@ -909,7 +912,7 @@
           composerTa.value = '';
           saveActiveDraft('', true);
           closeSlashPop();
-          if (it.arg && (it.cmd === '/temp' || it.cmd === '/think')) {
+          if (it.arg && NEEDS_ARG_PREFILL_CMDS.has(it.cmd)) {
             composerTa.value = `${it.cmd} `;
             composerTa.focus?.();
             return;
@@ -960,7 +963,7 @@
           label: `${c.cmd}${c.arg ? ' ' + c.arg : ''}`,
           sub: c.aliases?.length ? `${c.desc} (alias: ${c.aliases.join(', ')})` : c.desc,
           run: () => {
-            if (c.arg && (c.cmd === '/temp' || c.cmd === '/think')) {
+            if (c.arg && NEEDS_ARG_PREFILL_CMDS.has(c.cmd)) {
               composerTa.value = `${c.cmd} `;
               switchTab('current');
               composerTa.focus?.();
@@ -990,7 +993,19 @@
       if (!isFeatEnabled('enableCommandPalette')) return;
       const items = [
         ...CLI_TABS.map((t) => ({ label: `Tab: ${CLI_TAB_LABELS[t]}`, sub: `Alt+${CLI_TABS.indexOf(t) + 1}`, run: () => switchTab(t) })),
-        ...getAllSlashCommands().map((c) => ({ label: c.cmd, sub: c.desc, run: () => runSlashCommand(c.cmd) })),
+        ...getAllSlashCommands().map((c) => ({
+          label: c.cmd,
+          sub: c.desc,
+          run: () => {
+            if (c.arg && NEEDS_ARG_PREFILL_CMDS.has(c.cmd)) {
+              composerTa.value = `${c.cmd} `;
+              switchTab('current');
+              composerTa.focus?.();
+            } else {
+              runSlashCommand(c.cmd);
+            }
+          },
+        })),
         ...(store.chats || []).slice(0, 12).map((c) => ({
           label: `Session: ${c.title || 'Untitled'}`,
           sub: formatRelativeTime(c.updatedAt),
@@ -1011,15 +1026,38 @@
       preCommandsDraft = null;
       const line = String(rawLine || '').trim();
       if (!line.startsWith('/')) return false;
-      const parts = line.split(/\s+/);
-      const cmd = parts[0].toLowerCase();
-      const arg = parts.slice(1).join(' ').trim();
+      const firstWs = line.search(/\s/);
+      const cmd = (firstWs >= 0 ? line.slice(0, firstWs) : line).toLowerCase();
+      const rawArg = firstWs >= 0 ? line.slice(firstWs + 1) : '';
+      const arg = rawArg.replace(/[\r\n\t]+/g, ' ').trim();
       const argLow = arg.toLowerCase();
 
       if (cmd === '/new') {
-        await createNewChatHelper(null);
+        const res = await startFreshSession();
         switchTab('current');
-        Z.io?.showToast?.('Started new session');
+        Z.io?.showToast?.(res?.reused === 'active' ? 'Already in a fresh empty session' : 'Started new session');
+        return true;
+      }
+      if (cmd === '/rename') {
+        const c = Z.db.getActiveChat?.();
+        if (!c) return true;
+        const nextTitle = Array.from(arg).slice(0, 120).join('').trim();
+        if (!nextTitle) {
+          switchTab('current');
+          titleInput.focus?.();
+          titleInput.select?.();
+          Z.io?.showToast?.('Usage: /rename <new title>');
+          return true;
+        }
+        if (nextTitle !== c.title) {
+          c.title = nextTitle;
+          c.updatedAt = Date.now();
+          await Z.db.markChatDirty(c.id, true);
+          renderChatsList();
+        }
+        titleInput.value = nextTitle;
+        syncTopTitleUi();
+        Z.io?.showToast?.(`Renamed to "${nextTitle}"`);
         return true;
       }
       if (cmd === '/sessions') {
@@ -1270,8 +1308,8 @@
             composerTa.value = '';
             saveActiveDraft('', true);
             closeSlashPop();
-            if (raw.includes(' ') || raw === chosen.cmd) runSlashCommand(raw);
-            else if (chosen.arg && (chosen.cmd === '/temp' || chosen.cmd === '/think')) {
+            if (/\s/.test(raw) || raw === chosen.cmd) runSlashCommand(raw);
+            else if (chosen.arg && NEEDS_ARG_PREFILL_CMDS.has(chosen.cmd)) {
               composerTa.value = `${chosen.cmd} `;
               composerTa.focus?.();
             } else {
@@ -1281,28 +1319,30 @@
           }
         }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-          const val = String(composerTa.value || '');
-          if (val.startsWith('//')) {
-            e.preventDefault();
-            composerTa.value = val.slice(1);
-            saveActiveDraft(composerTa.value, true);
-            Z.rpc?.runGeneration?.(null);
-            return;
-          }
-          if (/^\/([a-z]|\?)/i.test(val.trim())) {
-            e.preventDefault();
-            const cmdLine = val.trim();
-            composerTa.value = '';
-            saveActiveDraft('', true);
-            closeSlashPop();
-            runSlashCommand(cmdLine);
-            return;
-          }
           e.preventDefault();
-          Z.rpc?.runGeneration?.(null);
+          submitComposerInput();
         }
       },
     });
+
+    const submitComposerInput = () => {
+      const val = String(composerTa.value || '');
+      if (val.startsWith('//')) {
+        composerTa.value = val.slice(1);
+        saveActiveDraft(composerTa.value, true);
+        Z.rpc?.runGeneration?.(null);
+        return;
+      }
+      if (/^\/([a-z]|\?)/i.test(val.trim())) {
+        const cmdLine = val.trim();
+        composerTa.value = '';
+        saveActiveDraft('', true);
+        closeSlashPop();
+        runSlashCommand(cmdLine);
+        return;
+      }
+      Z.rpc?.runGeneration?.(null);
+    };
 
     let savedComposerSel = null;
     const captureComposerSelection = () => {
@@ -1463,7 +1503,7 @@
       type: 'button',
       className: 'zs-pill-btn primary',
       title: 'Run single response (Enter)',
-      onClick: () => Z.rpc?.runGeneration?.(null),
+      onClick: () => submitComposerInput(),
     }, makeSvg(ICONS.send, 14), 'Run');
     const stopBtn = h('button', {
       type: 'button',
@@ -1805,6 +1845,7 @@
     // ── Tab 2: Sessions ──
     let sessionsSource = Z.uiState.sessionsSource || 'all';
     let sessionsSelectedIdx = 0;
+    let lastSyncedActiveChatId = null;
     let sessionsQuery = '';
     let sessionsRenamingId = null;
     let driveRemoteItems = [];
@@ -1833,7 +1874,11 @@
       type: 'button',
       className: 'cli-btn primary',
       textContent: '+ New',
-      onClick: async () => { await createNewChatHelper(null); switchTab('current'); },
+      onClick: async () => {
+        const res = await startFreshSession();
+        switchTab('current');
+        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+      },
     });
     const sImportBtn = h('button', {
       type: 'button',
@@ -1873,13 +1918,13 @@
           e.preventDefault();
           if (sessionsVisibleRows.length) {
             sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length;
-            renderSessionsTable();
+            renderSessionsTable({ scrollIntoView: true });
           }
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           if (sessionsVisibleRows.length) {
             sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length;
-            renderSessionsTable();
+            renderSessionsTable({ scrollIntoView: true });
           }
         }
       },
@@ -1924,13 +1969,13 @@
       if (src === 'drive' && !driveRemoteLoadedOnce && !driveRemoteLoading) {
         loadDriveSessions(false);
       } else {
-        renderSessionsTable();
+        renderSessionsTable({ syncActive: true });
       }
     };
 
     const loadDriveSessions = async (force = false) => {
       if (driveRemoteLoading) return;
-      if (driveRemoteLoadedOnce && !force) { renderSessionsTable(); return; }
+      if (driveRemoteLoadedOnce && !force) { renderSessionsTable({ syncActive: true }); return; }
       if (!Z.rpc?.listDrivePromptFiles) {
         driveRemoteError = 'Google Drive API helper unavailable.';
         renderSessionsTable();
@@ -1946,7 +1991,7 @@
         driveRemoteError = String(err?.message || err);
       } finally {
         driveRemoteLoading = false;
-        renderSessionsTable();
+        renderSessionsTable(sessionsSource === 'drive' ? { syncActive: true } : undefined);
       }
     };
 
@@ -1962,7 +2007,11 @@
       }
     };
 
-    const renderSessionsTable = () => {
+    const renderSessionsTable = (opts = null) => {
+      const syncActive = Boolean(opts?.syncActive);
+      const activeId = store.prefs?.activeChatId || null;
+      const activeChanged = Boolean(activeId && activeId !== lastSyncedActiveChatId);
+      const scrollIntoView = Boolean(opts?.scrollIntoView || syncActive || activeChanged);
       const allChats = store.chats || [];
       const linkedCount = allChats.filter((c) => Boolean(c?.linkedDriveId)).length;
       const pinnedCount = allChats.filter((c) => Boolean(c?.starred)).length;
@@ -1999,6 +2048,16 @@
           sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No Drive prompts match filter.' : 'No AI Studio prompt files found on Google Drive.' }));
           return;
         }
+        if ((syncActive || activeChanged) && list.length) {
+          const activeChat = Z.db.getActiveChat?.();
+          if (activeChat?.linkedDriveId) {
+            const hit = list.findIndex((e) => e.item.id === activeChat.linkedDriveId);
+            if (hit >= 0) {
+              sessionsSelectedIdx = hit;
+              lastSyncedActiveChatId = activeId;
+            }
+          }
+        }
         if (sessionsSelectedIdx >= list.length) sessionsSelectedIdx = list.length - 1;
         if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
         const rows = list.map((ent, idx) => {
@@ -2026,6 +2085,7 @@
           );
         });
         sTableBody.replaceChildren(...rows);
+        if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
         return;
       }
 
@@ -2046,6 +2106,15 @@
       if (!filtered.length) {
         sTableBody.replaceChildren(h('div', { className: 'cli-s-empty', textContent: q ? 'No sessions match filter.' : 'No sessions in this source view.' }));
         return;
+      }
+      if ((syncActive || activeChanged) && activeId) {
+        const actIdx = filtered.findIndex((c) => c.id === activeId);
+        if (actIdx >= 0) {
+          sessionsSelectedIdx = actIdx;
+          lastSyncedActiveChatId = activeId;
+        } else if (sessionsSource === 'all' && !q) {
+          lastSyncedActiveChatId = activeId;
+        }
       }
       if (sessionsSelectedIdx >= filtered.length) sessionsSelectedIdx = filtered.length - 1;
       if (sessionsSelectedIdx < 0) sessionsSelectedIdx = 0;
@@ -2122,6 +2191,7 @@
         );
       });
       sTableBody.replaceChildren(...rows);
+      if (scrollIntoView) rows[sessionsSelectedIdx]?.scrollIntoView?.({ block: 'nearest' });
     };
 
     const makeKbBtn = (key, label, fn) => h('button', {
@@ -2139,7 +2209,11 @@
       h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
       h('span', {}, h('b', { textContent: '\u2190/\u2192' }), ' source'),
       h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
-      makeKbBtn('n', 'new', async () => { await createNewChatHelper(null); switchTab('current'); }),
+      makeKbBtn('n', 'new', async () => {
+        const res = await startFreshSession();
+        switchTab('current');
+        if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+      }),
       h('span', { className: 'cli-fb-sep', textContent: '\u00b7' }),
       makeKbBtn('r', 'rename', () => {
         const row = sessionsVisibleRows[sessionsSelectedIdx];
@@ -2747,6 +2821,30 @@
       settingsExtBody
     );
 
+    let copyDiagResetTimer = 0;
+    const copyDiagBtn = h('button', {
+      type: 'button',
+      className: 'cli-btn',
+      'data-action': 'copy-diagnostics',
+      textContent: 'Copy Diagnostics',
+      onClick: async () => {
+        try {
+          const snap = Z.getDiagnostics?.() || {};
+          const json = JSON.stringify(snap, null, 2);
+          if (!navigator.clipboard?.writeText) throw new Error('clipboard-unavailable');
+          await navigator.clipboard.writeText(json);
+          copyDiagBtn.textContent = 'Copied';
+          if (copyDiagResetTimer) clearTimeout(copyDiagResetTimer);
+          copyDiagResetTimer = setTimeout(() => {
+            copyDiagResetTimer = 0;
+            copyDiagBtn.textContent = 'Copy Diagnostics';
+          }, 1200);
+          Z.io?.showToast?.('Diagnostics JSON copied');
+        } catch (_) {
+          Z.io?.showToast?.('Clipboard unavailable — run window.__aisZero.getDiagnostics() in Console');
+        }
+      },
+    });
     let legacyDataStatusText = 'Copies prompts and prompt folders read-only from ais_zero_db_v1.';
     const legacyStatusEl = h('div', { className: 'ais-re-cap-note', textContent: legacyDataStatusText });
     const settingsDataCard = h('div', { className: 'cli-set-card', 'data-section': 'data-storage' },
@@ -2757,7 +2855,8 @@
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Chats', onClick: () => (Z.io?.openChatImportModal ? Z.io.openChatImportModal() : Z.io?.pickChatImportFiles?.()) }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Export Prompts', onClick: () => Z.io?.exportAllPromptsZip?.() }),
         h('button', { type: 'button', className: 'cli-btn', textContent: 'Import Prompts', onClick: () => (Z.io?.openPromptImportModal ? Z.io.openPromptImportModal() : Z.io?.pickPromptImportFiles?.()) }),
-        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => C.openOpticalPdfModal?.(null) })
+        h('button', { type: 'button', className: 'cli-btn', textContent: 'Optical Chat-to-PDF', onClick: () => C.openOpticalPdfModal?.(null) }),
+        copyDiagBtn
       ),
       h('button', {
         type: 'button',
@@ -2914,7 +3013,7 @@
         panelsMap[id]?.classList?.toggle('is-active', active);
       }
       if (next === 'sessions') {
-        renderSessionsTable();
+        renderSessionsTable({ syncActive: true });
         requestAnimationFrame(() => panelSessions.focus?.());
       } else if (next === 'prompts') {
         renderPromptsList();
@@ -3245,12 +3344,19 @@
         if (Z.uiState.activeTab === 'sessions' && !isFormFocus && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
           const k = String(e.key || '');
           if (k === '/') { e.preventDefault(); sSearchRow.classList.add('open'); sSearchInput.focus?.(); return; }
-          if (k === 'ArrowDown') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length; renderSessionsTable(); } return; }
-          if (k === 'ArrowUp') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length; renderSessionsTable(); } return; }
+          if (k === 'ArrowDown') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx + 1) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return; }
+          if (k === 'ArrowUp') { e.preventDefault(); if (sessionsVisibleRows.length) { sessionsSelectedIdx = (sessionsSelectedIdx - 1 + sessionsVisibleRows.length) % sessionsVisibleRows.length; renderSessionsTable({ scrollIntoView: true }); } return; }
           if (k === 'Enter') { e.preventDefault(); activateSelectedSession(); return; }
           if (k === 'ArrowRight') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx + 1) % CLI_SOURCES.length]); return; }
           if (k === 'ArrowLeft') { e.preventDefault(); const idx = CLI_SOURCES.indexOf(sessionsSource); setSessionsSource(CLI_SOURCES[(idx - 1 + CLI_SOURCES.length) % CLI_SOURCES.length]); return; }
-          if (k.toLowerCase() === 'n') { e.preventDefault(); createNewChatHelper(null).then(() => switchTab('current')); return; }
+          if (k.toLowerCase() === 'n') {
+            e.preventDefault();
+            startFreshSession().then((res) => {
+              switchTab('current');
+              if (res?.reused === 'active') Z.io?.showToast?.('Already in a fresh empty session');
+            });
+            return;
+          }
           if (k.toLowerCase() === 'r') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); sessionsRenamingId = row.item.id; renderSessionsTable(); } return; }
           if (k.toLowerCase() === 'd') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); deleteChatInteractive(row.item, false).then(() => renderSessionsTable()); } return; }
           if (k.toLowerCase() === 'p') { const row = sessionsVisibleRows[sessionsSelectedIdx]; if (row?.kind === 'local') { e.preventDefault(); Z.db?.toggleItemStar?.('chat', row.item.id); renderSessionsTable(); } return; }
@@ -3384,29 +3490,152 @@
     } catch (_) {}
   }
 
-  async function ensureFreshSessionOnEnter() {
+  function isDefaultChatTitle(title) {
+    const t = String(title || '').trim();
+    return !t || /^new chat$/i.test(t) || /^chat\s+\d+$/i.test(t) || /^untitled$/i.test(t);
+  }
+
+  function isCleanEmptyChatSync(c) {
     const store = Z.db?.store;
-    if (!store?.ready) return false;
-    const active = Z.db.getActiveChat?.() || null;
-    if (active) {
-      const bodyLen = Array.isArray(store.bodies.get(active.id)) ? store.bodies.get(active.id).length : 0;
-      const activeCount = Math.max(Number(active.messageCount) || 0, bodyLen);
-      const activeDraft = String(uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
-      const activeAtts = store.draftAttachments?.get?.(active.id) || [];
-      const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
-      if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) return false;
+    if (!c || !store) return false;
+    if (c.folderId || c.starred || c.linkedDriveId) return false;
+    if (!isDefaultChatTitle(c.title)) return false;
+    if (Z.rpc?.isChatGenerating?.(c.id)) return false;
+    const bLen = Array.isArray(store.bodies.get(c.id)) ? store.bodies.get(c.id).length : 0;
+    if ((Number(c.messageCount) || 0) > 0 || bLen > 0) return false;
+    const draftStr = c.id === store.prefs?.activeChatId
+      ? String(uiRefs?.composerTa?.value || store.drafts?.get?.(c.id) || '').trim()
+      : String(store.drafts?.get?.(c.id) || '').trim();
+    if (draftStr.length > 0) return false;
+    if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
+    return true;
+  }
+
+  async function isVerifiedCleanEmptyChat(c) {
+    if (!isCleanEmptyChatSync(c)) return false;
+    if (await Z.db?.isChatOpenInOtherTab?.(c.id)) return false;
+    const body = typeof Z.db?.loadChatBody === 'function'
+      ? await Z.db.loadChatBody(c.id)
+      : (Z.db?.store?.bodies?.get?.(c.id) || []);
+    return Array.isArray(body) && body.length === 0;
+  }
+
+  let sessionLifecycleQueue = Promise.resolve();
+  function enqueueSessionOp(fn) {
+    const next = sessionLifecycleQueue.then(fn, fn);
+    sessionLifecycleQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  async function pruneExtraEmptyChatsInner(keepChatId) {
+    const store = Z.db?.store;
+    if (!store?.chats?.length) return 0;
+    const candidates = store.chats.filter((c) => c && c.id !== keepChatId && isCleanEmptyChatSync(c));
+    let pruned = 0;
+    for (const c of candidates) {
+      if (store.chats.length <= 1) break;
+      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
+      if (!(await isVerifiedCleanEmptyChat(c))) continue;
+      if (store.chats.length <= 1) break;
+      if (c.id === keepChatId || c.id === store.prefs?.activeChatId) continue;
+      if (!isCleanEmptyChatSync(c)) continue;
+      try {
+        await Z.db.deleteChatRecord(c.id);
+        store.chats = store.chats.filter((x) => x && x.id !== c.id);
+        pruned++;
+      } catch (_) {}
     }
-    const reusable = (store.chats || []).find((c) => {
-      if (!c || c.folderId || c.starred || c.linkedDriveId) return false;
-      const bLen = Array.isArray(store.bodies.get(c.id)) ? store.bodies.get(c.id).length : 0;
-      if ((Number(c.messageCount) || 0) > 0 || bLen > 0) return false;
-      if (String(store.drafts?.get?.(c.id) || '').trim()) return false;
-      if ((store.draftAttachments?.get?.(c.id) || []).length > 0) return false;
+    if (pruned > 0) renderChatsList();
+    return pruned;
+  }
+
+  async function activateReusableEmptyChat(chatObj) {
+    const now = Date.now();
+    chatObj.updatedAt = now;
+    chatObj.sortOrder = now;
+    if (typeof Z.db.getInheritedSystemPromptId === 'function') {
+      chatObj.systemPromptId = Z.db.getInheritedSystemPromptId();
+      Z.db.syncActivePromptFromChat?.(chatObj);
+    }
+    await Z.db.markChatDirty(chatObj.id, true);
+    if (Z.db.store.prefs.activeChatId !== chatObj.id) {
+      await Z.db.selectChat(chatObj.id, null);
+    } else {
+      renderAll();
+    }
+  }
+
+  function startFreshSession() {
+    return enqueueSessionOp(async () => {
+      await Z.db.initDb();
+      flushActiveDraft();
+      const store = Z.db.store;
+      const active = Z.db.getActiveChat?.() || null;
+      if (active && isCleanEmptyChatSync(active)) {
+        const now = Date.now();
+        active.updatedAt = now;
+        active.sortOrder = now;
+        if (store.prefs.persistLastSystemPrompt === false && active.systemPromptId) {
+          active.systemPromptId = null;
+          Z.db.syncActivePromptFromChat?.(active);
+        }
+        await Z.db.markChatDirty(active.id, true);
+        await pruneExtraEmptyChatsInner(active.id);
+        renderAll();
+        return { id: active.id, reused: 'active' };
+      }
+      const sorted = (store.chats || [])
+        .filter((c) => c && c.id !== active?.id)
+        .slice()
+        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
+      for (const c of sorted) {
+        if (await isVerifiedCleanEmptyChat(c)) {
+          if (!isCleanEmptyChatSync(c)) continue;
+          await activateReusableEmptyChat(c);
+          await pruneExtraEmptyChatsInner(c.id);
+          return { id: c.id, reused: 'existing' };
+        }
+      }
+      const newId = await createNewChatHelper(null);
+      await pruneExtraEmptyChatsInner(newId);
+      return { id: newId, reused: 'created' };
+    });
+  }
+
+  function ensureFreshSessionOnEnter() {
+    return enqueueSessionOp(async () => {
+      const store = Z.db?.store;
+      if (!store?.ready) return false;
+      const active = Z.db.getActiveChat?.() || null;
+      if (active) {
+        const bodyLen = Array.isArray(store.bodies.get(active.id)) ? store.bodies.get(active.id).length : 0;
+        const activeCount = Math.max(Number(active.messageCount) || 0, bodyLen);
+        const activeDraft = String(uiRefs?.composerTa?.value || store.drafts?.get?.(active.id) || '').trim();
+        const activeAtts = store.draftAttachments?.get?.(active.id) || [];
+        const isGenerating = Boolean(Z.rpc?.isChatGenerating?.(active.id));
+        if (activeCount === 0 || isGenerating || activeDraft.length > 0 || activeAtts.length > 0) {
+          if (activeCount === 0 && !isGenerating) {
+            await pruneExtraEmptyChatsInner(active.id);
+          }
+          return false;
+        }
+      }
+      const sorted = (store.chats || [])
+        .filter((c) => c && c.id !== active?.id)
+        .slice()
+        .sort((a, b) => (Number(b?.updatedAt) || Number(b?.sortOrder) || 0) - (Number(a?.updatedAt) || Number(a?.sortOrder) || 0));
+      for (const c of sorted) {
+        if (await isVerifiedCleanEmptyChat(c)) {
+          if (!isCleanEmptyChatSync(c)) continue;
+          await activateReusableEmptyChat(c);
+          await pruneExtraEmptyChatsInner(c.id);
+          return true;
+        }
+      }
+      const newId = await createNewChatHelper(null);
+      await pruneExtraEmptyChatsInner(newId);
       return true;
     });
-    if (reusable) { await Z.db.selectChat(reusable.id, null); return true; }
-    await createNewChatHelper(null);
-    return true;
   }
 
   function openWorkspace(opts = {}) {
@@ -3572,6 +3801,7 @@
     runSlashCommand: (cmd) => uiRefs?.runSlashCommand?.(cmd),
     runReadyProbe: () => uiRefs?.runReadyProbe?.(),
     ensureFreshSessionOnEnter,
+    startFreshSession,
     commitActiveTitle: (silent = true) => uiRefs?.commitTopTitle?.(silent),
     isPlaygroundRoute,
     createNewChatHelper,

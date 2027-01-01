@@ -2442,3 +2442,54 @@ test('v0.4.0-personal.2: CountTokens Direct REST 401/403 circuit breaker stops r
     cleanup();
   }
 });
+
+test('v0.4.0-personal.3: countTokensDirectRest single-flights concurrent initial 403 probes', async () => {
+  let fetchCalls = 0;
+  const { rpc, cleanup } = createRpcHarness({
+    cookie: 'SAPISID=secretSapi',
+    wizGlobalData: { WIu0Nc: 'key_a' },
+    fetchImpl: async () => {
+      fetchCalls++;
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: false, status: 403, text: async () => '' };
+    },
+  });
+  try {
+    rpc.state.sniffedApiKeys.push('key_b');
+    const [r1, r2] = await Promise.all([
+      rpc.countTokensDirectRest('Chunk one', 'user', 'models/gemini-2.5-flash'),
+      rpc.countTokensDirectRest('Chunk two', 'model', 'models/gemini-2.5-flash'),
+    ]);
+    assert.equal(r1, null);
+    assert.equal(r2, null);
+    assert.equal(fetchCalls, 2);
+    assert.equal(rpc.state.directCountTokensDisabled, true);
+
+    // Concurrent initial 429 must hit fetch only once and propagate isRateLimit to waiters
+    let calls429 = 0;
+    const { rpc: rpc429, cleanup: cleanup429 } = createRpcHarness({
+      cookie: 'SAPISID=secretSapi',
+      wizGlobalData: { WIu0Nc: 'key_429' },
+      fetchImpl: async () => {
+        calls429++;
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: false, status: 429, text: async () => '' };
+      },
+    });
+    try {
+      const settled = await Promise.allSettled([
+        rpc429.countTokensDirectRest('A', 'user', 'models/gemini-2.5-flash'),
+        rpc429.countTokensDirectRest('B', 'model', 'models/gemini-2.5-flash'),
+      ]);
+      assert.equal(calls429, 1);
+      assert.equal(settled[0].status, 'rejected');
+      assert.equal(settled[1].status, 'rejected');
+      assert.equal(settled[0].reason?.isRateLimit, true);
+      assert.equal(settled[1].reason?.isRateLimit, true);
+    } finally {
+      cleanup429();
+    }
+  } finally {
+    cleanup();
+  }
+});

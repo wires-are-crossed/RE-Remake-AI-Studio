@@ -2607,3 +2607,251 @@ test('Step 1 07c confirmDelBtn restores compacted turns via preCompactHidden whe
     h.cleanupTimers();
   }
 });
+
+test('v0.4.0-personal.3: Sessions tab active focus sync and empty-session dedup/reuse', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    initialPathname: '/prompts/new_chat',
+    mountNativeShell: true,
+  });
+  try {
+    await h.Z.db.initDb();
+    await new Promise((r) => setTimeout(r, 15));
+    const store = h.Z.db.store;
+    const doc = h.ctx.document;
+
+    // Seed pinned chat with messages, normal chat with messages, 2 stale clean empty chats, and 1 custom-titled empty chat
+    const now = Date.now();
+    const pinnedChat = { id: 'chat_pin', title: 'Pinned Chat', starred: true, messageCount: 2, sortOrder: now - 5000, updatedAt: now - 5000 };
+    const normalChat = { id: 'chat_norm', title: 'Normal Chat', messageCount: 2, sortOrder: now - 2000, updatedAt: now - 2000 };
+    const emptyA = { id: 'chat_emp_a', title: 'Chat 3', messageCount: 0, sortOrder: now - 4000, updatedAt: now - 4000 };
+    const emptyB = { id: 'chat_emp_b', title: 'Chat 4', messageCount: 0, sortOrder: now - 1000, updatedAt: now - 1000 };
+    const namedEmpty = { id: 'chat_named', title: 'Architecture Notes', messageCount: 0, sortOrder: now - 3000, updatedAt: now - 3000 };
+
+    store.chats = [pinnedChat, normalChat, emptyA, emptyB, namedEmpty];
+    store.bodies.set(pinnedChat.id, [{ id: 'p1', role: 'user', text: 'hi' }, { id: 'p2', role: 'model', text: 'ok' }]);
+    store.bodies.set(normalChat.id, [{ id: 'n1', role: 'user', text: 'q' }, { id: 'n2', role: 'model', text: 'a' }]);
+    store.bodies.set(emptyA.id, []);
+    store.bodies.set(emptyB.id, []);
+    store.bodies.set(namedEmpty.id, []);
+    await h.Z.db.markChatDirty(pinnedChat.id, true);
+    await h.Z.db.markChatDirty(normalChat.id, true);
+    await h.Z.db.markChatDirty(emptyA.id, true);
+    await h.Z.db.markChatDirty(emptyB.id, true);
+    await h.Z.db.markChatDirty(namedEmpty.id, true);
+    await h.Z.db.selectChat(normalChat.id, null);
+
+    // Switch to Sessions tab and focus row 0 (pinnedChat)
+    h.Z.ui.switchTab('sessions');
+    const firstRow = doc.querySelector('.cli-s-row');
+    assert.equal(firstRow?.dataset?.chatId, pinnedChat.id);
+    firstRow.click();
+
+    // Run /new -> should reuse most recent clean empty chat (emptyB), prune emptyA, and keep namedEmpty
+    h.Z.ui.switchTab('current');
+    await h.Z.ui.runSlashCommand('/new');
+    const activeAfterNew = h.Z.db.getActiveChat();
+    assert.equal(activeAfterNew.id, emptyB.id);
+    assert.equal(store.chats.some((c) => c.id === emptyA.id), false);
+    assert.equal(store.chats.some((c) => c.id === namedEmpty.id), true);
+
+    // Switch back to Sessions -> active focus MUST point to emptyB (not pinnedChat at row 0)
+    h.Z.ui.switchTab('sessions');
+    const activeRow = doc.querySelector('.cli-s-row.is-active');
+    assert.equal(activeRow?.dataset?.chatId, emptyB.id);
+
+    // Running /new again while already in clean empty session must NOT create duplicates
+    const countBefore = store.chats.length;
+    await h.Z.ui.runSlashCommand('/new');
+    assert.equal(store.chats.length, countBefore);
+    assert.equal(h.Z.db.getActiveChat().id, emptyB.id);
+
+    // Simulate reload with active chat having messages + stale extra clean empty chat
+    const staleEmpty = { id: 'chat_emp_stale', title: 'New chat', messageCount: 0, sortOrder: now - 6000, updatedAt: now - 6000 };
+    store.chats.push(staleEmpty);
+    store.bodies.set(staleEmpty.id, []);
+    await h.Z.db.markChatDirty(staleEmpty.id, true);
+    await h.Z.db.selectChat(normalChat.id, null);
+    await h.Z.ui.ensureFreshSessionOnEnter();
+    assert.equal(h.Z.db.getActiveChat().id, emptyB.id);
+    assert.equal(store.chats.some((c) => c.id === staleEmpty.id), false);
+    h.Z.ui.switchTab('sessions');
+    assert.equal(doc.querySelector('.cli-s-row.is-active')?.dataset?.chatId, emptyB.id);
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('v0.4.0-personal.3: /rename preserves spaces, handles empty arg, prefills slash popup, and works via Send button', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+  });
+  try {
+    const toasts = [];
+    let genCalls = 0;
+    h.Z.io = { showToast: (m) => toasts.push(String(m)) };
+    h.Z.rpc = { state: { liveFy: { ok: true } }, isChatGenerating: () => false, runGeneration: () => { genCalls++; } };
+    await h.Z.db.initDb();
+    await new Promise((r) => setTimeout(r, 15));
+    const doc = h.ctx.document;
+    const chat = h.Z.db.getActiveChat();
+
+    // 1. Multi-word title with spaces
+    await h.Z.ui.runSlashCommand('/rename Project Alpha v2');
+    assert.equal(chat.title, 'Project Alpha v2');
+    assert.equal(h.Z.uiRefs.titleInput.value, 'Project Alpha v2');
+    assert.equal(doc.querySelector('.cli-pm-path')?.textContent, '~/Project Alpha v2');
+    h.Z.ui.switchTab('sessions');
+    assert.equal(doc.querySelector('.cli-s-row.is-active .cli-s-title')?.textContent, 'Project Alpha v2');
+
+    // 2. Tabs/newlines normalized, edges trimmed, multi-byte Korean spacing preserved (ASCII escape to satisfy English-only file rule)
+    await h.Z.ui.runSlashCommand('/rename   Leading  and\tTabs\nHere  ');
+    assert.equal(chat.title, 'Leading  and Tabs Here');
+    const koTitle = '\uD504\uB85C\uC81D\uD2B8 \uC124\uACC4 \uB9AC\uBDF0';
+    await h.Z.ui.runSlashCommand(`/rename ${koTitle}`);
+    assert.equal(chat.title, koTitle);
+
+    // 3. Empty/whitespace-only arg must NOT blank title
+    await h.Z.ui.runSlashCommand('/rename   ');
+    assert.equal(chat.title, koTitle);
+    assert.ok(toasts.some((t) => /Usage: \/rename/i.test(t)));
+
+    // 4. Clicking /rename in slash popup prefills "/rename " instead of executing immediately
+    h.Z.ui.switchTab('current');
+    h.Z.uiRefs.composerTa.value = '/ren';
+    h.Z.uiRefs.composerTa.dispatchEvent({ type: 'input' });
+    const renamePopItem = doc.querySelector('.cli-slash-pop .cli-slash-item');
+    assert.equal(renamePopItem?.querySelector('.cli-slash-cmd')?.textContent, '/rename');
+    renamePopItem.click();
+    assert.equal(h.Z.uiRefs.composerTa.value, '/rename ');
+
+    // 5. Clicking Send button with /rename executes command instead of calling runGeneration
+    h.Z.uiRefs.composerTa.value = '/rename Clicked Send Title';
+    h.Z.uiRefs.sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(genCalls, 0);
+    assert.equal(chat.title, 'Clicked Send Title');
+    assert.equal(h.Z.uiRefs.composerTa.value, '');
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
+test('v0.4.0-personal.3: Copy Diagnostics button and getDiagnostics() 5-block zero-PII contract', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+    withTokens: true,
+    initialPathname: '/u/2/prompts/new_chat',
+  });
+  try {
+    let copiedText = '';
+    h.ctx.navigator.userAgent = 'Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36';
+    h.ctx.navigator.clipboard = { writeText: async (t) => { copiedText = String(t); } };
+    h.Z.rpc = {
+      state: {
+        ey: {},
+        aa: {},
+        fyCls: function Fy() {},
+        liveFy: {},
+        reqCls: null,
+        waaTokenFn: () => {},
+        zaFn: null,
+        listModelsFn: () => {},
+        gmDesc: null,
+        countTokensFn: () => {},
+        genAccessTokenFn: null,
+        models: [{ id: 'models/gemini-2.5-flash' }],
+        modelsFetched: true,
+        waaReady: true,
+        waaConfirmedWarm: false,
+        lastWaaTokenLen: 123,
+        directCountTokensDisabled: true,
+        statusTone: 'ok',
+        statusText: 'Uploading secret_report.pdf to Drive...',
+        errorText: 'HTTP 403 key=bareSecret123 SAPISID=cookieSecret99 user@example.com ' + 'C:\\Us' + 'ers\\alice\\secret.txt https://drive.google.com/file/d/drv123/view Bearer tok_secret_abc SAPISIDHASH 123_hash ya29.abc ?token=qsecret ' + 'x'.repeat(300),
+      },
+      isChatGenerating: () => false,
+      getModelMeta: () => ({ inputTokenLimit: 1048576 }),
+      getEffectiveThinkingLevel: () => 3,
+      countTokensExact: async () => null,
+    };
+    await h.Z.db.initDb();
+    await new Promise((r) => setTimeout(r, 15));
+    const store = h.Z.db.store;
+    const chat = h.Z.db.getActiveChat();
+    chat.title = 'SECRET_CHAT_TITLE';
+    chat.linkedDriveId = 'SECRET_DRIVE_ID';
+    store.prompts.push({ id: 'pr_sec', title: 'Secret Prompt', text: 'SECRET_SYS_PROMPT' });
+    chat.systemPromptId = 'pr_sec';
+    store.bodies.set(chat.id, [
+      { id: 'm1', role: 'user', text: 'SECRET_MSG_BODY' },
+      { id: 'm2', role: 'model', text: 'hidden turn', hidden: true },
+      { id: 'm3', role: 'user', text: 'locked turn', shielded: true },
+      { id: 'm4', role: 'model', text: 'summary turn', isCompactSummary: true },
+    ]);
+    chat.messageCount = 4;
+
+    const snap = JSON.parse(JSON.stringify(h.Z.getDiagnostics()));
+    assert.deepEqual(Object.keys(snap).sort(), ['meta', 'rpcHooks', 'rpcState', 'runConfig', 'sessionStats']);
+    assert.equal(snap.meta.version, '0.4.0-personal.3');
+    assert.equal(snap.meta.accountSlot, '/u/2/');
+    assert.equal(snap.meta.chromeMajor, 159);
+    assert.deepEqual(snap.meta.viewport, { width: 1440, height: 900 });
+
+    const hookKeys = ['ey', 'aa', 'fy', 'liveFy', 'reqCls', 'waaTokenFn', 'zaFn', 'listModelsFn', 'gmDescFallback', 'countTokensFn', 'genAccessTokenFn'];
+    assert.deepEqual(Object.keys(snap.rpcHooks).sort(), hookKeys.sort());
+    for (const k of hookKeys) assert.equal(typeof snap.rpcHooks[k], 'boolean');
+    assert.equal(snap.rpcHooks.ey, true);
+    assert.equal(snap.rpcHooks.reqCls, false);
+    assert.equal(snap.rpcState.directCountTokensDisabled, true);
+    assert.ok(snap.rpcState.lastError.length <= 240);
+
+    assert.equal(snap.sessionStats.activeTurns, 3);
+    assert.equal(snap.sessionStats.hiddenTurns, 1);
+    assert.equal(snap.sessionStats.lockedTurns, 1);
+    assert.equal(snap.sessionStats.summaryTurns, 1);
+    assert.equal(snap.sessionStats.localChatsCount, store.chats.length);
+    assert.equal(snap.sessionStats.promptsCount, store.prompts.length);
+
+    const raw = JSON.stringify(snap);
+    assert.equal(snap.rpcState.statusText, 'Uploading attachment to Drive...');
+    for (const secret of ['SECRET_MSG_BODY', 'SECRET_SYS_PROMPT', 'SECRET_CHAT_TITLE', 'SECRET_DRIVE_ID', 'secret_report.pdf', 'bareSecret123', 'cookieSecret99', 'user@example.com', 'alice', 'drv123', 'tok_secret_abc', '123_hash', 'ya29.abc', 'qsecret']) {
+      assert.equal(raw.includes(secret), false, `Diagnostics leaked secret: ${secret}`);
+    }
+
+    // Verify _lastRpcHttpError fallback (status + endpoint + parsed.message) when errorText is empty
+    h.Z.rpc.state.errorText = '';
+    h.Z.rpc.state._lastRpcHttpError = { status: 403, endpoint: 'CountTokens', rawText: 'RAW_DUMP_IGNORED', parsed: { message: 'Caller denied for key=hiddenKeyVal' } };
+    const snapHttp = JSON.parse(JSON.stringify(h.Z.getDiagnostics()));
+    assert.ok(snapHttp.rpcState.lastError.includes('403 CountTokens'));
+    assert.equal(snapHttp.rpcState.lastError.includes('RAW_DUMP_IGNORED'), false);
+    assert.equal(snapHttp.rpcState.lastError.includes('hiddenKeyVal'), false);
+
+    // UI button check: exactly 1 Copy Diagnostics button in Settings -> Data & Storage, no /diag command
+    h.Z.ui.switchTab('settings');
+    const doc = h.ctx.document;
+    const dataCard = doc.querySelector('.cli-set-card[data-section="data-storage"]');
+    assert.ok(dataCard);
+    const diagBtns = dataCard.querySelectorAll('button[data-action="copy-diagnostics"]');
+    assert.equal(diagBtns.length, 1);
+    diagBtns[0].click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(diagBtns[0].textContent, 'Copied');
+    const parsedCopied = JSON.parse(copiedText);
+    assert.deepEqual(Object.keys(parsedCopied).sort(), ['meta', 'rpcHooks', 'rpcState', 'runConfig', 'sessionStats']);
+
+    h.Z.ui.switchTab('current');
+    h.Z.uiRefs.composerTa.value = '/di';
+    h.Z.uiRefs.composerTa.dispatchEvent({ type: 'input' });
+    const slashTexts = doc.querySelectorAll('.cli-slash-pop .cli-slash-cmd').map((el) => el.textContent);
+    assert.equal(slashTexts.includes('/diag'), false);
+  } finally {
+    h.cleanupTimers();
+  }
+});

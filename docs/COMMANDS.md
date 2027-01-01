@@ -6,7 +6,8 @@ Concise reference for slash commands and keyboard shortcuts in `RE-Remake-AI-Stu
 
 | Command | Parameters | Description |
 | :--- | :--- | :--- |
-| `/new` | *(none)* | Start a new local session |
+| `/new` | *(none)* | Start a new local session (reuses an existing clean empty session and prunes duplicate empty ones) |
+| `/rename` | `<title>` | Rename the active session (preserves spaces; trims edges and normalizes tabs/newlines) |
 | `/sessions` | `[all \| local \| linked \| drive \| pinned]` | Open the `Sessions` tab with an optional source filter |
 | `/model` | `[query]` | Open Model Picker or switch to the first matching model name/ID |
 | `/think` | `[off \| min \| low \| med \| high \| xhigh]` | Set thinking level for the active model (opens picker if omitted) |
