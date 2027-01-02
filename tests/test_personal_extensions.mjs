@@ -468,6 +468,11 @@ test('Extension 13 (A|B Dual Generation): default OFF, A|B toggle, pair renderin
   assert.equal(capturedCoreArgs.dual, true);
   assert.equal(made.isMulti, true);
   assert.equal(made.subJobs.length, 2);
+
+  const dualExtMeta = (h.Z.getSettingsExtensions?.() || []).find((x) => x.key === 'enableDualGen');
+  assert.ok(dualExtMeta, 'enableDualGen settings extension should be registered');
+  assert.ok(dualExtMeta.desc.includes('(A|B button)'), `expected "(A|B button)" in "${dualExtMeta.desc}"`);
+  assert.equal(dualExtMeta.desc.includes('(x2 button)'), false, 'stale "(x2 button)" copy must be removed');
   assert.equal(made.subJobs[0].sideLabel, 'A');
   assert.equal(made.subJobs[1].sideLabel, 'B');
 

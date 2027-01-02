@@ -86,8 +86,9 @@
     { cmd: '/model', arg: '[query]', desc: 'Open model picker or switch by name/ID substring' },
     { cmd: '/think', arg: '[off|min|low|med|high|xhigh]', desc: 'Set thinking level for the active model' },
     { cmd: '/temp', arg: '<0..2|auto>', desc: 'Set temperature (e.g. 0.4) or reset to model default' },
-    { cmd: '/sys', arg: '[name|none]', desc: 'Open Prompts tab, select prompt by title, or clear' },
+    { cmd: '/prompt', arg: '[name|none]', desc: 'Open Prompts tab, select prompt by title, or clear', aliases: ['/sys'] },
     { cmd: '/drive', arg: '[push|pull|open|browse]', desc: 'Sync active session with AI Studio Drive' },
+    { cmd: '/sync', arg: '[pull]', desc: 'Push active session to AI Studio Drive (or pull latest)' },
     { cmd: '/export', arg: '[md|md-backup|txt|html|zip|all-zip|pdf]', desc: 'Export session (opens format picker when empty)' },
     { cmd: '/tools', arg: '[search|url|code|drive]', desc: 'Jump to Tools or toggle a specific tool' },
     { cmd: '/settings', arg: '', desc: 'Open Settings tab' },
@@ -966,7 +967,7 @@
         Z.io?.showToast?.(`Temperature: ${store.prefs.temperature}`);
         return true;
       }
-      if (cmd === '/sys') {
+      if (cmd === '/prompt' || cmd === '/sys') {
         if (!arg) {
           switchTab('prompts');
           return true;
@@ -1005,6 +1006,23 @@
         }
         sessionsTab.setSource('drive');
         switchTab('sessions');
+        return true;
+      }
+      if (cmd === '/sync') {
+        const activeChat = Z.db.getActiveChat();
+        if (!activeChat) {
+          Z.io?.showToast?.('No active session to sync');
+          return true;
+        }
+        if (argLow === 'pull') {
+          if (!activeChat.linkedDriveId) {
+            Z.io?.showToast?.('Current session is not linked to AI Studio Drive yet');
+            return true;
+          }
+          await Z.io?.pullDrivePromptById?.(activeChat.linkedDriveId, { targetChatId: activeChat.id });
+          return true;
+        }
+        await Z.io?.pushChatToDrive?.(activeChat.id);
         return true;
       }
       if (cmd === '/export') {

@@ -18,13 +18,18 @@ All notable changes to `RE-Remake-AI-Studio` are documented in this file.
   - Removed dead chat-tree remnants and unused exports (`appendMarkedMultiline`, `syncRunSettingsUi`, `syncFindBarUi`, unused `fmtTime`/chat-only tree checks) from `07a_workspace_controller.js` while preserving the `Prompts` folder tree and `Z.uiCtrl.openTreeActionMenu`.
   - Dieted `16_ext_local_files.js` (removed write-only `fileMap`, module-level `unmountBtn`, duplicated modal/picker/refresh boilerplate, and legacy cold-start `@` permission branch while retaining all live permission-recovery modals, `is-needs-perm` chip, and tests) and fixed `openModal()` stale `activeModalClose` closure retention and null-host Promise hang.
 - **Unified Pure-Browser `main` Baseline & `experimental` Branch**:
-  - Promoted `personal` into `main` at `v0.4.0` (`1,712,914 B`, **`-15.7%`** vs upstream `2,031,941 B`, `25` modules: `20` core `00..11` + `5` opt-in default-OFF extensions `12`–`16`), consolidating Multi-Account Switcher (`12`), A|B Dual Generation (`13`), Thought Step Strip (`14`), Conversation Compaction (`15`), and Read-Only Local Files (`16`), plus `/rename`, `Sessions` focus sync & empty-session dedup, `Copy Diagnostics`, single-flight `CountTokens` `401`/`403` circuit breaker, and `Preparing`/`Streaming`/`Max tok` footer labels.
+  - Promoted `personal` into `main` at `v0.4.0` (`1,713,676 B`, **`-15.7%`** vs upstream `2,031,941 B`, `25` modules: `20` core `00..11` + `5` opt-in default-OFF extensions `12`–`16`), consolidating Multi-Account Switcher (`12`), A|B Dual Generation (`13`), Thought Step Strip (`14`), Conversation Compaction (`15`), and Read-Only Local Files (`16`), plus `/rename`, `Sessions` focus sync & empty-session dedup, `Copy Diagnostics`, single-flight `CountTokens` `401`/`403` circuit breaker, and `Preparing`/`Streaming`/`Max tok` footer labels.
   - Updated `core/build.mjs` `CORE_MODULES` (`20` core files), `README.md`, `docs/REFERENCES.md`, `docs/COMMANDS.md`, and `docs/personal/README.md`, and branched `experimental` off the new `main` for future non-core experiments.
+- **Slash Commands & Copy Polish (`core/modules/07g_cli_shell_ui.js`, `core/modules/13_ext_dual_gen.js`)**:
+  - Promoted `/prompt [name|none]` as the primary command for managing system prompts while keeping `/sys` as a backwards-compatible alias.
+  - Fixed stale Dual Generation Settings description from `(x2 button)` to `(A|B button)`.
 
 ### Added
+- **`/sync [pull]` Slash Command (`core/modules/07g_cli_shell_ui.js`, `docs/COMMANDS.md`)**:
+  - Added 1-word `/sync` command to push/update the active session on Google AI Studio Drive (and `/sync pull` to pull latest when linked, warning cleanly if unlinked).
 - **Version Parity & Split Boundary Tests (`tests/check_invariants.mjs`, `tests/test_*.mjs`)**:
   - Added version-parity enforcement across `core/header.js` `@version`, `core/modules/00_core.js` `Z.version`, `core/modules/07a_workspace_controller.js` fallback, and built `dist/RE-Remake_for_AI_Studio.user.js` in `tests/check_invariants.mjs`.
-  - Added regression tests covering `03a`–`03c` early-return & missing-`03b` `__rpcBoot` cleanup / prerequisite guard & cross-module `directCountTokensProbe` reset, `07d`–`07g` non-enumerable `_cliTabs` partial-boot guard & `07a`/`07e`/`07f` seams, `16_ext_local_files.js` `openModal` null-host safe abort, and full `CORE_MODULES` decoupling checks for all 5 extensions (`12`–`16`).
+  - Added regression tests covering `03a`–`03c` early-return & missing-`03b` `__rpcBoot` cleanup / prerequisite guard & cross-module `directCountTokensProbe` reset, `07d`–`07g` non-enumerable `_cliTabs` partial-boot guard & `07a`/`07e`/`07f` seams, `16_ext_local_files.js` `openModal` null-host safe abort, `/sync` & `/prompt` (`/sys` alias) command behavior, `(A|B button)` settings description, and full `CORE_MODULES` decoupling checks for all 5 extensions (`12`–`16`).
 
 ---
 

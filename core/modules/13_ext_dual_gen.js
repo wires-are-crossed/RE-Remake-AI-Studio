@@ -740,7 +740,7 @@
   Z.registerSettingsExtension?.({
     key: EXT_KEY,
     label: 'A|B Dual Generation',
-    desc: 'Side-by-side parallel response comparison (x2 button)',
+    desc: 'Side-by-side parallel response comparison (A|B button)',
     defaultVal: false,
     onChange: () => {
       syncDualButtons();

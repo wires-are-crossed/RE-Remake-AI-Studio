@@ -23,7 +23,7 @@ Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm works
 ## Highlights
 
 - **Independent Mode Switcher**: Pure native Google AI Studio on boot; switches instantly via top-left `RE-Remake` launcher or `Alt+Shift+R` (`← AI Studio` / `/exit` restores native UI without reloading).
-- **4-Tab CLI TUI (`Tokyo Night Storm`)**: `Current`, `Sessions`, `Prompts`, and `Settings` tabs with slash commands (`/new`, `/rename`, `/sessions`, `/model`, `/think`, `/temp`, `/sys`, `/drive`, `/export`, `/tools`, `/settings`, `/ready`, `/exit`, `/help` / `/?`), bottom-left `/? help` chip, `Ctrl+M` Model Picker, prompt-meta `Model:` + `Think:` inline controls, 2-depth turn action overflow menu (`···`), active-chat focus sync & empty-session dedup, and footer `● Ready` / `● Preparing` / `● Streaming` / `● Warming` / `● Max tok` / `● Error` status probe. See [docs/COMMANDS.md](docs/COMMANDS.md).
+- **4-Tab CLI TUI (`Tokyo Night Storm`)**: `Current`, `Sessions`, `Prompts`, and `Settings` tabs with slash commands (`/new`, `/rename`, `/sessions`, `/model`, `/think`, `/temp`, `/prompt` (`/sys`), `/drive`, `/sync`, `/export`, `/tools`, `/settings`, `/ready`, `/exit`, `/help` / `/?`), bottom-left `/? help` chip, `Ctrl+M` Model Picker, prompt-meta `Model:` + `Think:` inline controls, 2-depth turn action overflow menu (`···`), active-chat focus sync & empty-session dedup, and footer `● Ready` / `● Preparing` / `● Streaming` / `● Warming` / `● Max tok` / `● Error` status probe. See [docs/COMMANDS.md](docs/COMMANDS.md).
 - **Hardened Zero-Site RPC (`03a`–`03c`)**: Modular acyclic RPC engine (`03a_rpc_hooks_waa.js`, `03b_rpc_drive_tokens.js`, `03c_rpc_generation.js`) with codec-independent `ListModels` discovery, passive `fetch`/`XHR` HTTP `>=400` / `429 TPD/RPD` error parsing, Attempt 0+ `deepCloneJson` & `normalizeSysPart` guards, internal-first `CountTokens` with non-positive cache-poisoning protection and single-flight `401`/`403` Direct REST circuit breaker, 240s stream stall watchdog, background-tab WAA warmup pause/recovery, `XHIGH` & Thinking `OFF` wire mapping, official `Code Execution` tool, manual `MAX_TOKENS` `Continue` card, and wired Run Parameters.
 - **Rich Rendering, Export, Prompt Sync & Diagnostics**: GFM tables with alignments, default-ON autolinks/bare URLs, nested lists, `diff`/`output*` code highlighting, thinking elapsed timer, `/export` 6-format picker (`md` readable default, `md-backup`/`.zip` lossless, `txt`, printable `html`, `pdf`), 1-click Chromium local prompt file resync (`Load file...` fallback), and zero-PII `Copy Diagnostics` (`Settings -> Data & Storage` / `window.__aisZero.getDiagnostics()`).
 - **Opt-In Built-In Extensions (all default OFF)**:
@@ -32,7 +32,7 @@ Boots into native Google AI Studio and opens a `#1a1b26` Tokyo Night Storm works
   - **Thought Step Strip** (`14_ext_thought_strip.js`) — compact 1-line jump trail inside model thoughts.
   - **Conversation Compaction (`/compact`)** (`15_ext_compact.js`) — non-destructive `Apply & Hide Above` / `Open in New Clean Chat` with serialization-only leading `user` anchor.
   - **Read-Only Local Files (`@file`)** (`16_ext_local_files.js`) — tab memory-only Chromium `showDirectoryPicker({ mode: 'read' })` folder mount with 1-click `×` unmount, `@file` autocomplete, fresh-disk re-read on send (`512 KB`/file, `2 MB`/send, zero disk writes), and `/files` command.
-- **De-Bloated & TrustedHTML-Safe**: Removes wallpaper/image/TTS/STT studios (`1,712,914 B`, **`-15.7%`** vs upstream `2,031,941 B`). Zero `innerHTML` / `eval` / `new Function`, `@grant none`, zero `@downloadURL`/`@updateURL`.
+- **De-Bloated & TrustedHTML-Safe**: Removes wallpaper/image/TTS/STT studios (`1,713,676 B`, **`-15.7%`** vs upstream `2,031,941 B`). Zero `innerHTML` / `eval` / `new Function`, `@grant none`, zero `@downloadURL`/`@updateURL`.
 
 ## Install
 
@@ -86,7 +86,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tests\Verify-Project.ps
 
 ## Status & License
 
-- **Unit & Local Mock E2E (`v0.4.0`)**: **PASS** (`51/51` Node tests, `check_invariants.mjs --strict-no-cyrillic`, Headless Chrome Trusted-Types `S0`–`S8` with `30` screenshots and `0` errors, `Verify-Project.ps1 -Normalize`).
-- **Live Google AI Studio**: Prior `v0.3.0-personal.1` (`/compact`, `XHIGH`, Drive `.prompt`) and `v0.4.0-personal.2` (`@file` tab-memory mount, `512 KB` / binary pre-check, `CountTokens 403` circuit breaker, `Preparing`/`Streaming` chip) milestones were verified live; the unified `v0.4.0` build (structural module split + `/rename` + `Sessions` focus/dedup + `Copy Diagnostics` + single-flight `CountTokens` probe) is pending integrated live Tampermonkey verification (`UNTESTED`).
+- **Unit & Local Mock E2E (`v0.4.0`)**: **PASS** (`52/52` Node tests, `check_invariants.mjs --strict-no-cyrillic`, Headless Chrome Trusted-Types `S0`–`S8` with `30` screenshots and `0` errors, `Verify-Project.ps1 -Normalize`).
+- **Live Google AI Studio**: `v0.4.0` core build (`03a`–`03c` RPC split, `07d`–`07g` 4-tab split, `/rename`, `Sessions` focus/dedup, `Copy Diagnostics`, single-flight `CountTokens 403` circuit breaker, `@file` diet, Drive sync) verified live **PASS** (`L4-0`–`L4-6`); post-check `/sync`, `/prompt` (`/sys` alias), and Dual Gen Settings copy polish verified via Unit & Mock E2E (`UNTESTED` live).
 - **License**: `PolyForm-Noncommercial-1.0.0` (see [LICENSE.txt](LICENSE.txt)).
 - `Required Notice: Copyright (c) 2026 WyccStreams aka Alex(GoD) aka darthalex2014 (https://github.com/darthalex2014/Remake-For-Ai-Studio)`

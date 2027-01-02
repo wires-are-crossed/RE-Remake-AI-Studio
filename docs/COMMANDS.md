@@ -12,8 +12,9 @@ Concise reference for slash commands and keyboard shortcuts in `RE-Remake-AI-Stu
 | `/model` | `[query]` | Open Model Picker or switch to the first matching model name/ID |
 | `/think` | `[off \| min \| low \| med \| high \| xhigh]` | Set thinking level for the active model (opens picker if omitted) |
 | `/temp` | `<0..2 \| auto>` | Set generation temperature (e.g. `/temp 0.4`) or reset to model default (`auto`) |
-| `/sys` | `[name \| none]` | Open `Prompts` tab, select a system prompt by title, or clear it (`none`) |
+| `/prompt` | `[name \| none]` | Open `Prompts` tab, select a system prompt by title, or clear it (`none`) *(alias: `/sys`)* |
 | `/drive` | `[push \| pull \| open \| browse]` | Push, pull, open, or browse native Google AI Studio Drive `.prompt` files |
+| `/sync` | `[pull]` | Push/update active session on Google AI Studio Drive (or `pull` latest if linked) |
 | `/export` | `[md \| md-backup \| txt \| html \| zip \| all-zip \| pdf]` | Export active session (opens 6-option format picker when empty; `md` omits hidden turns, `md-backup`/`.zip` stay lossless) |
 | `/tools` | `[search \| url \| code \| drive]` | Jump to `Settings -> Tools` or toggle a tool directly |
 | `/settings` | *(none)* | Open the `Settings` tab |

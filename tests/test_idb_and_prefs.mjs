@@ -2742,6 +2742,75 @@ test('v0.4.0-personal.3: /rename preserves spaces, handles empty arg, prefills s
   }
 });
 
+test('v0.4.0: /sync pushes/pulls active session and /prompt (alias /sys) manages system prompts', async () => {
+  const h = createIdbHarness({
+    initialDbs: {},
+    supportDatabasesApi: true,
+    withUi: true,
+  });
+  try {
+    const toasts = [];
+    const pushCalls = [];
+    const pullCalls = [];
+    h.Z.io = {
+      showToast: (m) => toasts.push(String(m)),
+      pushChatToDrive: async (cid) => { pushCalls.push(cid); return { ok: true }; },
+      pullDrivePromptById: async (driveId, opts) => { pullCalls.push({ driveId, opts }); return { ok: true }; },
+    };
+    await h.Z.db.initDb();
+    await new Promise((r) => setTimeout(r, 15));
+    const doc = h.ctx.document;
+    const chat = h.Z.db.getActiveChat();
+    h.Z.db.store.prompts.push({
+      id: 'pr_alpha',
+      title: 'Code Reviewer',
+      text: 'Review carefully',
+      updatedAt: Date.now(),
+    });
+
+    // Slash autocomplete matches /prompt on /pro and via alias on /sys
+    h.Z.ui.switchTab('current');
+    h.Z.uiRefs.composerTa.value = '/pro';
+    h.Z.uiRefs.composerTa.dispatchEvent({ type: 'input' });
+    const proCmds = Array.from(doc.querySelectorAll('.cli-slash-pop .cli-slash-cmd')).map((el) => el.textContent);
+    assert.ok(proCmds.includes('/prompt'), `expected /prompt in ${JSON.stringify(proCmds)}`);
+
+    h.Z.uiRefs.composerTa.value = '/sys';
+    h.Z.uiRefs.composerTa.dispatchEvent({ type: 'input' });
+    const sysCmds = Array.from(doc.querySelectorAll('.cli-slash-pop .cli-slash-cmd')).map((el) => el.textContent);
+    assert.ok(sysCmds.includes('/prompt'), `expected /prompt alias match on /sys in ${JSON.stringify(sysCmds)}`);
+
+    // /prompt and /sys alias select, clear, and switch to prompts tab when empty
+    await h.Z.ui.runSlashCommand('/prompt reviewer');
+    assert.equal(chat.systemPromptId, 'pr_alpha');
+    await h.Z.ui.runSlashCommand('/prompt none');
+    assert.equal(chat.systemPromptId, null);
+    await h.Z.ui.runSlashCommand('/sys reviewer');
+    assert.equal(chat.systemPromptId, 'pr_alpha');
+    await h.Z.ui.runSlashCommand('/sys clear');
+    assert.equal(chat.systemPromptId, null);
+    await h.Z.ui.runSlashCommand('/prompt');
+    assert.equal(h.Z.uiState.activeTab, 'prompts');
+
+    // /sync pushes active chat
+    await h.Z.ui.runSlashCommand('/sync');
+    assert.deepEqual(pushCalls, [chat.id]);
+
+    // /sync pull when unlinked does not call pullDrivePromptById and warns user
+    delete chat.linkedDriveId;
+    await h.Z.ui.runSlashCommand('/sync pull');
+    assert.equal(pullCalls.length, 0);
+    assert.ok(toasts.some((t) => /not linked/i.test(t)), `expected unlinked toast in ${JSON.stringify(toasts)}`);
+
+    // /sync pull when linked invokes pullDrivePromptById with targetChatId
+    chat.linkedDriveId = 'drv_sync_1';
+    await h.Z.ui.runSlashCommand('/sync pull');
+    assert.deepEqual(JSON.parse(JSON.stringify(pullCalls)), [{ driveId: 'drv_sync_1', opts: { targetChatId: chat.id } }]);
+  } finally {
+    h.cleanupTimers();
+  }
+});
+
 test('v0.4.0-personal.3: Copy Diagnostics button and getDiagnostics() 5-block zero-PII contract', async () => {
   const h = createIdbHarness({
     initialDbs: {},
